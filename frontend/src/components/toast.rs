@@ -1,0 +1,107 @@
+//! Toast notification context and viewport component.
+
+use dioxus::prelude::*;
+
+use crate::components::icons::{Icon, IconKind};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum ToastLevel {
+    Success,
+    Error,
+    Info,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct ToastMessage {
+    pub id: u64,
+    pub level: ToastLevel,
+    pub text: String,
+}
+
+#[derive(Clone, Copy)]
+pub struct ToastState {
+    items: Signal<Vec<ToastMessage>>,
+    next_id: Signal<u64>,
+}
+
+impl ToastState {
+    pub fn push(&mut self, level: ToastLevel, text: impl Into<String>) {
+        let id = *self.next_id.read();
+        self.next_id.set(id + 1);
+        let msg = ToastMessage {
+            id,
+            level,
+            text: text.into(),
+        };
+        let mut list = self.items.write();
+        list.push(msg);
+        if list.len() > 4 {
+            let drain_count = list.len() - 4;
+            list.drain(0..drain_count);
+        }
+    }
+
+    pub fn success(&mut self, text: impl Into<String>) {
+        self.push(ToastLevel::Success, text);
+    }
+
+    pub fn error(&mut self, text: impl Into<String>) {
+        self.push(ToastLevel::Error, text);
+    }
+
+    pub fn info(&mut self, text: impl Into<String>) {
+        self.push(ToastLevel::Info, text);
+    }
+
+    pub fn dismiss(&mut self, id: u64) {
+        self.items.write().retain(|item| item.id != id);
+    }
+}
+
+pub fn provide_toast_state() {
+    let items = use_signal(Vec::<ToastMessage>::new);
+    let next_id = use_signal(|| 1u64);
+    use_context_provider(|| ToastState { items, next_id });
+}
+
+pub fn use_toast() -> ToastState {
+    use_context::<ToastState>()
+}
+
+#[component]
+pub fn ToastViewport() -> Element {
+    let mut toast = use_toast();
+    let items = toast.items.read().clone();
+
+    if items.is_empty() {
+        return rsx! {};
+    }
+
+    rsx! {
+        div { class: "toast-viewport", role: "status", aria_live: "polite",
+            for item in items {
+                div {
+                    key: "{item.id}",
+                    class: match item.level {
+                        ToastLevel::Success => "toast-item toast-success",
+                        ToastLevel::Error => "toast-item toast-error",
+                        ToastLevel::Info => "toast-item toast-info",
+                    },
+                    span { class: "toast-icon",
+                        match item.level {
+                            ToastLevel::Success => rsx! { Icon { kind: IconKind::Check, size: 16 } },
+                            ToastLevel::Error | ToastLevel::Info => rsx! { Icon { kind: IconKind::Alert, size: 16 } },
+                        }
+                    }
+                    span { class: "toast-text", "{item.text}" }
+                    button {
+                        class: "toast-close",
+                        aria_label: "Dismiss notification",
+                        onclick: move |_| toast.dismiss(item.id),
+                        Icon { kind: IconKind::Close, size: 14 }
+                    }
+                }
+            }
+        }
+    }
+}

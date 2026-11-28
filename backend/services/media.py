@@ -1,0 +1,272 @@
+"""Media storage, metadata inspection, and HTTP range-streaming service."""
+
+import mimetypes
+import re
+import subprocess
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Iterator
+
+from fastapi import HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
+
+from backend.config import (
+    AUDIO_EXTENSIONS,
+    IMAGE_EXTENSIONS,
+    UPLOAD_DIR,
+    VIDEO_EXTENSIONS,
+    safe_filename,
+    safe_resolve,
+)
+
+# Register common media MIME types missing on minimal Windows registries
+mimetypes.add_type("video/x-matroska", ".mkv")
+mimetypes.add_type("video/webm", ".webm")
+mimetypes.add_type("audio/flac", ".flac")
+mimetypes.add_type("image/webp", ".webp")
+
+
+@lru_cache(maxsize=1)
+def has_ffprobe() -> bool:
+    """Return whether ffprobe is available on PATH."""
+    try:
+        subprocess.run(
+            ["ffprobe", "-version"],
+            capture_output=True,
+            timeout=3,
+            check=False,
+        )
+        return True
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        return False
+
+
+@lru_cache(maxsize=1)
+def has_pillow() -> bool:
+    """Return whether Pillow (PIL) is importable."""
+    try:
+        import PIL.Image  # noqa: F401
+
+        return True
+    except ImportError:
+        return False
+
+
+def _probe_duration(file_path: Path) -> float | None:
+    if not has_ffprobe():
+        return None
+    try:
+        probe = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(file_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        output = probe.stdout.strip()
+        if output:
+            return float(output)
+    except Exception:
+        return None
+    return None
+
+
+def _probe_video_meta(file_path: Path) -> dict[str, Any]:
+    """Extract width, height, codec, and duration using ffprobe."""
+    if not has_ffprobe():
+        return {}
+    try:
+        import json
+
+        probe = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height,codec_name,duration",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "json",
+                str(file_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        data = json.loads(probe.stdout)
+        meta: dict[str, Any] = {}
+        # Try format duration first, then stream duration
+        if "format" in data and "duration" in data["format"]:
+            try:
+                meta["duration"] = float(data["format"]["duration"])
+            except (ValueError, TypeError):
+                pass
+        if "streams" in data and len(data["streams"]) > 0:
+            st = data["streams"][0]
+            if "width" in st and "height" in st and st["width"] and st["height"]:
+                meta["width"] = int(st["width"])
+                meta["height"] = int(st["height"])
+            if "codec_name" in st and st["codec_name"]:
+                meta["codec"] = str(st["codec_name"]).upper()
+            if "duration" not in meta and "duration" in st:
+                try:
+                    meta["duration"] = float(st["duration"])
+                except (ValueError, TypeError):
+                    pass
+        return meta
+    except Exception:
+        return {}
+
+
+def _probe_image_dimensions(file_path: Path) -> tuple[int, int] | None:
+    if not has_pillow():
+        return None
+    try:
+        from PIL import Image
+
+        with Image.open(file_path) as img:
+            return img.size
+    except Exception:
+        return None
+
+
+def list_media_files() -> dict[str, list[dict[str, Any]]]:
+    """Scan ``UPLOAD_DIR`` and return categorized media metadata."""
+    result: dict[str, list[dict[str, Any]]] = {"video": [], "audio": [], "image": []}
+    if not UPLOAD_DIR.exists():
+        return result
+
+    entries = sorted(
+        (p for p in UPLOAD_DIR.iterdir() if p.is_file() and not p.name.startswith(".")),
+        key=lambda p: p.name.lower(),
+    )
+    for file_path in entries:
+        ext = file_path.suffix.lower()
+        stat = file_path.stat()
+        info: dict[str, Any] = {
+            "name": file_path.name,
+            "size": stat.st_size,
+            "modified": stat.st_mtime,
+        }
+        if ext in VIDEO_EXTENSIONS:
+            v_meta = _probe_video_meta(file_path)
+            if "duration" in v_meta:
+                info["duration"] = v_meta["duration"]
+            if "width" in v_meta and "height" in v_meta:
+                info["width"] = v_meta["width"]
+                info["height"] = v_meta["height"]
+            if "codec" in v_meta:
+                info["codec"] = v_meta["codec"]
+            result["video"].append(info)
+        elif ext in AUDIO_EXTENSIONS:
+            duration = _probe_duration(file_path)
+            if duration is not None:
+                info["duration"] = duration
+            result["audio"].append(info)
+        elif ext in IMAGE_EXTENSIONS:
+            dims = _probe_image_dimensions(file_path)
+            if dims is not None:
+                info["width"], info["height"] = dims
+            result["image"].append(info)
+
+    return result
+
+
+async def save_uploaded_media(files: list[UploadFile]) -> list[dict[str, str]]:
+    """Persist uploaded media files safely into ``UPLOAD_DIR``."""
+    results: list[dict[str, str]] = []
+    for upload in files:
+        if not upload.filename:
+            continue
+        clean_name = safe_filename(upload.filename)
+        dest_path = safe_resolve(UPLOAD_DIR, clean_name)
+        content = await upload.read()
+        dest_path.write_bytes(content)
+        results.append({"filename": clean_name, "url": f"/uploads/{clean_name}"})
+    return results
+
+
+def delete_media_file(filename: str) -> str:
+    """Delete a media file from ``UPLOAD_DIR``."""
+    clean_name = safe_filename(filename)
+    file_path = safe_resolve(UPLOAD_DIR, clean_name)
+    if not file_path.exists() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    file_path.unlink()
+    return clean_name
+
+
+def rename_media_file(old_name: str, new_name: str) -> tuple[str, str]:
+    """Rename a media file inside ``UPLOAD_DIR``."""
+    clean_old = safe_filename(old_name)
+    clean_new = safe_filename(new_name)
+    old_path = safe_resolve(UPLOAD_DIR, clean_old)
+    if not old_path.exists() or not old_path.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    new_path = safe_resolve(UPLOAD_DIR, clean_new)
+    if new_path.exists():
+        raise HTTPException(status_code=400, detail="A file with that name already exists")
+    old_path.rename(new_path)
+    return clean_old, clean_new
+
+
+def build_media_response(filename: str, request: Request) -> StreamingResponse | FileResponse:
+    """Serve a media file with HTTP byte-range support and accurate MIME type."""
+    clean_name = safe_filename(filename)
+    file_path = safe_resolve(UPLOAD_DIR, clean_name)
+    if not file_path.exists() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+
+    media_type, _ = mimetypes.guess_type(str(file_path))
+    media_type = media_type or "application/octet-stream"
+    file_size = file_path.stat().st_size
+
+    range_header = request.headers.get("range")
+    if range_header:
+        match = re.match(r"bytes=(\d+)-(\d*)", range_header)
+        if match:
+            start = int(match.group(1))
+            end = int(match.group(2)) if match.group(2) else file_size - 1
+            if start >= file_size or start > end:
+                raise HTTPException(
+                    status_code=416,
+                    detail="Requested range not satisfiable",
+                    headers={"Content-Range": f"bytes */{file_size}"},
+                )
+            end = min(end, file_size - 1)
+            content_length = end - start + 1
+
+            def iterfile() -> Iterator[bytes]:
+                with open(file_path, "rb") as fh:
+                    fh.seek(start)
+                    remaining = content_length
+                    while remaining > 0:
+                        chunk = fh.read(min(65536, remaining))
+                        if not chunk:
+                            break
+                        remaining -= len(chunk)
+                        yield chunk
+
+            headers = {
+                "Content-Range": f"bytes {start}-{end}/{file_size}",
+                "Accept-Ranges": "bytes",
+                "Content-Length": str(content_length),
+                "Content-Type": media_type,
+            }
+            return StreamingResponse(iterfile(), status_code=206, headers=headers)
+
+    return FileResponse(file_path, media_type=media_type)

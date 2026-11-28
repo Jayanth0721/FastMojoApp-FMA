@@ -1,0 +1,2 @@
+# No [build] target override: native builds use the host MSVC toolchain,
+# and Dioxus selects wasm32-unknown-unknown for web builds.

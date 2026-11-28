@@ -1,0 +1,62 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/
+
+# FastMojoApp data (local user files - optional, uncomment to ignore)
+# uploads/
+# vault/
+
+# Application data
+data/
+*.db
+*.db-journal
+*.sqlite
+*.sqlite-journal
+
+# Logs
+*.log
+logs/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Rust / Dioxus
+frontend/target/
+frontend/dist/
+frontend/.dioxus/
+.tools/
+.build/
+
+# Cargo
+Cargo.lock
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Temporary
+*.tmp
+*.temp
+temp/
+tmp/
+
+# Coverage
+coverage/
+htmlcov/
+.coverage

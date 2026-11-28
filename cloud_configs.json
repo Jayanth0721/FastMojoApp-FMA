@@ -1,0 +1,35 @@
+[
+  {
+    "provider": "casaos_nas",
+    "name": "CasaOS / Home NAS",
+    "config_type": "webdav",
+    "url": "http://192.168.1.100:8080/dav",
+    "username": "casaos",
+    "password": "",
+    "path": "/media",
+    "enabled": true,
+    "last_synced": null
+  },
+  {
+    "provider": "google_drive",
+    "name": "Google Drive",
+    "config_type": "google_drive",
+    "url": "https://drive.google.com",
+    "username": "",
+    "password": "",
+    "path": "/FastMojoApp",
+    "enabled": false,
+    "last_synced": null
+  },
+  {
+    "provider": "dropbox",
+    "name": "Dropbox",
+    "config_type": "dropbox",
+    "url": "https://api.dropboxapi.com",
+    "username": "",
+    "password": "",
+    "path": "/FastMojoApp",
+    "enabled": false,
+    "last_synced": null
+  }
+]

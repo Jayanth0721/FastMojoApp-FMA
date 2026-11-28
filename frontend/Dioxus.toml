@@ -1,0 +1,11 @@
+[application]
+name = "FastMojoApp"
+out_dir = "dist"
+asset_dir = "assets"
+
+[web.app]
+title = "FastMojoApp"
+
+# `dx serve --web` proxies /api/* to the FastAPI backend.
+[[web.proxy]]
+backend = "http://127.0.0.1:8000/api"

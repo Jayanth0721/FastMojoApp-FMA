@@ -1,0 +1,84 @@
+"""FastMojoApp Desktop Wrapper.
+
+Launches the FastAPI backend in a background thread and opens a native PyWebView window.
+"""
+
+import os
+import socket
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import uvicorn
+import webview
+
+BASE_DIR = Path(__file__).resolve().parent
+
+
+def find_free_port() -> int:
+    """Find an available TCP port on localhost."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(1)
+        return int(sock.getsockname()[1])
+
+
+def get_preferred_port(preferred: int = 8000) -> int:
+    """Try to bind to preferred port (8000) first, or fallback to free port."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind(("127.0.0.1", preferred))
+            return preferred
+        except OSError:
+            pass
+    return find_free_port()
+
+
+def start_server(port: int) -> None:
+    """Run the FastAPI uvicorn server in a daemon thread."""
+    uvicorn.run("app:app", host="127.0.0.1", port=port, log_level="warning")
+
+
+def wait_for_server(port: int, timeout: float = 30.0) -> bool:
+    """Poll ``/api/health`` until the backend responds or ``timeout`` expires."""
+    deadline = time.time() + timeout
+    url = f"http://127.0.0.1:{port}/api/health"
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=1) as resp:
+                if resp.status == 200:
+                    return True
+        except (urllib.error.URLError, ConnectionRefusedError, OSError):
+            time.sleep(0.25)
+    return False
+
+
+def main() -> None:
+    port = get_preferred_port(8000)
+    server_thread = threading.Thread(target=start_server, args=(port,), daemon=True)
+    server_thread.start()
+
+    if not wait_for_server(port):
+        print("ERROR: FastAPI server failed to start within timeout.", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"FastMojoApp local backend ready on http://127.0.0.1:{port}/")
+    print("Launching native desktop application window...")
+
+    window = webview.create_window(
+        "FastMojoApp - 3-in-1 Media, Converter & Vault",
+        f"http://127.0.0.1:{port}/",
+        width=1440,
+        height=900,
+        min_size=(960, 640),
+        resizable=True,
+        text_select=True,
+    )
+    webview.start(debug=False)
+
+
+if __name__ == "__main__":
+    main()

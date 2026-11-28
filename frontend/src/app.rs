@@ -1,0 +1,125 @@
+use dioxus::prelude::*;
+
+use crate::api::{provide_api_client, use_api_client, HealthResponse};
+use crate::components::shell::AppShell;
+use crate::components::toast::provide_toast_state;
+use crate::pages::{Convert, Home, Media, Settings, Tutorial, Vault};
+
+const APP_CSS: Asset = asset!("/assets/app.css");
+
+// Web uses same-origin (FastAPI or dx serve proxy); native desktop calls FastAPI directly.
+#[cfg(target_arch = "wasm32")]
+const API_BASE_URL: &str = "";
+#[cfg(not(target_arch = "wasm32"))]
+const API_BASE_URL: &str = "http://127.0.0.1:8000";
+
+#[derive(Clone, Copy)]
+pub struct ThemeState {
+    pub dark: Signal<bool>,
+}
+
+#[derive(Clone, Copy)]
+pub struct BackendHealthState {
+    pub health: Signal<Option<Result<HealthResponse, String>>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Routable)]
+pub enum Route {
+    #[layout(AppShell)]
+    #[route("/")]
+    Home {},
+    #[route("/media")]
+    Media {},
+    #[route("/convert")]
+    Convert {},
+    #[route("/vault")]
+    Vault {},
+    #[route("/tutorial")]
+    Tutorial {},
+    #[route("/settings")]
+    Settings {},
+}
+
+fn get_initial_theme() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            if let Ok(Some(val)) = storage.get_item("theme") {
+                return val == "dark";
+            }
+        }
+        return web_sys::window()
+            .and_then(|w| w.match_media("(prefers-color-scheme: dark)").ok())
+            .flatten()
+            .map(|m| m.matches())
+            .unwrap_or(false);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        false
+    }
+}
+
+fn apply_theme_to_dom(dark_val: bool) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(document) = web_sys::window().and_then(|w| w.document()) {
+            if let Some(doc_element) = document.document_element() {
+                doc_element
+                    .set_attribute("data-theme", if dark_val { "dark" } else { "light" })
+                    .ok();
+            }
+        }
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            storage
+                .set_item("theme", if dark_val { "dark" } else { "light" })
+                .ok();
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = dark_val;
+    }
+}
+
+#[component]
+pub fn App() -> Element {
+    let dark = use_signal(get_initial_theme);
+    use_context_provider(|| ThemeState { dark });
+    provide_api_client(API_BASE_URL.to_string());
+    provide_toast_state();
+
+    let mut health_sig = use_signal(|| None::<Result<HealthResponse, String>>);
+    use_context_provider(|| BackendHealthState { health: health_sig });
+
+    let api = use_api_client();
+    use_effect(move || {
+        let api = api.clone();
+        spawn(async move {
+            let first = api.health().await;
+            let mut is_ok = first.is_ok();
+            health_sig.set(Some(first));
+
+            if !is_ok {
+                for _ in 0..10 {
+                    let _ = document::eval("new Promise(r => setTimeout(r, 1500))").await;
+                    let retry = api.health().await;
+                    is_ok = retry.is_ok();
+                    health_sig.set(Some(retry));
+                    if is_ok {
+                        break;
+                    }
+                }
+            }
+        });
+    });
+
+    use_effect(move || {
+        apply_theme_to_dom(*dark.read());
+    });
+
+    rsx! {
+        document::Link { rel: "stylesheet", href: APP_CSS }
+        Router::<Route> {}
+    }
+}

@@ -1,0 +1,11 @@
+fastapi
+uvicorn
+python-multipart
+pywebview
+PyPDF2
+python-docx
+python-pptx
+reportlab
+xlsxwriter
+Markdown
+Pillow

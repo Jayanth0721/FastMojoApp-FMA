@@ -1,0 +1,958 @@
+use dioxus::html::{FileData, HasFileData};
+use dioxus::prelude::*;
+
+use crate::api::{use_api_client, ConvertedFile};
+use crate::app::BackendHealthState;
+use crate::components::icons::{Icon, IconKind};
+use crate::components::toast::use_toast;
+
+#[derive(Clone, PartialEq)]
+pub enum QueueItemStatus {
+    Ready,
+    Converting,
+    Success { filename: String, direction: String },
+    Error(String),
+}
+
+#[derive(Clone, PartialEq)]
+pub struct QueueItem {
+    pub id: usize,
+    pub file: FileData,
+    pub name: String,
+    pub size: u64,
+    pub target_format: String,
+    pub status: QueueItemStatus,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct PresetItem {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub desc: &'static str,
+    pub category: &'static str,
+    pub target: &'static str,
+    pub icon: IconKind,
+}
+
+const PRESETS: &[PresetItem] = &[
+    PresetItem {
+        id: "pdf_docx",
+        title: "PDF → Word",
+        desc: "Convert PDF to editable DOCX",
+        category: "Documents",
+        target: "docx",
+        icon: IconKind::File,
+    },
+    PresetItem {
+        id: "doc_pdf",
+        title: "DOCX / PPTX → PDF",
+        desc: "Publish documents to PDF",
+        category: "Documents",
+        target: "pdf",
+        icon: IconKind::File,
+    },
+    PresetItem {
+        id: "img_webp",
+        title: "Image → WebP",
+        desc: "Modern compact web image",
+        category: "Images",
+        target: "webp",
+        icon: IconKind::Image,
+    },
+    PresetItem {
+        id: "img_png",
+        title: "Image → PNG",
+        desc: "Lossless crisp image output",
+        category: "Images",
+        target: "png",
+        icon: IconKind::Image,
+    },
+    PresetItem {
+        id: "img_ico",
+        title: "Image → Favicon ICO",
+        desc: "Multi-size app & browser icon",
+        category: "Images",
+        target: "ico",
+        icon: IconKind::Image,
+    },
+    PresetItem {
+        id: "extract_mp3",
+        title: "Video/Audio → MP3",
+        desc: "Extract universal audio track",
+        category: "Audio & Video",
+        target: "mp3",
+        icon: IconKind::Music,
+    },
+    PresetItem {
+        id: "extract_wav",
+        title: "Audio → Lossless WAV",
+        desc: "Full quality uncompressed audio",
+        category: "Audio & Video",
+        target: "wav",
+        icon: IconKind::Music,
+    },
+    PresetItem {
+        id: "video_gif",
+        title: "Video → Animated GIF",
+        desc: "10fps social animation loop",
+        category: "Audio & Video",
+        target: "gif",
+        icon: IconKind::Video,
+    },
+    PresetItem {
+        id: "csv_xlsx",
+        title: "CSV → Excel XLSX",
+        desc: "Structured workbook with sheets",
+        category: "Data & Sheets",
+        target: "xlsx",
+        icon: IconKind::Grid,
+    },
+    PresetItem {
+        id: "csv_json",
+        title: "CSV → JSON",
+        desc: "Export table rows as JSON array",
+        category: "Data & Sheets",
+        target: "json",
+        icon: IconKind::Grid,
+    },
+];
+
+fn get_available_targets(filename: &str) -> Vec<&'static str> {
+    let ext = filename.rsplit('.').next().unwrap_or("").to_lowercase();
+    match ext.as_str() {
+        // Documents
+        "pdf" => vec!["docx", "pptx", "txt"],
+        "docx" | "doc" => vec!["pdf", "pptx", "txt", "md"],
+        "pptx" | "ppt" => vec!["pdf", "docx", "txt", "md"],
+        "txt" => vec!["pdf", "pptx", "docx", "md"],
+        "md" => vec!["pdf", "pptx", "docx", "html", "txt"],
+        // Images
+        "png" => vec!["webp", "jpg", "pdf", "bmp", "ico"],
+        "jpg" | "jpeg" => vec!["webp", "png", "pdf", "bmp", "ico"],
+        "webp" => vec!["png", "jpg", "pdf", "bmp", "ico"],
+        "bmp" => vec!["png", "webp", "jpg", "pdf", "ico"],
+        "tiff" => vec!["png", "webp", "jpg", "pdf"],
+        "gif" => vec!["png", "webp", "jpg", "pdf", "mp4"],
+        "ico" => vec!["png", "webp", "jpg"],
+        // Spreadsheets & Data
+        "csv" => vec!["xlsx", "json", "html"],
+        "json" => vec!["csv", "txt"],
+        // Video / Audio (Media Extraction & Transcoding)
+        "mp4" | "mkv" | "mov" | "avi" | "webm" => vec!["mp3", "wav", "aac", "flac", "ogg", "gif", "mp4"],
+        "mp3" => vec!["wav", "aac", "flac", "ogg"],
+        "wav" => vec!["mp3", "aac", "flac", "ogg"],
+        "aac" => vec!["mp3", "wav", "flac", "ogg"],
+        "flac" => vec!["mp3", "wav", "aac", "ogg"],
+        "ogg" => vec!["mp3", "wav", "aac", "flac"],
+        "m4a" => vec!["mp3", "wav", "flac"],
+        _ => vec![],
+    }
+}
+
+fn get_default_target(filename: &str) -> Option<&'static str> {
+    let ext = filename.rsplit('.').next().unwrap_or("").to_lowercase();
+    match ext.as_str() {
+        "pdf" => Some("docx"),
+        "docx" | "doc" | "pptx" | "ppt" | "txt" | "md" => Some("pdf"),
+        "png" | "jpg" | "jpeg" | "bmp" | "tiff" => Some("webp"),
+        "webp" | "ico" | "gif" => Some("png"),
+        "csv" => Some("xlsx"),
+        "json" => Some("csv"),
+        "mp4" | "mkv" | "mov" | "avi" | "webm" => Some("mp3"),
+        "mp3" => Some("wav"),
+        "wav" | "aac" | "flac" | "ogg" | "m4a" => Some("mp3"),
+        _ => None,
+    }
+}
+
+fn get_file_category_icon(filename: &str) -> IconKind {
+    let ext = filename.rsplit('.').next().unwrap_or("").to_lowercase();
+    match ext.as_str() {
+        "pdf" | "docx" | "doc" | "pptx" | "ppt" | "txt" | "md" => IconKind::File,
+        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tiff" | "gif" | "ico" => IconKind::Image,
+        "csv" | "json" => IconKind::Grid,
+        "mp4" | "mkv" | "mov" | "avi" | "webm" => IconKind::Video,
+        "mp3" | "wav" | "aac" | "flac" | "ogg" | "m4a" => IconKind::Music,
+        _ => IconKind::File,
+    }
+}
+
+#[component]
+pub fn Convert() -> Element {
+    let api = use_api_client();
+    let mut toast = use_toast();
+    let health_state = use_context::<BackendHealthState>();
+
+    let mut queue = use_signal(Vec::<QueueItem>::new);
+    let mut next_id = use_signal(|| 1usize);
+    let mut dragging = use_signal(|| false);
+    let mut active_category = use_signal(|| "All");
+    let mut quality_opt = use_signal(|| 85u32);
+    let mut scale_opt = use_signal(|| 100u32);
+    let mut bitrate_opt = use_signal(|| "192k".to_string());
+    let mut show_options = use_signal(|| false);
+    let mut is_batch_converting = use_signal(|| false);
+    let mut history = use_signal(Vec::<ConvertedFile>::new);
+
+    let api_init = api.clone();
+    use_effect(move || {
+        let api = api_init.clone();
+        spawn(async move {
+            if let Ok(resp) = api.list_converted().await {
+                history.set(resp.files);
+            }
+        });
+    });
+
+    let caps = health_state
+        .health
+        .read()
+        .as_ref()
+        .and_then(|res| res.as_ref().ok())
+        .map(|h| h.capabilities.clone())
+        .unwrap_or_default();
+
+    let categories = ["All", "Documents", "Images", "Audio & Video", "Data & Sheets"];
+
+    let queue_len = queue.read().len();
+    let has_completed = queue
+        .read()
+        .iter()
+        .any(|i| matches!(i.status, QueueItemStatus::Success { .. }));
+
+    rsx! {
+        section { class: "workspace-page",
+            // Header / Hero Section
+            div { class: "workspace-hero convert-hero",
+                div { class: "workspace-icon",
+                    Icon { kind: IconKind::Convert, size: 30 }
+                }
+                div { class: "workspace-hero-text",
+                    h1 { "Universal File Converter" }
+                    p { "Batch convert Documents, Images, Audio, Video, and Spreadsheets locally with zero cloud upload." }
+                }
+                div { class: "capability-pills",
+                    span { class: if caps.pdf_to_docx { "badge badge-success" } else { "badge badge-warning" },
+                        "PDF ↔ Word: Ready"
+                    }
+                    span { class: "badge badge-success",
+                        "Images (WebP/PNG/ICO): Ready"
+                    }
+                    span { class: "badge badge-success",
+                        "Video ➔ Audio (MP3/WAV): Ready"
+                    }
+                    span { class: "badge badge-success",
+                        "CSV ➔ Excel (XLSX): Ready"
+                    }
+                }
+            }
+
+            // Quick Presets Toolbar (Inspired by Filee Presets & Donut Toolbar)
+            div { class: "filee-presets-section",
+                div { class: "presets-header-row",
+                    div { class: "presets-title-group",
+                        Icon { kind: IconKind::Layers, size: 18 }
+                        strong { "Quick Conversion Presets" }
+                        span { class: "presets-subhint", "Click any preset to apply to compatible files in queue" }
+                    }
+                    div { class: "presets-category-tabs",
+                        for cat in categories {
+                            {
+                                let cat_str = cat;
+                                let is_active = active_category() == cat_str;
+                                rsx! {
+                                    button {
+                                        key: "{cat_str}",
+                                        class: if is_active { "cat-tab active" } else { "cat-tab" },
+                                        onclick: move |_| active_category.set(cat_str),
+                                        "{cat_str}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                div { class: "presets-grid",
+                    for preset in PRESETS {
+                        {
+                            let p = preset.clone();
+                            let is_visible = active_category() == "All" || active_category() == p.category;
+                            if is_visible {
+                                rsx! {
+                                    div {
+                                        key: "{p.id}",
+                                        class: "preset-card",
+                                        onclick: {
+                                            let target_fmt = p.target.to_string();
+                                            let mut toast = toast.clone();
+                                            move |_| {
+                                                let target = target_fmt.clone();
+                                                let mut updated_count = 0;
+                                                queue.with_mut(|q| {
+                                                    for item in q.iter_mut() {
+                                                        let avail = get_available_targets(&item.name);
+                                                        if avail.contains(&target.as_str()) {
+                                                            item.target_format = target.clone();
+                                                            updated_count += 1;
+                                                        }
+                                                    }
+                                                });
+                                                if updated_count > 0 {
+                                                    toast.success(format!("Applied {} preset to {} queued file(s)", target.to_uppercase(), updated_count));
+                                                } else {
+                                                    toast.info(format!("Preset {} selected. Drop matching files to convert.", target.to_uppercase()));
+                                                }
+                                            }
+                                        },
+                                        div { class: "preset-icon-badge",
+                                            Icon { kind: p.icon, size: 18 }
+                                        }
+                                        div { class: "preset-card-text",
+                                            strong { class: "preset-title", "{p.title}" }
+                                            span { class: "preset-desc", "{p.desc}" }
+                                        }
+                                        span { class: "preset-arrow", "➔" }
+                                    }
+                                }
+                            } else {
+                                rsx! {}
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Options Drawer Toggle & Panel
+            div { class: "converter-options-banner",
+                button {
+                    class: "btn-ghost sm options-toggle-btn",
+                    onclick: move |_| show_options.set(!show_options()),
+                    Icon { kind: IconKind::Sliders, size: 16 }
+                    span { if show_options() { "Hide Advanced Options" } else { "Customize Quality, Scaling & Bitrate" } }
+                }
+
+                if show_options() {
+                    div { class: "options-drawer",
+                        div { class: "option-group",
+                            label {
+                                strong { "Image Quality: {quality_opt}%" }
+                                span { class: "option-hint", "Applies to WebP and JPEG exports" }
+                            }
+                            input {
+                                r#type: "range",
+                                min: "30",
+                                max: "100",
+                                value: "{quality_opt}",
+                                oninput: move |e| {
+                                    if let Ok(val) = e.value().parse::<u32>() {
+                                        quality_opt.set(val);
+                                    }
+                                },
+                            }
+                        }
+
+                        div { class: "option-group",
+                            label {
+                                strong { "Image Scale / Resize: {scale_opt}%" }
+                                span { class: "option-hint", "Downscale dimensions for web performance" }
+                            }
+                            div { class: "scale-pills",
+                                for &scale_val in &[100u32, 75u32, 50u32, 25u32] {
+                                    {
+                                        let is_sel = scale_opt() == scale_val;
+                                        rsx! {
+                                            button {
+                                                key: "{scale_val}",
+                                                class: if is_sel { "filee-pill sm active" } else { "filee-pill sm" },
+                                                onclick: move |_| scale_opt.set(scale_val),
+                                                if scale_val == 100 { "100% (Original)" } else { "{scale_val}%" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        div { class: "option-group",
+                            label {
+                                strong { "Audio Extraction Bitrate: {bitrate_opt}" }
+                                span { class: "option-hint", "Audio quality when converting Video or Audio" }
+                            }
+                            div { class: "scale-pills",
+                                for &br in &["128k", "192k", "320k"] {
+                                    {
+                                        let is_sel = bitrate_opt() == br;
+                                        rsx! {
+                                            button {
+                                                key: "{br}",
+                                                class: if is_sel { "filee-pill sm active" } else { "filee-pill sm" },
+                                                onclick: move |_| bitrate_opt.set(br.to_string()),
+                                                match br {
+                                                    "128k" => "128 kbps (Voice/Light)",
+                                                    "192k" => "192 kbps (Standard)",
+                                                    "320k" => "320 kbps (High Fidelity)",
+                                                    _ => br,
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Main Conversion Layout: Batch Queue + Dropzone on left, History on right
+            div { class: "convert-layout",
+                div { class: "tool-panel filee-converter-box",
+                    div { class: "panel-header-row",
+                        div { class: "panel-title-with-count",
+                            h2 { "Batch Conversion Queue" }
+                            if queue_len > 0 {
+                                span { class: "queue-count-badge", "{queue_len} file(s)" }
+                            }
+                        }
+
+                        if queue_len > 0 {
+                            div { class: "queue-top-actions",
+                                button {
+                                    class: "btn-ghost sm danger",
+                                    disabled: is_batch_converting(),
+                                    onclick: move |_| {
+                                        queue.set(Vec::new());
+                                    },
+                                    Icon { kind: IconKind::Trash, size: 14 }
+                                    span { "Clear All" }
+                                }
+                            }
+                        }
+                    }
+
+                    // Dropzone supporting multiple files
+                    label {
+                        class: if dragging() { "file-drop drag-active" } else { "file-drop" },
+                        ondragover: move |e| {
+                            e.prevent_default();
+                            dragging.set(true);
+                        },
+                        ondragleave: move |_| dragging.set(false),
+                        ondrop: move |e| {
+                            e.prevent_default();
+                            dragging.set(false);
+                            let files = e.files();
+                            let mut current_id = next_id();
+                            let mut new_items = Vec::new();
+                            for file in files {
+                                let name = file.name();
+                                let default_tgt = get_default_target(&name).unwrap_or("pdf").to_string();
+                                let size = 0u64; // Will be read on convert
+                                new_items.push(QueueItem {
+                                    id: current_id,
+                                    file,
+                                    name,
+                                    size,
+                                    target_format: default_tgt,
+                                    status: QueueItemStatus::Ready,
+                                });
+                                current_id += 1;
+                            }
+                            next_id.set(current_id);
+                            queue.with_mut(|q| q.extend(new_items));
+                        },
+                        input {
+                            class: "sr-only",
+                            r#type: "file",
+                            multiple: true,
+                            accept: ".pdf,.docx,.doc,.pptx,.ppt,.txt,.md,.png,.jpg,.jpeg,.webp,.bmp,.tiff,.gif,.ico,.csv,.json,.mp4,.mkv,.mov,.avi,.webm,.mp3,.wav,.aac,.flac,.ogg,.m4a",
+                            onchange: move |event| {
+                                let files = event.files();
+                                let mut current_id = next_id();
+                                let mut new_items = Vec::new();
+                                for file in files {
+                                    let name = file.name();
+                                    let default_tgt = get_default_target(&name).unwrap_or("pdf").to_string();
+                                    let size = 0u64;
+                                    new_items.push(QueueItem {
+                                        id: current_id,
+                                        file,
+                                        name,
+                                        size,
+                                        target_format: default_tgt,
+                                        status: QueueItemStatus::Ready,
+                                    });
+                                    current_id += 1;
+                                }
+                                next_id.set(current_id);
+                                queue.with_mut(|q| q.extend(new_items));
+                            },
+                        }
+                        span { class: "file-drop-icon",
+                            Icon { kind: IconKind::Upload, size: 36 }
+                        }
+                        strong { "Drop files here or click to add (Multiple Files Supported)" }
+                        span { class: "file-drop-subtext",
+                            "Documents • Images • Audio & Video • Spreadsheets • Data"
+                        }
+                    }
+
+                    // Queue Cards List
+                    if queue_len > 0 {
+                        div { class: "queue-cards-container",
+                            for item in queue.read().clone() {
+                                {
+                                    let it = item.clone();
+                                    let item_id = it.id;
+                                    let avail_targets = get_available_targets(&it.name);
+                                    let cat_icon = get_file_category_icon(&it.name);
+                                    let ext_label = it.name.rsplit('.').next().unwrap_or("").to_uppercase();
+
+                                    rsx! {
+                                        div { key: "{item_id}", class: "queue-item-card",
+                                            div { class: "queue-item-header",
+                                                div { class: "queue-item-identity",
+                                                    div { class: "queue-ext-badge", "{ext_label}" }
+                                                    div { class: "queue-item-meta",
+                                                        strong { class: "queue-item-name", title: "{it.name}", "{it.name}" }
+                                                        span { class: "queue-item-status-hint",
+                                                            match &it.status {
+                                                                QueueItemStatus::Ready => rsx! { span { class: "status-ready", "Ready to convert" } },
+                                                                QueueItemStatus::Converting => rsx! { span { class: "status-converting", "Converting locally…" } },
+                                                                QueueItemStatus::Success { direction, .. } => rsx! { span { class: "status-done", "✓ {direction}" } },
+                                                                QueueItemStatus::Error(err) => rsx! { span { class: "status-err", "⚠️ {err}" } },
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                div { class: "queue-item-actions",
+                                                    // Individual convert button
+                                                    if matches!(it.status, QueueItemStatus::Ready | QueueItemStatus::Error(_)) {
+                                                        button {
+                                                            class: "btn-primary sm",
+                                                            disabled: is_batch_converting(),
+                                                            onclick: {
+                                                                let api = api.clone();
+                                                                let it_name = it.name.clone();
+                                                                let it_file = it.file.clone();
+                                                                let target_fmt = it.target_format.clone();
+                                                                let quality = quality_opt();
+                                                                let scale = scale_opt();
+                                                                let bitrate = bitrate_opt();
+                                                                let mut toast = toast.clone();
+                                                                move |_| {
+                                                                    let api = api.clone();
+                                                                    let fname = it_name.clone();
+                                                                    let file = it_file.clone();
+                                                                    let t_fmt = target_fmt.clone();
+                                                                    let q = quality;
+                                                                    let s = scale;
+                                                                    let br = bitrate.clone();
+                                                                    let mut toast = toast.clone();
+
+                                                                    queue.with_mut(|q_list| {
+                                                                        if let Some(target) = q_list.iter_mut().find(|i| i.id == item_id) {
+                                                                            target.status = QueueItemStatus::Converting;
+                                                                        }
+                                                                    });
+
+                                                                    spawn(async move {
+                                                                        match file.read_bytes().await {
+                                                                            Ok(bytes) => {
+                                                                                let res = api.convert_file_with_options(
+                                                                                    &fname,
+                                                                                    bytes.to_vec(),
+                                                                                    Some(t_fmt),
+                                                                                    Some(q),
+                                                                                    Some(s),
+                                                                                    Some(br),
+                                                                                ).await;
+
+                                                                                match res {
+                                                                                    Ok(resp) if resp.success => {
+                                                                                        let out = resp.filename.unwrap_or_else(|| fname.clone());
+                                                                                        let dir = resp.direction.unwrap_or_else(|| "Converted".to_string());
+                                                                                        toast.success(format!("Converted: {out}"));
+                                                                                        queue.with_mut(|q_list| {
+                                                                                            if let Some(target) = q_list.iter_mut().find(|i| i.id == item_id) {
+                                                                                                target.status = QueueItemStatus::Success {
+                                                                                                    filename: out,
+                                                                                                    direction: dir,
+                                                                                                };
+                                                                                            }
+                                                                                        });
+                                                                                        if let Ok(list) = api.list_converted().await {
+                                                                                            history.set(list.files);
+                                                                                        }
+                                                                                    }
+                                                                                    Ok(resp) => {
+                                                                                        let err = resp.error.unwrap_or_else(|| "Failed".to_string());
+                                                                                        toast.error(&err);
+                                                                                        queue.with_mut(|q_list| {
+                                                                                            if let Some(target) = q_list.iter_mut().find(|i| i.id == item_id) {
+                                                                                                target.status = QueueItemStatus::Error(err);
+                                                                                            }
+                                                                                        });
+                                                                                    }
+                                                                                    Err(err) => {
+                                                                                        toast.error(&err);
+                                                                                        queue.with_mut(|q_list| {
+                                                                                            if let Some(target) = q_list.iter_mut().find(|i| i.id == item_id) {
+                                                                                                target.status = QueueItemStatus::Error(err);
+                                                                                            }
+                                                                                        });
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                            Err(err) => {
+                                                                                queue.with_mut(|q_list| {
+                                                                                    if let Some(target) = q_list.iter_mut().find(|i| i.id == item_id) {
+                                                                                        target.status = QueueItemStatus::Error(err.to_string());
+                                                                                    }
+                                                                                });
+                                                                            }
+                                                                        }
+                                                                    });
+                                                                }
+                                                            },
+                                                            Icon { kind: IconKind::Convert, size: 14 }
+                                                            span { "Convert" }
+                                                        }
+                                                    }
+
+                                                    // If success, provide direct download
+                                                    if let QueueItemStatus::Success { filename, .. } = &it.status {
+                                                        {
+                                                            let dl_url = api.convert_download_url(filename);
+                                                            let fname_dl = filename.clone();
+                                                            rsx! {
+                                                                a {
+                                                                    class: "btn-primary sm dl-btn",
+                                                                    href: "{dl_url}",
+                                                                    download: "{fname_dl}",
+                                                                    Icon { kind: IconKind::Download, size: 14 }
+                                                                    span { "Download" }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+
+                                                    // Remove item button
+                                                    button {
+                                                        class: "icon-button sm danger",
+                                                        title: "Remove from queue",
+                                                        disabled: is_batch_converting(),
+                                                        onclick: move |_| {
+                                                            queue.with_mut(|q| q.retain(|i| i.id != item_id));
+                                                        },
+                                                        Icon { kind: IconKind::Trash, size: 14 }
+                                                    }
+                                                }
+                                            }
+
+                                            // Target format pills for this item
+                                            if !avail_targets.is_empty() {
+                                                div { class: "queue-target-row",
+                                                    span { class: "target-kicker", "Target:" }
+                                                    div { class: "target-pills-wrap",
+                                                        for &tgt in &avail_targets {
+                                                            {
+                                                                let is_selected = it.target_format == tgt;
+                                                                let tgt_str = tgt.to_string();
+                                                                rsx! {
+                                                                    button {
+                                                                        key: "{tgt}",
+                                                                        class: if is_selected { "filee-pill sm active" } else { "filee-pill sm" },
+                                                                        onclick: move |_| {
+                                                                            let new_tgt = tgt_str.clone();
+                                                                            queue.with_mut(|q| {
+                                                                                if let Some(target) = q.iter_mut().find(|i| i.id == item_id) {
+                                                                                    target.target_format = new_tgt;
+                                                                                    if matches!(target.status, QueueItemStatus::Success { .. } | QueueItemStatus::Error(_)) {
+                                                                                        target.status = QueueItemStatus::Ready;
+                                                                                    }
+                                                                                }
+                                                                            });
+                                                                        },
+                                                                        span { "{tgt.to_uppercase()}" }
+                                                                        if is_selected {
+                                                                            span { class: "pill-check", "✓" }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Batch Action Bar at bottom of queue
+                        div { class: "batch-action-bar",
+                            button {
+                                class: "btn-primary lg batch-convert-btn",
+                                disabled: is_batch_converting(),
+                                onclick: {
+                                    let api = api.clone();
+                                    let quality = quality_opt();
+                                    let scale = scale_opt();
+                                    let bitrate = bitrate_opt();
+                                    let mut toast = toast.clone();
+                                    move |_| {
+                                        let items = queue.read().clone();
+                                        if items.is_empty() { return; }
+                                        is_batch_converting.set(true);
+                                        let api = api.clone();
+                                        let mut toast = toast.clone();
+                                        let q = quality;
+                                        let s = scale;
+                                        let br = bitrate.clone();
+
+                                        spawn(async move {
+                                            let mut success_count = 0;
+                                            let mut fail_count = 0;
+
+                                            for item in items {
+                                                if matches!(item.status, QueueItemStatus::Success { .. }) {
+                                                    continue;
+                                                }
+
+                                                let target_id = item.id;
+                                                queue.with_mut(|q_list| {
+                                                    if let Some(t) = q_list.iter_mut().find(|i| i.id == target_id) {
+                                                        t.status = QueueItemStatus::Converting;
+                                                    }
+                                                });
+
+                                                let fname = item.name.clone();
+                                                let target_fmt = item.target_format.clone();
+
+                                                match item.file.read_bytes().await {
+                                                    Ok(bytes) => {
+                                                        let res = api.convert_file_with_options(
+                                                            &fname,
+                                                            bytes.to_vec(),
+                                                            Some(target_fmt),
+                                                            Some(q),
+                                                            Some(s),
+                                                            Some(br.clone()),
+                                                        ).await;
+
+                                                        match res {
+                                                            Ok(resp) if resp.success => {
+                                                                success_count += 1;
+                                                                let out_name = resp.filename.unwrap_or_else(|| fname.clone());
+                                                                let dir = resp.direction.unwrap_or_else(|| "Converted".to_string());
+                                                                queue.with_mut(|q_list| {
+                                                                    if let Some(t) = q_list.iter_mut().find(|i| i.id == target_id) {
+                                                                        t.status = QueueItemStatus::Success {
+                                                                            filename: out_name,
+                                                                            direction: dir,
+                                                                        };
+                                                                    }
+                                                                });
+                                                            }
+                                                            Ok(resp) => {
+                                                                fail_count += 1;
+                                                                let err_msg = resp.error.unwrap_or_else(|| "Failed".to_string());
+                                                                queue.with_mut(|q_list| {
+                                                                    if let Some(t) = q_list.iter_mut().find(|i| i.id == target_id) {
+                                                                        t.status = QueueItemStatus::Error(err_msg);
+                                                                    }
+                                                                });
+                                                            }
+                                                            Err(err) => {
+                                                                fail_count += 1;
+                                                                queue.with_mut(|q_list| {
+                                                                    if let Some(t) = q_list.iter_mut().find(|i| i.id == target_id) {
+                                                                        t.status = QueueItemStatus::Error(err);
+                                                                    }
+                                                                });
+                                                            }
+                                                        }
+                                                    }
+                                                    Err(err) => {
+                                                        fail_count += 1;
+                                                        queue.with_mut(|q_list| {
+                                                            if let Some(t) = q_list.iter_mut().find(|i| i.id == target_id) {
+                                                                t.status = QueueItemStatus::Error(err.to_string());
+                                                            }
+                                                        });
+                                                    }
+                                                }
+                                            }
+
+                                            is_batch_converting.set(false);
+                                            if let Ok(list) = api.list_converted().await {
+                                                history.set(list.files);
+                                            }
+
+                                            if success_count > 0 {
+                                                toast.success(format!("Batch conversion complete! {success_count} files converted successfully."));
+                                            }
+                                            if fail_count > 0 {
+                                                toast.error(format!("{fail_count} files encountered errors."));
+                                            }
+                                        });
+                                    }
+                                },
+                                if is_batch_converting() {
+                                    Icon { kind: IconKind::Refresh, size: 18 }
+                                    span { "Batch Converting Queue…" }
+                                } else {
+                                    Icon { kind: IconKind::Convert, size: 18 }
+                                    span { "Convert All ({queue_len} files)" }
+                                }
+                            }
+
+                            // Download All as ZIP button
+                            if has_completed || !history.read().is_empty() {
+                                a {
+                                    class: "btn-secondary lg zip-batch-btn",
+                                    href: "{api.convert_batch_zip_url()}",
+                                    download: "FastMojo_Batch_Converted.zip",
+                                    title: "Download all converted files in a single ZIP",
+                                    Icon { kind: IconKind::Archive, size: 18 }
+                                    span { "Download All (ZIP)" }
+                                }
+                            }
+
+                            if has_completed {
+                                button {
+                                    class: "btn-ghost sm",
+                                    onclick: move |_| {
+                                        queue.with_mut(|q| q.retain(|i| !matches!(i.status, QueueItemStatus::Success { .. })));
+                                    },
+                                    "Clear Completed"
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // History Panel
+                aside { class: "tool-panel history-panel",
+                    div { class: "panel-header-row",
+                        div { class: "panel-title-with-count",
+                            h2 { "Conversion History" }
+                            if !history.read().is_empty() {
+                                span { class: "queue-count-badge", "{history.read().len()}" }
+                            }
+                        }
+                        div { class: "history-header-actions",
+                            if !history.read().is_empty() {
+                                a {
+                                    class: "icon-button sm",
+                                    href: "{api.convert_batch_zip_url()}",
+                                    download: "FastMojo_Batch_Converted.zip",
+                                    title: "Download all history as ZIP archive",
+                                    Icon { kind: IconKind::Archive, size: 15 }
+                                }
+                            }
+                            button {
+                                class: "icon-button sm",
+                                title: "Refresh history",
+                                onclick: {
+                                    let api = api.clone();
+                                    move |_| {
+                                        let api = api.clone();
+                                        spawn(async move {
+                                            if let Ok(list) = api.list_converted().await {
+                                                history.set(list.files);
+                                            }
+                                        });
+                                    }
+                                },
+                                Icon { kind: IconKind::Refresh, size: 15 }
+                            }
+                        }
+                    }
+
+                    if history.read().is_empty() {
+                        div { class: "empty-panel compact",
+                            Icon { kind: IconKind::File, size: 28 }
+                            p { "Converted outputs will appear here for instant download or batch ZIP export." }
+                        }
+                    } else {
+                        div { class: "history-list",
+                            for item in history.read().clone() {
+                                {
+                                    let fname = item.filename.clone();
+                                    let fname_del = fname.clone();
+                                    let dl_url = api.convert_download_url(&fname);
+                                    let size_str = format_size(item.size);
+                                    let cat_icon = get_file_category_icon(&fname);
+                                    rsx! {
+                                        div { key: "{fname}", class: "history-item",
+                                            div { class: "history-info",
+                                                Icon { kind: cat_icon, size: 16 }
+                                                div {
+                                                    div { class: "history-name", title: "{fname}", "{fname}" }
+                                                    div { class: "history-meta", "{size_str}" }
+                                                }
+                                            }
+                                            div { class: "history-actions",
+                                                a {
+                                                    class: "icon-button sm",
+                                                    href: "{dl_url}",
+                                                    download: "{fname}",
+                                                    title: "Download file",
+                                                    Icon { kind: IconKind::Download, size: 14 }
+                                                }
+                                                button {
+                                                    class: "icon-button sm danger",
+                                                    title: "Delete from server",
+                                                    onclick: {
+                                                        let api = api.clone();
+                                                        let mut toast = toast.clone();
+                                                        move |_| {
+                                                            let target = fname_del.clone();
+                                                            let api = api.clone();
+                                                            let mut toast = toast.clone();
+                                                            spawn(async move {
+                                                                match api.delete_converted(&target).await {
+                                                                    Ok(_) => {
+                                                                        toast.success(format!("Removed {target}"));
+                                                                        if let Ok(list) = api.list_converted().await {
+                                                                            history.set(list.files);
+                                                                        }
+                                                                    }
+                                                                    Err(err) => toast.error(err),
+                                                                }
+                                                            });
+                                                        }
+                                                    },
+                                                    Icon { kind: IconKind::Trash, size: 14 }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn format_size(bytes: u64) -> String {
+    if bytes == 0 {
+        return "Unknown size".to_string();
+    }
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else if bytes < 1024 * 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    }
+}
