@@ -3,7 +3,7 @@
    High-Craft, Local-First, Full-Viewport Productivity Suite
    ============================================================================ */
 
-@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap");
+/* Fonts bundled locally via inter-latin.woff2 and plus-jakarta-sans-latin.woff2 */
 
 :root {
   /* Colors – Concept A Light Professional */
@@ -7124,4 +7124,108 @@ select.input option {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px;
+}
+
+/* Quick Presets Strip, Queue Size & Logo-Aligned Workspace Accents */
+.quick-presets-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.quick-presets-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.quick-preset-chip {
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.quick-preset-chip:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.quick-preset-chip.active {
+  background: var(--primary-light);
+  border-color: rgba(220, 38, 38, 0.35);
+  color: var(--primary);
+}
+
+.quick-preset-clear {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  background: rgba(59, 130, 246, 0.12);
+  border: 1px solid rgba(59, 130, 246, 0.3);
+  color: #3b82f6;
+}
+
+.queue-item-size {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.sidebar-link.ws-media .ui-icon {
+  color: #3b82f6;
+}
+
+.sidebar-link.ws-convert .ui-icon {
+  color: #8b5cf6;
+}
+
+.sidebar-link.ws-vault .ui-icon {
+  color: #f59e0b;
+}
+
+.sidebar-link.ws-media.active {
+  color: #2563eb;
+  background: rgba(59, 130, 246, 0.12);
+  border-color: rgba(59, 130, 246, 0.25);
+}
+
+.sidebar-link.ws-convert.active {
+  color: #7c3aed;
+  background: rgba(139, 92, 246, 0.12);
+  border-color: rgba(139, 92, 246, 0.25);
+}
+
+.sidebar-link.ws-vault.active {
+  color: #d97706;
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.28);
+}
+
+[data-theme="dark"] .sidebar-link.ws-media.active,
+.app.dark .sidebar-link.ws-media.active {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.2);
+  border-color: rgba(59, 130, 246, 0.35);
+}
+
+[data-theme="dark"] .sidebar-link.ws-convert.active,
+.app.dark .sidebar-link.ws-convert.active {
+  color: #c4b5fd;
+  background: rgba(139, 92, 246, 0.2);
+  border-color: rgba(139, 92, 246, 0.35);
+}
+
+[data-theme="dark"] .sidebar-link.ws-vault.active,
+.app.dark .sidebar-link.ws-vault.active {
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(245, 158, 11, 0.32);
 }

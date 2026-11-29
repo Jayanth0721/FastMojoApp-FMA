@@ -1,5 +1,6 @@
 """System health, storage configuration, and folder-picker diagnostics endpoints."""
 
+import shutil
 import subprocess
 import sys
 from typing import Optional
@@ -10,6 +11,7 @@ from pydantic import BaseModel
 import backend.config as cfg
 from backend.services.converter import get_converter_capabilities
 from backend.services.media import has_ffprobe, has_pillow
+from backend.services.pdf_studio import WIN_OCR_SCRIPT
 
 router = APIRouter()
 
@@ -22,6 +24,20 @@ class StorageUpdateRequest(BaseModel):
     create_missing: bool = True
     setup_completed: Optional[bool] = None
     permissions: Optional[dict[str, bool]] = None
+
+
+def _has_pdf_editor() -> bool:
+    try:
+        import pypdf  # noqa: F401
+        import reportlab  # noqa: F401
+
+        return True
+    except ImportError:
+        return False
+
+
+def _has_local_ocr() -> bool:
+    return bool(shutil.which("tesseract") or (sys.platform == "win32" and WIN_OCR_SCRIPT.exists()))
 
 
 def _build_health_payload() -> dict:
@@ -38,6 +54,8 @@ def _build_health_payload() -> dict:
             **get_converter_capabilities(),
             "ffprobe": has_ffprobe(),
             "pillow": has_pillow(),
+            "pdf_editor": _has_pdf_editor(),
+            "ocr": _has_local_ocr(),
         },
         "storage": storage,
     }

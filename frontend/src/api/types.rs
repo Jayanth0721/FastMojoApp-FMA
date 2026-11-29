@@ -56,6 +56,12 @@ pub struct SystemCapabilities {
     pub ffprobe: bool,
     #[serde(default)]
     pub pillow: bool,
+    #[serde(default)]
+    pub ffmpeg: bool,
+    #[serde(default)]
+    pub pdf_editor: bool,
+    #[serde(default)]
+    pub ocr: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

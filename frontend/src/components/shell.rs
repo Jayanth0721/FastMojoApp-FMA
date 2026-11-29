@@ -162,21 +162,21 @@ pub fn AppShell() -> Element {
                         span { "Home" }
                     }
                     Link {
-                        class: if matches!(current_route, Route::Media {}) { "sidebar-link active" } else { "sidebar-link" },
+                        class: if matches!(current_route, Route::Media {}) { "sidebar-link ws-media active" } else { "sidebar-link ws-media" },
                         to: Route::Media {},
                         onclick: move |_| mobile_open.set(false),
                         Icon { kind: IconKind::Media, size: 17 }
                         span { "Media" }
                     }
                     Link {
-                        class: if matches!(current_route, Route::Convert {}) { "sidebar-link active" } else { "sidebar-link" },
+                        class: if matches!(current_route, Route::Convert {}) { "sidebar-link ws-convert active" } else { "sidebar-link ws-convert" },
                         to: Route::Convert {},
                         onclick: move |_| mobile_open.set(false),
                         Icon { kind: IconKind::Convert, size: 17 }
                         span { "Convert" }
                     }
                     Link {
-                        class: if matches!(current_route, Route::Vault {}) { "sidebar-link active" } else { "sidebar-link" },
+                        class: if matches!(current_route, Route::Vault {}) { "sidebar-link ws-vault active" } else { "sidebar-link ws-vault" },
                         to: Route::Vault {},
                         onclick: move |_| mobile_open.set(false),
                         Icon { kind: IconKind::Vault, size: 17 }

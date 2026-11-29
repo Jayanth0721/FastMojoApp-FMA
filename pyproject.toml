@@ -1,0 +1,25 @@
+[project]
+name = "fastmojoapp"
+version = "3.2.0"
+description = "Offline-first Media, File & PDF Studio, and Knowledge Vault built with FastAPI, Dioxus WASM, and PyWebView"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "comtypes>=1.5.0; sys_platform == 'win32'",
+    "fastapi>=0.115.0",
+    "httpx>=0.28.0",
+    "markdown>=3.7",
+    "pillow>=11.0.0",
+    "pypdf[crypto]>=5.0.0",
+    "pypdf2>=3.0.1",
+    "python-docx>=1.1.0",
+    "python-multipart>=0.0.12",
+    "python-pptx>=1.0.0",
+    "pywebview>=5.3",
+    "reportlab>=4.2.0",
+    "uvicorn>=0.32.0",
+    "xlsxwriter>=3.2.0",
+]
+
+[dependency-groups]
+dev = []

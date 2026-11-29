@@ -3,16 +3,23 @@ title FastMojoApp Desktop
 cd /d "%~dp0"
 
 echo ========================================================
-echo   FastMojoApp - 3-in-1 Media, Converter ^& Knowledge Vault
+echo   FastMojoApp (FMA) - Media, PDF Studio ^& Vault
 echo ========================================================
 echo.
 
+where uv >nul 2>nul
+if %errorlevel%==0 (
+    if not exist ".venv\Scripts\python.exe" (
+        echo Syncing virtual environment with uv...
+        call uv sync --quiet
+    )
+    start "" uv run --no-sync python desktop.py
+    exit /b 0
+)
+
 if not exist ".venv\Scripts\python.exe" (
-    echo [ERROR] Virtual environment not found at .venv\Scripts\python.exe
-    echo Please create the virtual environment and install requirements:
-    echo   python -m venv .venv
-    echo   .venv\Scripts\pip.exe install -r requirements.txt
-    echo.
+    echo [ERROR] Neither uv nor .venv\Scripts\python.exe found.
+    echo Install uv ^(https://docs.astral.sh/uv/^) and run: uv sync
     pause
     exit /b 1
 )

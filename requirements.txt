@@ -2,6 +2,7 @@ fastapi
 uvicorn
 python-multipart
 pywebview
+pypdf[crypto]
 PyPDF2
 python-docx
 python-pptx
@@ -9,3 +10,5 @@ reportlab
 xlsxwriter
 Markdown
 Pillow
+httpx
+comtypes; sys_platform == 'win32'

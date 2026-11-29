@@ -83,7 +83,7 @@ def serve_spa(full_path: str):
 
             # Missing static asset files with extensions should 404 rather than return index.html
             ext = candidate.suffix.lower()
-            if ext in {".css", ".js", ".wasm", ".map", ".png", ".jpg", ".jpeg", ".ico", ".svg", ".json", ".webp"}:
+            if ext in {".css", ".js", ".wasm", ".woff2", ".woff", ".map", ".png", ".jpg", ".jpeg", ".ico", ".svg", ".json", ".webp"}:
                 raise HTTPException(status_code=404, detail="Static asset not found")
         except HTTPException:
             raise

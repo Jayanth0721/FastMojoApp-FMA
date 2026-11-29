@@ -195,6 +195,45 @@ fn get_file_category_icon(filename: &str) -> IconKind {
     }
 }
 
+const ACCEPTED_INPUT_FORMATS: &[&str] = &[
+    "pdf", "docx", "doc", "pptx", "ppt", "txt", "md",
+    "png", "jpg", "jpeg", "webp", "bmp", "tiff", "gif", "ico",
+    "csv", "json",
+    "mp4", "mkv", "mov", "avi", "webm",
+    "mp3", "wav", "aac", "flac", "ogg", "m4a", "mp4a",
+];
+
+fn enqueue_files(
+    files: Vec<FileData>,
+    mut next_id: Signal<usize>,
+    mut queue: Signal<Vec<QueueItem>>,
+    preferred: Option<&str>,
+) {
+    let mut current_id = next_id();
+    let mut new_items = Vec::new();
+    for file in files {
+        let name = file.name();
+        let size = file.size();
+        let avail = get_available_targets(&name);
+        let default_tgt = preferred
+            .filter(|p| avail.contains(p))
+            .map(str::to_string)
+            .or_else(|| get_default_target(&name).map(str::to_string))
+            .unwrap_or_else(|| "pdf".to_string());
+        new_items.push(QueueItem {
+            id: current_id,
+            file,
+            name,
+            size,
+            target_format: default_tgt,
+            status: QueueItemStatus::Ready,
+        });
+        current_id += 1;
+    }
+    next_id.set(current_id);
+    queue.with_mut(|q| q.extend(new_items));
+}
+
 #[component]
 pub fn Convert() -> Element {
     let api = use_api_client();
@@ -211,6 +250,7 @@ pub fn Convert() -> Element {
     let mut bitrate_opt = use_signal(|| "192k".to_string());
     let mut show_options = use_signal(|| false);
     let mut show_presets = use_signal(|| false);
+    let mut preferred_target = use_signal(|| None::<String>);
     let mut is_batch_converting = use_signal(|| false);
     let mut history = use_signal(Vec::<ConvertedFile>::new);
 
@@ -256,16 +296,24 @@ pub fn Convert() -> Element {
                     p { "Convert files, combine scans into PDF, merge, split, number pages, sign, and run offline OCR." }
                 }
                 div { class: "capability-pills",
-                    span { class: if caps.pdf_to_docx { "badge badge-success" } else { "badge badge-warning" },
+                    span {
+                        class: if caps.pdf_to_docx { "badge badge-success" } else { "badge badge-warning" },
+                        title: if caps.pdf_to_docx { "PyPDF2 & python-docx ready" } else { "Install python-docx / PyPDF2 for PDF ↔ Word" },
                         "PDF ↔ Word"
                     }
-                    span { class: "badge badge-success",
+                    span {
+                        class: if caps.pdf_editor { "badge badge-success" } else { "badge badge-warning" },
+                        title: if caps.pdf_editor { "pypdf & ReportLab ready" } else { "PDF editing engine unavailable" },
                         "PDF Editor"
                     }
-                    span { class: "badge badge-success",
+                    span {
+                        class: if caps.ocr { "badge badge-success" } else { "badge badge-warning" },
+                        title: if caps.ocr { "On-device OCR ready" } else { "Install Tesseract or use Windows OCR" },
                         "Offline OCR"
                     }
-                    span { class: "badge badge-success",
+                    span {
+                        class: if caps.ffmpeg { "badge badge-success" } else { "badge badge-warning" },
+                        title: if caps.ffmpeg { "FFmpeg CLI available" } else { "FFmpeg not found on PATH" },
                         "FFmpeg"
                     }
                 }
@@ -325,7 +373,7 @@ pub fn Convert() -> Element {
                                 class: if show_presets() { "btn-secondary sm" } else { "btn-ghost sm" },
                                 onclick: move |_| show_presets.set(!show_presets()),
                                 Icon { kind: IconKind::Layers, size: 14 }
-                                span { "Presets" }
+                                span { "More Presets" }
                             }
                             button {
                                 class: if show_options() { "btn-secondary sm" } else { "btn-ghost sm" },
@@ -347,78 +395,107 @@ pub fn Convert() -> Element {
                         }
                     }
 
-                    // Dropzone supporting multiple files (Dropzone-first per Concept A & B)
-                    label {
-                        class: if dragging() { "file-drop drag-active" } else { "file-drop" },
-                        ondragover: move |e| {
-                            e.prevent_default();
-                            dragging.set(true);
-                        },
-                        ondragleave: move |_| dragging.set(false),
-                        ondrop: move |e| {
-                            e.prevent_default();
-                            dragging.set(false);
-                            let files = e.files();
-                            let mut current_id = next_id();
-                            let mut new_items = Vec::new();
-                            for file in files {
-                                let name = file.name();
-                                let default_tgt = get_default_target(&name).unwrap_or("pdf").to_string();
-                                let size = 0u64;
-                                new_items.push(QueueItem {
-                                    id: current_id,
-                                    file,
-                                    name,
-                                    size,
-                                    target_format: default_tgt,
-                                    status: QueueItemStatus::Ready,
-                                });
-                                current_id += 1;
-                            }
-                            next_id.set(current_id);
-                            queue.with_mut(|q| q.extend(new_items));
-                        },
-                        input {
-                            class: "sr-only",
-                            r#type: "file",
-                            multiple: true,
-                            accept: ".pdf,.docx,.doc,.pptx,.ppt,.txt,.md,.png,.jpg,.jpeg,.webp,.bmp,.tiff,.gif,.ico,.csv,.json,.mp4,.mkv,.mov,.avi,.webm,.mp3,.wav,.aac,.flac,.ogg,.m4a,.mp4a",
-                            onchange: move |event| {
-                                let files = event.files();
-                                let mut current_id = next_id();
-                                let mut new_items = Vec::new();
-                                for file in files {
-                                    let name = file.name();
-                                    let default_tgt = get_default_target(&name).unwrap_or("pdf").to_string();
-                                    let size = 0u64;
-                                    new_items.push(QueueItem {
-                                        id: current_id,
-                                        file,
-                                        name,
-                                        size,
-                                        target_format: default_tgt,
-                                        status: QueueItemStatus::Ready,
-                                    });
-                                    current_id += 1;
+                    // Quick Presets Strip directly above Dropzone
+                    div { class: "quick-presets-strip",
+                        span { class: "quick-presets-label", "Quick target:" }
+                        for &(pid, plabel, ptgt) in &[
+                            ("pdf_docx", "PDF → Word", "docx"),
+                            ("img_jpg", "Image → JPG", "jpg"),
+                            ("img_webp", "Image → WebP", "webp"),
+                            ("extract_mp3", "Media → MP3", "mp3"),
+                        ] {
+                            {
+                                let is_pref = preferred_target().as_deref() == Some(ptgt);
+                                let tgt_s = ptgt.to_string();
+                                rsx! {
+                                    button {
+                                        key: "{pid}",
+                                        class: if is_pref { "quick-preset-chip active" } else { "quick-preset-chip" },
+                                        onclick: move |_| {
+                                            preferred_target.set(Some(tgt_s.clone()));
+                                            let mut updated = 0usize;
+                                            queue.with_mut(|q| {
+                                                for item in q.iter_mut() {
+                                                    if get_available_targets(&item.name).contains(&ptgt) {
+                                                        item.target_format = tgt_s.clone();
+                                                        updated += 1;
+                                                    }
+                                                }
+                                            });
+                                            if updated > 0 {
+                                                toast.success(format!("Switched {updated} queued file(s) to {}", tgt_s.to_uppercase()));
+                                            } else {
+                                                toast.info(format!("Next compatible files will convert to {}", tgt_s.to_uppercase()));
+                                            }
+                                        },
+                                        "{plabel}"
+                                    }
                                 }
-                                next_id.set(current_id);
-                                queue.with_mut(|q| q.extend(new_items));
-                            },
+                            }
                         }
-                        span { class: "file-drop-icon",
-                            Icon { kind: IconKind::Upload, size: 34 }
-                        }
-                        strong { "Drag & Drop Files Here" }
-                        span { class: "file-drop-subtext",
-                            "or click to browse · multiple files supported"
+                        if let Some(ref pt) = preferred_target() {
+                            button {
+                                class: "quick-preset-clear",
+                                title: "Reset to smart per-file default",
+                                onclick: move |_| preferred_target.set(None),
+                                "Default: {pt.to_uppercase()} ×"
+                            }
                         }
                     }
 
-                    // Supported Formats Chips Row
-                    div { class: "supported-formats-row",
-                        span { class: "supported-formats-label", "Supported Formats:" }
-                        for fmt_lbl in ["MP4", "MKV", "MP3", "WAV", "PDF", "DOCX", "PNG", "WEBP", "XLSX"] {
-                            span { key: "{fmt_lbl}", class: "format-chip", "{fmt_lbl}" }
+                    // Dropzone supporting multiple files (Dropzone-first per Concept A & B)
+                    {
+                        let accept_attr = ACCEPTED_INPUT_FORMATS
+                            .iter()
+                            .map(|ext| format!(".{ext}"))
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        let chip_labels: Vec<String> = ACCEPTED_INPUT_FORMATS
+                            .iter()
+                            .filter(|e| !matches!(**e, "doc" | "ppt" | "jpeg"))
+                            .map(|e| e.to_uppercase())
+                            .collect();
+
+                        rsx! {
+                            label {
+                                class: if dragging() { "file-drop drag-active" } else { "file-drop" },
+                                ondragover: move |e| {
+                                    e.prevent_default();
+                                    dragging.set(true);
+                                },
+                                ondragleave: move |_| dragging.set(false),
+                                ondrop: move |e| {
+                                    e.prevent_default();
+                                    dragging.set(false);
+                                    let pref = preferred_target();
+                                    enqueue_files(e.files(), next_id, queue, pref.as_deref());
+                                },
+                                input {
+                                    class: "sr-only",
+                                    r#type: "file",
+                                    multiple: true,
+                                    accept: "{accept_attr}",
+                                    onchange: move |event| {
+                                        let pref = preferred_target();
+                                        enqueue_files(event.files(), next_id, queue, pref.as_deref());
+                                    },
+                                }
+                                span { class: "file-drop-icon",
+                                    Icon { kind: IconKind::Upload, size: 34 }
+                                }
+                                strong { "Drag & Drop Files Here" }
+                                span { class: "file-drop-subtext",
+                                    "or click to browse · multiple files supported"
+                                }
+                            }
+
+                            // Supported Formats Chips Row derived from ACCEPTED_INPUT_FORMATS
+                            div { class: "supported-formats-row",
+                                span { class: "supported-formats-label", "Supported Formats:" }
+                                for fmt_lbl in chip_labels {
+                                    span { key: "{fmt_lbl}", class: "format-chip", "{fmt_lbl}" }
+                                }
+                            }
                         }
                     }
 
@@ -472,10 +549,12 @@ pub fn Convert() -> Element {
                                                                     }
                                                                 }
                                                             });
+                                                            let target_up = target.to_uppercase();
+                                                            preferred_target.set(Some(target.clone()));
                                                             if updated_count > 0 {
-                                                                toast.success(format!("Applied {} preset to {} queued file(s)", target.to_uppercase(), updated_count));
+                                                                toast.success(format!("Applied {target_up} preset to {updated_count} queued file(s)"));
                                                             } else {
-                                                                toast.info(format!("Preset {} selected. Drop matching files to convert.", target.to_uppercase()));
+                                                                toast.info(format!("Next compatible files will convert to {target_up}"));
                                                             }
                                                         }
                                                     },
@@ -588,6 +667,9 @@ pub fn Convert() -> Element {
                                                     div { class: "queue-item-meta",
                                                         strong { class: "queue-item-name", title: "{it.name}", "{it.name}" }
                                                         span { class: "queue-item-status-hint",
+                                                            if it.size > 0 {
+                                                                span { class: "queue-item-size", "{format_size(it.size)} · " }
+                                                            }
                                                             match &it.status {
                                                                 QueueItemStatus::Ready => rsx! { span { class: "status-ready", "Ready to convert" } },
                                                                 QueueItemStatus::Converting => rsx! { span { class: "status-converting", "Converting locally…" } },

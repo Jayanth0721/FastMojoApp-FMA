@@ -74,22 +74,27 @@ FastMojoApp grew out of a simple goal: replace three separate everyday desktop t
 
 ### Option B: Command Line
 
-1. **Build the Dioxus WASM Frontend**:
+1. **Sync the Python Environment (`uv`)**:
+```bash
+uv sync
+```
+
+2. **Build the Dioxus WASM Frontend**:
 ```bash
 cd frontend
 ..\.tools\dioxus\bin\dx.exe build --web --release
 cd ..
 ```
 
-2. **Start the Web Server**:
+3. **Start the Web Server**:
 ```bash
-.venv\Scripts\python.exe -m uvicorn app:app --host 127.0.0.1 --port 8000
+uv run uvicorn app:app --host 127.0.0.1 --port 8000
 ```
 Open `http://127.0.0.1:8000` in your browser.
 
-3. **Or Launch the Native Desktop Window**:
+4. **Or Launch the Native Desktop Window**:
 ```bash
-.venv\Scripts\python.exe desktop.py
+uv run python desktop.py
 ```
 
 ---
@@ -99,7 +104,7 @@ Open `http://127.0.0.1:8000` in your browser.
 Run the full automated test suite (health & dynamic storage API, SPA routes, media CRUD & byte-range headers, PNG ↔ JPG & format checks, vault `.md`/`.txt`/Keep notes, PDF Workbench & OCR pipeline):
 
 ```bash
-.venv\Scripts\python.exe -m unittest discover -s tests -v
+uv run python -m unittest discover -s tests -v
 ```
 
 ---
@@ -112,7 +117,9 @@ FastMojoApp-FMA/
 ├── desktop.py                   # PyWebView native window host
 ├── launch_desktop.bat           # 1-click native desktop launcher
 ├── launch_web.bat               # 1-click browser web launcher
-├── requirements.txt             # Python backend dependencies
+├── pyproject.toml               # uv project & dependency specification
+├── uv.lock                      # Deterministic locked dependency graph
+├── requirements.txt             # Fallback pip requirements list
 ├── backend/
 │   ├── config.py                # Dynamic storage paths, workspace_config.json, safe_resolve()
 │   ├── routers/

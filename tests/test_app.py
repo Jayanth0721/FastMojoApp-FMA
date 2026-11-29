@@ -61,6 +61,9 @@ class FastMojoAppTests(unittest.TestCase):
             data = resp.json()
             self.assertEqual(data["status"], "ok")
             self.assertIn("capabilities", data)
+            self.assertIn("ffmpeg", data["capabilities"])
+            self.assertIn("pdf_editor", data["capabilities"])
+            self.assertIn("ocr", data["capabilities"])
             self.assertIn("storage", data)
             self.assertEqual(set(data["features"]), {"media", "convert", "vault"})
 

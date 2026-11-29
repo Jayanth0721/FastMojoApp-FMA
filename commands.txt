@@ -1,5 +1,11 @@
+# Sync environment with uv:
+uv sync
+
 # Web Server:
-.venv\Scripts\python.exe -m uvicorn app:app --host 127.0.0.1 --port 8000
+uv run uvicorn app:app --host 127.0.0.1 --port 8000
 
 # Native Desktop Window (PyWebView):
-.venv\Scripts\python.exe desktop.py
+uv run python desktop.py
+
+# Run Test Suite:
+uv run python -m unittest discover -s tests -v
