@@ -85,18 +85,19 @@ SUPPORTED_FORMATS: dict[str, list[str]] = {
     "csv": ["xlsx", "json", "html"],
     "json": ["csv", "txt"],
     # Video & Media (Audio extraction & transcode)
-    "mp4": ["mp3", "wav", "aac", "flac", "ogg", "gif", "webm"],
-    "mkv": ["mp3", "wav", "aac", "flac", "ogg", "gif", "mp4", "webm"],
-    "mov": ["mp3", "wav", "aac", "flac", "ogg", "gif", "mp4"],
-    "avi": ["mp3", "wav", "aac", "flac", "ogg", "mp4"],
-    "webm": ["mp3", "wav", "aac", "flac", "ogg", "mp4", "gif"],
+    "mp4": ["mp3", "wav", "aac", "flac", "ogg", "m4a", "mp4a", "gif", "webm"],
+    "mkv": ["mp3", "wav", "aac", "flac", "ogg", "m4a", "mp4a", "gif", "mp4", "webm"],
+    "mov": ["mp3", "wav", "aac", "flac", "ogg", "m4a", "mp4a", "gif", "mp4"],
+    "avi": ["mp3", "wav", "aac", "flac", "ogg", "m4a", "mp4a", "mp4"],
+    "webm": ["mp3", "wav", "aac", "flac", "ogg", "m4a", "mp4a", "mp4", "gif"],
     # Audio cross-conversion
-    "mp3": ["wav", "aac", "flac", "ogg"],
-    "wav": ["mp3", "aac", "flac", "ogg"],
-    "aac": ["mp3", "wav", "flac", "ogg"],
-    "flac": ["mp3", "wav", "aac", "ogg"],
-    "ogg": ["mp3", "wav", "aac", "flac"],
-    "m4a": ["mp3", "wav", "flac"],
+    "mp3": ["wav", "aac", "flac", "ogg", "m4a", "mp4a"],
+    "wav": ["mp3", "aac", "flac", "ogg", "m4a", "mp4a"],
+    "aac": ["mp3", "wav", "flac", "ogg", "m4a", "mp4a"],
+    "flac": ["mp3", "wav", "aac", "ogg", "m4a", "mp4a"],
+    "ogg": ["mp3", "wav", "aac", "flac", "m4a", "mp4a"],
+    "m4a": ["mp3", "wav", "aac", "flac", "ogg", "mp4a"],
+    "mp4a": ["mp3", "wav", "aac", "flac", "ogg", "m4a"],
 }
 
 DEFAULT_TARGETS: dict[str, str] = {
@@ -106,9 +107,9 @@ DEFAULT_TARGETS: dict[str, str] = {
     "ppt": "pdf",
     "txt": "pdf",
     "md": "pdf",
-    "png": "webp",
-    "jpg": "webp",
-    "jpeg": "webp",
+    "png": "jpg",
+    "jpg": "png",
+    "jpeg": "png",
     "webp": "png",
     "bmp": "png",
     "tiff": "png",
@@ -127,6 +128,7 @@ DEFAULT_TARGETS: dict[str, str] = {
     "flac": "mp3",
     "ogg": "mp3",
     "m4a": "mp3",
+    "mp4a": "mp3",
 }
 
 
@@ -416,10 +418,12 @@ def convert_media(
         if target == "gif":
             # High-quality 10fps animated GIF capped at 480px width for social/web
             cmd += ["-t", "15", "-vf", "fps=10,scale=480:-1:flags=lanczos", out_path]
-        elif target in ("mp3", "wav", "aac", "flac", "ogg", "m4a"):
+        elif target in ("mp3", "wav", "aac", "flac", "ogg", "m4a", "mp4a"):
             cmd += ["-vn"]
             if target == "mp3":
                 cmd += ["-b:a", bitrate, "-c:a", "libmp3lame"]
+            elif target == "mp4a":
+                cmd += ["-b:a", bitrate, "-c:a", "aac", "-f", "mp4"]
             elif target in ("aac", "m4a"):
                 cmd += ["-b:a", bitrate, "-c:a", "aac"]
             elif target == "ogg":
@@ -851,7 +855,7 @@ def convert_uploaded_document(
         # 1. Media / Audio / Video (FFmpeg)
         if src_ext in (
             "mp4", "mkv", "mov", "avi", "webm",
-            "mp3", "wav", "aac", "flac", "ogg", "m4a", "wma",
+            "mp3", "wav", "aac", "flac", "ogg", "m4a", "mp4a", "wma",
         ):
             convert_media(content, src_ext, target, bitrate=bitrate or "192k", out_path=tmp_out_path)
 

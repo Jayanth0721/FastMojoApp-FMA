@@ -8,7 +8,7 @@ Built with a modular **FastAPI (Python 3.12)** asynchronous backend, a **Dioxus 
 
 ## 🌟 Core Workspaces & Capabilities
 
-### 1. Universal File Converter (Filee Batch Engine)
+### 1. File & PDF Studio (Filee Batch Engine)
 *Inspired by [KnifeLemon/Filee](https://github.com/KnifeLemon/Filee) — 100% offline, local, and private.*
 - **Multi-File Batch Queue**: Drop single or multiple files at once. Each queued file displays format badges, individual conversion target pills, and real-time status.
 - **Categorized Presets Toolbar**: Filter presets by **Documents**, **Images**, **Audio & Video**, or **Data & Sheets** and apply them across the entire batch with a single click.

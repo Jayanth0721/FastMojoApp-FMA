@@ -20,26 +20,23 @@ pub fn Tutorial() -> Element {
 
     rsx! {
         section { class: "tutorial-workspace",
-            div { class: "workspace-hero",
-                div { class: "workspace-icon",
-                    Icon { kind: IconKind::File, size: 30 }
-                }
-                div { class: "workspace-hero-text",
+            div { class: "page-header-bar",
+                div { class: "page-header-left",
                     h1 { "Studio Guide & Shortcuts" }
-                    p { "Quick reference for 1.43:1 cinema controls, Filee batch presets, Cloud/NAS sync, and keyboard shortcuts." }
+                    p { "Quick reference for 1.43:1 cinema controls, File & PDF Studio workflows, Cloud/NAS sync, and keyboard shortcuts." }
                 }
                 div { class: "workspace-hero-actions",
                     Link {
                         class: "btn-primary",
                         to: Route::Media {},
                         Icon { kind: IconKind::Media, size: 16 }
-                        span { "Launch Media Studio" }
+                        span { "Media Library" }
                     }
                     Link {
                         class: "btn-secondary",
                         to: Route::Convert {},
                         Icon { kind: IconKind::Convert, size: 16 }
-                        span { "Open Converter" }
+                        span { "File & PDF Studio" }
                     }
                 }
             }
@@ -69,7 +66,7 @@ pub fn Tutorial() -> Element {
                 button {
                     class: if active_tab() == TutorialTab::Converter { "tutorial-pill-link active" } else { "tutorial-pill-link" },
                     onclick: move |_| active_tab.set(TutorialTab::Converter),
-                    "📄 Filee Batch Converter"
+                    "📄 File & PDF Studio"
                 }
                 button {
                     class: if active_tab() == TutorialTab::Vault { "tutorial-pill-link active" } else { "tutorial-pill-link" },
@@ -381,7 +378,7 @@ pub fn Tutorial() -> Element {
                         }
                         div { class: "tutorial-card-title",
                             span { "FILEE-STYLE BATCH ENGINE" }
-                            h3 { "Multi-Format Batch Converter & Presets Toolbar" }
+                            h3 { "File & PDF Studio — Batch Converter & Presets" }
                         }
                     }
                     div { class: "tutorial-card-body",

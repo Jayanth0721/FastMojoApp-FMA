@@ -1,13 +1,15 @@
 """Knowledge Vault API endpoints."""
 
-from fastapi import APIRouter, Form
+from fastapi import APIRouter, Body, Form
 
 from backend.services.vault import (
     create_vault_item,
     delete_vault_item,
     list_vault_tree,
+    read_keep_notes,
     read_vault_note,
     rename_vault_item,
+    save_keep_notes,
     write_vault_note,
 )
 
@@ -56,3 +58,14 @@ def vault_rename(
 def vault_delete(path: str = Form(...)) -> dict:
     delete_vault_item(path)
     return {"success": True}
+
+
+@router.get("/api/vault/keep")
+def vault_keep_list() -> list:
+    return read_keep_notes()
+
+
+@router.post("/api/vault/keep")
+def vault_keep_save(notes: list = Body(...)) -> dict:
+    saved = save_keep_notes(notes)
+    return {"success": True, "notes": saved}

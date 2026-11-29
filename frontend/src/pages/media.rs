@@ -11,6 +11,12 @@ pub struct ActivePlayItem {
     pub url: String,
     pub is_local: bool,
     pub size: Option<u64>,
+    pub modified: Option<f64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub dpi: Option<u32>,
+    pub bit_depth: Option<u32>,
+    pub path: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -19,6 +25,7 @@ pub struct LocalMediaItem {
     pub size: u64,
     pub url: String,
     pub category: MediaCategory,
+    pub modified: Option<f64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -44,10 +51,29 @@ struct DisplayItem {
     url: String,
     is_local: bool,
     meta: String,
+    modified: Option<f64>,
     duration: Option<f64>,
     width: Option<u32>,
     height: Option<u32>,
     codec: Option<String>,
+    dpi: Option<u32>,
+    bit_depth: Option<u32>,
+    path: Option<String>,
+}
+
+fn play_item_from_display(entry: &DisplayItem) -> ActivePlayItem {
+    ActivePlayItem {
+        name: entry.name.clone(),
+        url: entry.url.clone(),
+        is_local: entry.is_local,
+        size: Some(entry.size),
+        modified: entry.modified,
+        width: entry.width,
+        height: entry.height,
+        dpi: entry.dpi,
+        bit_depth: entry.bit_depth,
+        path: entry.path.clone(),
+    }
 }
 
 #[component]
@@ -97,6 +123,17 @@ pub fn Media() -> Element {
         });
     });
 
+    use_effect(move || {
+        let is_loading = loading();
+        let _cat = *filter.read();
+        let mode = view_mode();
+        if !is_loading && mode == "grid" {
+            spawn(async move {
+                let _ = document::eval("if (window.__fastmojo_motion) window.__fastmojo_motion.staggerCards('.media-grid .media-card');");
+            });
+        }
+    });
+
     // Merge server media and zero-upload local media
     let server_snapshot = media_list.read().clone();
     let local_snapshot = local_library.read().clone();
@@ -112,10 +149,14 @@ pub fn Media() -> Element {
             url: item.url.clone(),
             is_local: true,
             meta: "Direct Local File".to_string(),
+            modified: item.modified,
             duration: None,
             width: None,
             height: None,
             codec: None,
+            dpi: None,
+            bit_depth: None,
+            path: None,
         });
     }
 
@@ -128,10 +169,14 @@ pub fn Media() -> Element {
             url: api.media_url(&f.name),
             is_local: false,
             meta: format_meta(f),
+            modified: f.modified,
             duration: f.duration,
             width: f.width,
             height: f.height,
             codec: f.codec.clone(),
+            dpi: f.dpi,
+            bit_depth: f.bit_depth,
+            path: f.path.clone(),
         });
     }
     for f in &server_snapshot.audio {
@@ -142,10 +187,14 @@ pub fn Media() -> Element {
             url: api.media_url(&f.name),
             is_local: false,
             meta: format_meta(f),
+            modified: f.modified,
             duration: f.duration,
             width: None,
             height: None,
             codec: None,
+            dpi: None,
+            bit_depth: None,
+            path: f.path.clone(),
         });
     }
     for f in &server_snapshot.image {
@@ -156,10 +205,14 @@ pub fn Media() -> Element {
             url: api.media_url(&f.name),
             is_local: false,
             meta: format_meta(f),
+            modified: f.modified,
             duration: None,
             width: f.width,
             height: f.height,
             codec: None,
+            dpi: f.dpi,
+            bit_depth: f.bit_depth,
+            path: f.path.clone(),
         });
     }
 
@@ -187,19 +240,16 @@ pub fn Media() -> Element {
 
     rsx! {
         section { class: "media-workspace",
-            div { class: "workspace-hero media-hero",
-                div { class: "workspace-icon",
-                    Icon { kind: IconKind::Media, size: 30 }
-                }
-                div { class: "workspace-hero-text",
-                    h1 { "Media Studio" }
-                    p { "Zero-upload 4K/IMAX cinema playback, 200% audio equalizer, multi-track subtitles, and remote NAS streaming." }
+            div { class: "page-header-bar",
+                div { class: "page-header-left",
+                    h1 { "Media Library" }
+                    p { "Stream 4K/IMAX local movies directly, customize EQ & subtitles, or browse NAS media." }
                 }
                 div { class: "workspace-hero-actions",
                     // Action 1: Instant Single Play
                     label { class: "btn-primary", r#for: "local-video-player-input",
-                        Icon { kind: IconKind::Media, size: 18 }
-                        span { "Play Movie / Video" }
+                        Icon { kind: IconKind::Play, size: 16 }
+                        span { "Play Local" }
                     }
                     input {
                         class: "sr-only",
@@ -213,20 +263,28 @@ pub fn Media() -> Element {
                                     if (el && el.files && el.files[0]) {
                                         let file = el.files[0];
                                         let blobUrl = URL.createObjectURL(file);
-                                        dioxus.send(file.name + "\n" + blobUrl + "\n" + file.size);
+                                        let modSec = file.lastModified ? (file.lastModified / 1000.0) : "";
+                                        dioxus.send(file.name + "\n" + blobUrl + "\n" + file.size + "\n" + modSec);
                                     }
                                 "#);
                                 if let Ok(msg) = eval.recv::<String>().await {
-                                    let mut parts = msg.splitn(3, '\n');
+                                    let mut parts = msg.splitn(4, '\n');
                                     let name = parts.next().unwrap_or("Local Media").to_string();
                                     let url = parts.next().unwrap_or("").to_string();
                                     let size = parts.next().and_then(|s| s.parse::<u64>().ok());
+                                    let modified = parts.next().and_then(|s| s.parse::<f64>().ok());
                                     if !url.is_empty() {
                                         active_player_item.set(Some(ActivePlayItem {
                                             name,
                                             url,
                                             is_local: true,
                                             size,
+                                            modified,
+                                            width: None,
+                                            height: None,
+                                            dpi: None,
+                                            bit_depth: None,
+                                            path: None,
                                         }));
                                     }
                                 }
@@ -259,10 +317,11 @@ pub fn Media() -> Element {
                                             else if (f.type.startsWith("image/")) cat = "image";
                                             else {
                                                 let ext = f.name.split('.').pop().toLowerCase();
-                                                if (["mp3", "wav", "flac", "ogg", "m4a", "aac"].includes(ext)) cat = "audio";
+                                                if (["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac"].includes(ext)) cat = "audio";
                                                 else if (["jpg", "jpeg", "png", "gif", "webp", "bmp", "svg"].includes(ext)) cat = "image";
                                             }
-                                            lines.push(f.name + "\t" + f.size + "\t" + cat + "\t" + url);
+                                            let mod_sec = f.lastModified ? (f.lastModified / 1000.0) : "";
+                                            lines.push(f.name + "\t" + f.size + "\t" + cat + "\t" + url + "\t" + mod_sec);
                                         }
                                         dioxus.send(lines.join("\n"));
                                     }
@@ -271,7 +330,7 @@ pub fn Media() -> Element {
                                     let mut new_items = Vec::new();
                                     for line in msg.lines() {
                                         let parts: Vec<&str> = line.split('\t').collect();
-                                        if parts.len() == 4 {
+                                        if parts.len() >= 4 {
                                             let name = parts[0].to_string();
                                             let size = parts[1].parse::<u64>().unwrap_or(0);
                                             let cat = match parts[2] {
@@ -280,7 +339,8 @@ pub fn Media() -> Element {
                                                 _ => MediaCategory::Video,
                                             };
                                             let url = parts[3].to_string();
-                                            new_items.push(LocalMediaItem { name, size, url, category: cat });
+                                            let modified = parts.get(4).and_then(|s| s.parse::<f64>().ok());
+                                            new_items.push(LocalMediaItem { name, size, url, category: cat, modified });
                                         }
                                     }
                                     let count = new_items.len();
@@ -433,38 +493,11 @@ pub fn Media() -> Element {
                 }
             }
 
-            // Zero-Upload VLC/MX Theatre Dropzone
-            div { class: "media-theatre-dropzone",
-                label {
-                    r#for: "local-video-player-input",
-                    class: "theatre-dropzone-label",
-                    div { class: "theatre-dropzone-content",
-                        div { class: "theatre-icon-circle",
-                            Icon { kind: IconKind::Media, size: 36 }
-                        }
-                        div { class: "theatre-dropzone-text",
-                            strong { "Open Any Movie or Audio to Play Instantly" }
-                            p { "Direct local hardware-accelerated streaming (like VLC & MX Player). Zero upload, zero latency, zero disk copying." }
-                            div { class: "theatre-formats-row",
-                                span { "4K MP4" }
-                                span { "MKV" }
-                                span { "WebM" }
-                                span { "MOV" }
-                                span { "AVI" }
-                                span { "MP3" }
-                                span { "FLAC" }
-                                span { "WAV" }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Workspace Library Header & Controls
+            // Workspace Library Header & Controls (Underline Tabs matching Concept A & B)
             div { class: "media-controls",
                 div { class: "filter-tabs", role: "tablist",
                     FilterTab {
-                        label: "All Files",
+                        label: "All",
                         count: total_count,
                         active: matches!(active_filter, MediaCategory::All),
                         onclick: move |_| filter.set(MediaCategory::All),
@@ -560,7 +593,6 @@ pub fn Media() -> Element {
                     for entry in all_entries.clone() {
                         {
                             let name = entry.name.clone();
-                            let name_play = name.clone();
                             let name_rename = name.clone();
                             let name_delete = name.clone();
                             let media_src = entry.url.clone();
@@ -571,23 +603,14 @@ pub fn Media() -> Element {
                             let h_opt = entry.height;
                             let dur_opt = entry.duration;
                             let codec_opt = entry.codec.clone();
+                            let play_item_thumb = play_item_from_display(&entry);
+                            let play_item_btn = play_item_thumb.clone();
 
                             rsx! {
                                 div { key: "{name}_{is_local}", class: "media-card",
                                     div {
                                         class: "media-thumbnail",
-                                        onclick: {
-                                            let name_play = name_play.clone();
-                                            let media_src = media_src.clone();
-                                            move |_| {
-                                                active_player_item.set(Some(ActivePlayItem {
-                                                    name: name_play.clone(),
-                                                    url: media_src.clone(),
-                                                    is_local,
-                                                    size: Some(entry.size),
-                                                }));
-                                            }
-                                        },
+                                        onclick: move |_| active_player_item.set(Some(play_item_thumb.clone())),
                                         match entry.category {
                                             MediaCategory::Image => rsx! {
                                                 img {
@@ -652,20 +675,9 @@ pub fn Media() -> Element {
                                         div { class: "media-actions",
                                             button {
                                                 class: "btn-primary sm",
-                                                onclick: {
-                                                    let name_play = name_play.clone();
-                                                    let media_src = media_src.clone();
-                                                    move |_| {
-                                                        active_player_item.set(Some(ActivePlayItem {
-                                                            name: name_play.clone(),
-                                                            url: media_src.clone(),
-                                                            is_local,
-                                                            size: Some(entry.size),
-                                                        }));
-                                                    }
-                                                },
+                                                onclick: move |_| active_player_item.set(Some(play_item_btn.clone())),
                                                 Icon { kind: IconKind::Media, size: 14 }
-                                                span { "Play" }
+                                                span { "Open" }
                                             }
                                             button {
                                                 class: "icon-button sm",
@@ -705,13 +717,12 @@ pub fn Media() -> Element {
                             for entry in all_entries.clone() {
                                 {
                                     let name = entry.name.clone();
-                                    let name_play = name.clone();
                                     let name_rename = name.clone();
                                     let name_delete = name.clone();
-                                    let media_src = entry.url.clone();
                                     let is_local = entry.is_local;
                                     let size_label = format_file_size(entry.size);
                                     let cat_label = category_name(entry.category);
+                                    let play_item_row = play_item_from_display(&entry);
 
                                     rsx! {
                                         tr { key: "{name}_{is_local}",
@@ -737,20 +748,9 @@ pub fn Media() -> Element {
                                                 div { class: "table-actions-row",
                                                     button {
                                                         class: "button primary sm",
-                                                        onclick: {
-                                                            let name_play = name_play.clone();
-                                                            let media_src = media_src.clone();
-                                                            move |_| {
-                                                                active_player_item.set(Some(ActivePlayItem {
-                                                                    name: name_play.clone(),
-                                                                    url: media_src.clone(),
-                                                                    is_local,
-                                                                    size: Some(entry.size),
-                                                                }));
-                                                            }
-                                                        },
+                                                        onclick: move |_| active_player_item.set(Some(play_item_row.clone())),
                                                         Icon { kind: IconKind::Media, size: 14 }
-                                                        span { "Play" }
+                                                        span { "Open" }
                                                     }
                                                     button {
                                                         class: "icon-button sm",
@@ -778,29 +778,154 @@ pub fn Media() -> Element {
                 }
             }
 
+            div { class: "media-library-footer",
+                span {
+                    if total_count == 1 { "Showing 1 file" } else { "Showing {total_count} files" }
+                }
+            }
+
             // Built-in VLC / MX Theatre Player Modal
             if let Some(item) = active_player_item.read().clone() {
                 MediaPlayerModal {
-                    item: item,
+                    item: item.clone(),
                     playlist: ordered_names.clone(),
                     on_select: {
                         let api = api.clone();
                         let all_entries = all_entries.clone();
                         move |next_name: String| {
                             if let Some(target) = all_entries.iter().find(|e| e.name == next_name) {
-                                active_player_item.set(Some(ActivePlayItem {
-                                    url: target.url.clone(),
-                                    name: target.name.clone(),
-                                    is_local: target.is_local,
-                                    size: Some(target.size),
-                                }));
+                                active_player_item.set(Some(play_item_from_display(target)));
                             } else {
                                 active_player_item.set(Some(ActivePlayItem {
                                     url: api.media_url(&next_name),
                                     name: next_name,
                                     is_local: false,
                                     size: None,
+                                    modified: None,
+                                    width: None,
+                                    height: None,
+                                    dpi: None,
+                                    bit_depth: None,
+                                    path: None,
                                 }));
+                            }
+                        }
+                    },
+                    on_delete: {
+                        let api = api.clone();
+                        let all_entries = all_entries.clone();
+                        let ordered_names = ordered_names.clone();
+                        move |target_name: String| {
+                            let is_local = all_entries
+                                .iter()
+                                .find(|e| e.name == target_name)
+                                .map(|e| e.is_local)
+                                .unwrap_or_else(|| {
+                                    active_player_item
+                                        .read()
+                                        .as_ref()
+                                        .map(|cur| cur.is_local)
+                                        .unwrap_or(false)
+                                });
+
+                            let next_candidate = ordered_names
+                                .iter()
+                                .position(|n| n == &target_name)
+                                .and_then(|idx| {
+                                    ordered_names
+                                        .get(idx + 1)
+                                        .or_else(|| idx.checked_sub(1).and_then(|p| ordered_names.get(p)))
+                                })
+                                .cloned();
+
+                            if is_local {
+                                local_library.write().retain(|it| it.name != target_name);
+                                toast.success(format!("Removed {target_name} from library"));
+                                if let Some(next_name) = next_candidate {
+                                    if let Some(target) = all_entries.iter().find(|e| e.name == next_name) {
+                                        active_player_item.set(Some(play_item_from_display(target)));
+                                    } else {
+                                        active_player_item.set(None);
+                                    }
+                                } else {
+                                    active_player_item.set(None);
+                                }
+                            } else {
+                                let api = api.clone();
+                                let entries_snap = all_entries.clone();
+                                spawn(async move {
+                                    match api.delete_media(&target_name).await {
+                                        Ok(_) => {
+                                            toast.success(format!("Deleted {target_name}"));
+                                            if let Ok(list) = api.list_media().await {
+                                                media_list.set(list);
+                                            }
+                                            if let Some(next_name) = next_candidate {
+                                                if let Some(target) = entries_snap.iter().find(|e| e.name == next_name) {
+                                                    active_player_item.set(Some(play_item_from_display(target)));
+                                                } else {
+                                                    active_player_item.set(None);
+                                                }
+                                            } else {
+                                                active_player_item.set(None);
+                                            }
+                                        }
+                                        Err(err) => toast.error(err),
+                                    }
+                                });
+                            }
+                        }
+                    },
+                    on_rename: {
+                        let api = api.clone();
+                        move |(old_n, new_n): (String, String)| {
+                            let new_trimmed = new_n.trim().to_string();
+                            if new_trimmed.is_empty() || new_trimmed == old_n {
+                                return;
+                            }
+                            let is_local = active_player_item
+                                .read()
+                                .as_ref()
+                                .map(|cur| cur.is_local)
+                                .unwrap_or(false);
+                            if is_local {
+                                {
+                                    let mut list = local_library.write();
+                                    if let Some(it) = list.iter_mut().find(|x| x.name == old_n) {
+                                        it.name = new_trimmed.clone();
+                                    }
+                                }
+                                let cur_opt = active_player_item.read().clone();
+                                if let Some(mut cur) = cur_opt {
+                                    cur.name = new_trimmed.clone();
+                                    active_player_item.set(Some(cur));
+                                }
+                                toast.success(format!("Renamed to {new_trimmed}"));
+                            } else {
+                                let api = api.clone();
+                                spawn(async move {
+                                    match api.rename_media(&old_n, &new_trimmed).await {
+                                        Ok(_) => {
+                                            toast.success(format!("Renamed to {new_trimmed}"));
+                                            let cur_opt = active_player_item.read().clone();
+                                            if let Some(mut cur) = cur_opt {
+                                                cur.url = api.media_url(&new_trimmed);
+                                                cur.name = new_trimmed.clone();
+                                                if let Some(ref p) = cur.path {
+                                                    if let Some(dir) = p.rsplit_once(['/', '\\']).map(|(d, _)| d) {
+                                                        let sep = if p.contains('\\') { "\\" } else { "/" };
+                                                        cur.path = Some(format!("{dir}{sep}{new_trimmed}"));
+                                                    }
+                                                }
+                                                active_player_item.set(Some(cur));
+                                            }
+                                            if let Ok(list) = api.list_media().await {
+                                                media_list.set(list);
+                                            }
+                                        }
+                                        Err(err) => toast.error(err),
+                                    }
+                                });
                             }
                         }
                     },
@@ -1163,15 +1288,19 @@ fn MediaPlayerModal(
     item: ActivePlayItem,
     playlist: Vec<String>,
     on_select: EventHandler<String>,
+    on_delete: EventHandler<String>,
+    on_rename: EventHandler<(String, String)>,
     on_close: EventHandler<()>,
 ) -> Element {
+    let mut toast = use_toast();
+    let nav = use_navigator();
     let filename = item.name.clone();
     let url = item.url.clone();
     let is_local = item.is_local;
     let ext = filename.rsplit('.').next().unwrap_or("").to_lowercase();
     let is_video =
         ["mp4", "avi", "mkv", "mov", "webm", "flv", "wmv", "m4v"].contains(&ext.as_str());
-    let is_audio = ["mp3", "wav", "flac", "ogg", "m4a", "aac", "wma"].contains(&ext.as_str());
+    let is_audio = ["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac", "wma"].contains(&ext.as_str());
     let is_image =
         ["jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "tiff"].contains(&ext.as_str());
 
@@ -1208,15 +1337,83 @@ fn MediaPlayerModal(
     let mut sub_outline = use_signal(|| "shadow".to_string()); // "shadow", "outline", "glow", "none"
     let mut sub_weight = use_signal(|| "bold".to_string()); // "normal", "bold"
 
-    // Drawers / Panels: "subtitles", "audio_eq", "shortcuts"
+    // Drawers / Panels: "subtitles", "audio_eq", "shortcuts", "info", "share", "queue", "details"
     let mut drawer = use_signal(|| None::<&'static str>);
 
-    // Image Viewer State
+    // Image Viewer & Inspector State
     let mut zoom = use_signal(|| 1.0_f64);
     let mut photo_edit_open = use_signal(|| false);
     let mut photo_filter = use_signal(|| "none"); // "none", "vivid", "mono", "warm"
     let mut photo_slideshow = use_signal(|| false);
-    let photo_dims = use_signal(|| "— × —".to_string());
+    let mut photo_dims = use_signal(|| {
+        if let (Some(w), Some(h)) = (item.width, item.height) {
+            format!("{w} × {h}")
+        } else {
+            "— × —".to_string()
+        }
+    });
+    let mut photo_date_str = use_signal(|| "—".to_string());
+    let mut photo_time_str = use_signal(String::new);
+    let mut renaming_info = use_signal(|| false);
+    let mut rename_draft = use_signal(|| filename.clone());
+    let mut confirm_delete = use_signal(|| false);
+    let mut share_feedback = use_signal(|| None::<String>);
+
+    // Sync inspector fields whenever active item updates
+    let mod_stamp_sec = item.modified;
+    let init_dims = if let (Some(w), Some(h)) = (item.width, item.height) {
+        Some(format!("{w} × {h}"))
+    } else {
+        None
+    };
+    let item_name_sync = filename.clone();
+    use_effect(use_reactive((&item_name_sync, &mod_stamp_sec), move |(cur_name, mod_sec)| {
+        rename_draft.set(cur_name);
+        renaming_info.set(false);
+        confirm_delete.set(false);
+        share_feedback.set(None);
+        if let Some(d) = init_dims.clone() {
+            photo_dims.set(d);
+        }
+        if let Some(sec) = mod_sec {
+            let mut date_sig = photo_date_str;
+            let mut time_sig = photo_time_str;
+            spawn(async move {
+                let mut ev = document::eval(&format!(
+                    "let d = new Date({sec} * 1000);
+                     if (!isNaN(d.getTime())) {{
+                         let dateStr = d.toLocaleDateString(undefined, {{ day: 'numeric', month: 'long', year: 'numeric' }});
+                         let timeStr = d.toLocaleTimeString(undefined, {{ hour: '2-digit', minute: '2-digit', hour12: false }});
+                         dioxus.send(dateStr + '\\n' + timeStr);
+                     }}"
+                ));
+                if let Ok(res) = ev.recv::<String>().await {
+                    let mut sp = res.splitn(2, '\n');
+                    date_sig.set(sp.next().unwrap_or("—").to_string());
+                    time_sig.set(sp.next().unwrap_or("").to_string());
+                }
+            });
+        } else {
+            photo_date_str.set("Session file".to_string());
+            photo_time_str.set(String::new());
+        }
+    }));
+
+    use_effect(move || {
+        match drawer() {
+            Some("info") => {
+                spawn(async move {
+                    let _ = document::eval("if (window.__fastmojo_motion) window.__fastmojo_motion.springDrawerRight();");
+                });
+            }
+            Some("share") => {
+                spawn(async move {
+                    let _ = document::eval("if (window.__fastmojo_motion) window.__fastmojo_motion.springShareModal();");
+                });
+            }
+            _ => {}
+        }
+    });
 
     let mut queue = use_signal(|| playlist.clone());
     let mut repeat_mode = use_signal(|| "off".to_string());
@@ -1385,18 +1582,109 @@ fn MediaPlayerModal(
                             b.innerText = q + ' (' + w + '×' + h + ') • ' + durStr;
                             b.style.display = 'inline-flex';
                         }
+                    },
+                    fmtTime: function(sec) {
+                        sec = Math.max(0, Math.floor(sec || 0));
+                        let h = Math.floor(sec / 3600);
+                        let m = Math.floor((sec % 3600) / 60);
+                        let s = sec % 60;
+                        let p = function(n) { return (n < 10 ? '0' : '') + n; };
+                        return h > 0 ? (h + ':' + p(m) + ':' + p(s)) : (p(m) + ':' + p(s));
+                    },
+                    syncScrubberUi: function(cur, dur) {
+                        let fill = document.getElementById('theatre-progress-fill');
+                        let thumb = document.getElementById('theatre-scrubber-thumb');
+                        let curTxt = document.getElementById('theatre-cur-time');
+                        let remTxt = document.getElementById('theatre-rem-time');
+                        let validDur = (isFinite(dur) && dur > 0) ? dur : 0;
+                        let pct = validDur > 0 ? Math.max(0, Math.min(100, (cur / validDur) * 100)) : 0;
+                        if (fill) fill.style.width = pct + '%';
+                        if (thumb) thumb.style.left = pct + '%';
+                        if (curTxt) curTxt.innerText = this.fmtTime(cur);
+                        if (remTxt) remTxt.innerText = '-' + this.fmtTime(Math.max(0, validDur - cur));
+                    },
+                    seekAtClientX: function(clientX) {
+                        let v = document.querySelector('.player-video');
+                        let t = document.getElementById('theatre-track-wrapper');
+                        if (!v || !t) return;
+                        let rect = t.getBoundingClientRect();
+                        if (!rect.width) return;
+                        let pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+                        let dur = isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+                        if (dur > 0) {
+                            let target = pct * dur;
+                            v.currentTime = target;
+                            this.syncScrubberUi(target, dur);
+                        }
+                    },
+                    bindScrubber: function() {
+                        let self = this;
+                        let t = document.getElementById('theatre-track-wrapper');
+                        if (!t || t.dataset.seekBound === '1') return;
+                        t.dataset.seekBound = '1';
+                        let dragging = false;
+                        t.addEventListener('pointerdown', function(ev) {
+                            if (ev.button !== 0 && ev.pointerType === 'mouse') return;
+                            ev.stopPropagation();
+                            dragging = true;
+                            if (t.setPointerCapture && ev.pointerId !== undefined) {
+                                try { t.setPointerCapture(ev.pointerId); } catch (_) {}
+                            }
+                            self.seekAtClientX(ev.clientX);
+                        });
+                        t.addEventListener('pointermove', function(ev) {
+                            if (!dragging) return;
+                            ev.stopPropagation();
+                            self.seekAtClientX(ev.clientX);
+                        });
+                        let endDrag = function(ev) {
+                            if (!dragging) return;
+                            dragging = false;
+                            if (t.releasePointerCapture && ev.pointerId !== undefined) {
+                                try { t.releasePointerCapture(ev.pointerId); } catch (_) {}
+                            }
+                        };
+                        t.addEventListener('pointerup', endDrag);
+                        t.addEventListener('pointercancel', endDrag);
+                    },
+                    bindVideo: function() {
+                        let self = this;
+                        let v = document.querySelector('.player-video');
+                        if (!v) return;
+                        this.init();
+                        let updateMeta = function() {
+                            if (v.videoWidth && v.videoHeight) {
+                                let resBadge = document.getElementById('theatre-live-resolution');
+                                if (resBadge) {
+                                    resBadge.innerText = v.videoWidth + ' × ' + v.videoHeight;
+                                    resBadge.style.display = 'inline-flex';
+                                }
+                            }
+                            self.updateMetaBadge();
+                            self.syncScrubberUi(v.currentTime || 0, v.duration || 0);
+                        };
+                        v.onloadedmetadata = updateMeta;
+                        v.ontimeupdate = function() {
+                            self.syncScrubberUi(v.currentTime || 0, v.duration || 0);
+                            if (v.videoWidth && v.videoHeight) updateMeta();
+                        };
+                        v.onplay = function() {
+                            let btn = document.getElementById('theatre-play-btn');
+                            if (btn) btn.classList.add('is-playing');
+                            let r = document.getElementById('fastmojo-theatre-root');
+                            if (r) r.classList.remove('hud-hidden');
+                        };
+                        v.onpause = function() {
+                            let btn = document.getElementById('theatre-play-btn');
+                            if (btn) btn.classList.remove('is-playing');
+                            let r = document.getElementById('fastmojo-theatre-root');
+                            if (r) r.classList.remove('hud-hidden');
+                        };
+                        if (v.readyState >= 1) updateMeta();
+                        this.bindScrubber();
                     }
                 };
-                window.__fastmojo_player.init();
-                let vMeta = document.querySelector('.player-video');
-                if (vMeta) {
-                    vMeta.addEventListener('loadedmetadata', function() {
-                        if (window.__fastmojo_player) window.__fastmojo_player.updateMetaBadge();
-                    });
-                    if (vMeta.readyState >= 1 && window.__fastmojo_player) {
-                        window.__fastmojo_player.updateMetaBadge();
-                    }
-                }
+                window.__fastmojo_player.bindVideo();
 
                 // Auto-hide HUD on inactivity
                 let root = document.getElementById('fastmojo-theatre-root');
@@ -1438,58 +1726,6 @@ fn MediaPlayerModal(
                     document.addEventListener('mozfullscreenchange', updateFs);
                     window.addEventListener('resize', updateFs);
                     updateFs();
-                }
-
-                // Scrubber & time readout
-                let v = document.querySelector('.player-video');
-                if (v) {
-                    let fmt = function(sec) {
-                        sec = Math.floor(sec || 0);
-                        let h = Math.floor(sec / 3600);
-                        let m = Math.floor((sec % 3600) / 60);
-                        let s = sec % 60;
-                        let p = function(n) { return (n < 10 ? '0' : '') + n; };
-                        return h > 0 ? (h + ':' + p(m) + ':' + p(s)) : (p(m) + ':' + p(s));
-                    };
-                    let updateMeta = function() {
-                        if (v.videoWidth && v.videoHeight) {
-                            let resBadge = document.getElementById('theatre-live-resolution');
-                            if (resBadge) {
-                                resBadge.innerText = v.videoWidth + ' × ' + v.videoHeight;
-                                resBadge.style.display = 'inline-flex';
-                            }
-                        }
-                    };
-                    v.onloadedmetadata = updateMeta;
-                    setTimeout(updateMeta, 400);
-
-                    v.ontimeupdate = function() {
-                        let cur = v.currentTime || 0;
-                        let dur = v.duration || 0;
-                        let rem = Math.max(0, dur - cur);
-                        let pct = dur > 0 ? (cur / dur) * 100 : 0;
-                        let fill = document.getElementById('theatre-progress-fill');
-                        if (fill) fill.style.width = pct + '%';
-                        let thumb = document.getElementById('theatre-scrubber-thumb');
-                        if (thumb) thumb.style.left = pct + '%';
-                        let curTxt = document.getElementById('theatre-cur-time');
-                        if (curTxt) curTxt.innerText = fmt(cur);
-                        let remTxt = document.getElementById('theatre-rem-time');
-                        if (remTxt) remTxt.innerText = '-' + fmt(rem);
-                        updateMeta();
-                    };
-                    v.onplay = function() {
-                        let btn = document.getElementById('theatre-play-btn');
-                        if (btn) btn.classList.add('is-playing');
-                        let r = document.getElementById('fastmojo-theatre-root');
-                        if (r) r.classList.remove('hud-hidden');
-                    };
-                    v.onpause = function() {
-                        let btn = document.getElementById('theatre-play-btn');
-                        if (btn) btn.classList.remove('is-playing');
-                        let r = document.getElementById('fastmojo-theatre-root');
-                        if (r) r.classList.remove('hud-hidden');
-                    };
                 }
             "#);
         });
@@ -1550,6 +1786,12 @@ fn MediaPlayerModal(
             class: "media-player-overlay",
             tabindex: 0,
             onkeydown: move |e| {
+                if renaming_info() {
+                    if e.key() == Key::Escape {
+                        renaming_info.set(false);
+                    }
+                    return;
+                }
                 if screen_locked() {
                     // When locked, only unlock shortcut (K or Esc) works
                     if e.key() == Key::Character("k".to_string()) || e.key() == Key::Character("K".to_string()) {
@@ -1559,7 +1801,9 @@ fn MediaPlayerModal(
                 }
                 match e.key() {
                     Key::Escape => {
-                        if drawer.read().is_some() {
+                        if confirm_delete() {
+                            confirm_delete.set(false);
+                        } else if drawer.read().is_some() {
                             drawer.set(None);
                         } else if is_expanded() {
                             is_expanded.set(false);
@@ -1681,6 +1925,13 @@ fn MediaPlayerModal(
                     Key::Character(ref c) if c == "r" || c == "R" => {
                         rotation.set((rotation() + 90) % 360);
                     }
+                    Key::Character(ref c) if c == "i" || c == "I" => {
+                        if is_image {
+                            if drawer() == Some("info") { drawer.set(None); } else { drawer.set(Some("info")); }
+                        } else {
+                            if drawer() == Some("details") { drawer.set(None); } else { drawer.set(Some("details")); }
+                        }
+                    }
                     _ => {}
                 }
             },
@@ -1738,6 +1989,16 @@ fn MediaPlayerModal(
                             loop: loop_mode() || repeat_mode() == "one",
                             class: "player-video",
                             style: "object-fit: {video_object_fit}; {video_aspect_style} filter: {filter_style}; transform: {transform_style}; transition: transform 200ms ease, aspect-ratio 200ms ease;",
+                            onloadedmetadata: move |_| {
+                                spawn(async move {
+                                    let _ = document::eval("if (window.__fastmojo_player && window.__fastmojo_player.bindVideo) window.__fastmojo_player.bindVideo();");
+                                });
+                            },
+                            oncanplay: move |_| {
+                                spawn(async move {
+                                    let _ = document::eval("if (window.__fastmojo_player && window.__fastmojo_player.bindScrubber) window.__fastmojo_player.bindScrubber();");
+                                });
+                            },
                             onended: {
                                 let next_track = next_name.clone();
                                 let on_select = on_select.clone();
@@ -1859,10 +2120,14 @@ fn MediaPlayerModal(
                                 div {
                                     id: "theatre-track-wrapper",
                                     class: "theatre-track-wrapper",
-                                    title: "Click to Seek",
-                                    onclick: move |_| {
+                                    title: "Click or drag to seek",
+                                    onclick: move |e| {
+                                        e.stop_propagation();
+                                        let client_x = e.client_coordinates().x;
                                         spawn(async move {
-                                            let _ = document::eval("let v = document.querySelector('.player-video'); let t = document.getElementById('theatre-track-wrapper'); if (v && t && event) { let rect = t.getBoundingClientRect(); let pct = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)); v.currentTime = pct * (v.duration || 0); }");
+                                            let _ = document::eval(&format!(
+                                                "if (window.__fastmojo_player && window.__fastmojo_player.seekAtClientX) window.__fastmojo_player.seekAtClientX({client_x});"
+                                            ));
                                         });
                                     },
                                     div { id: "theatre-progress-fill", class: "theatre-progress-fill" }
@@ -2321,12 +2586,18 @@ fn MediaPlayerModal(
                                                 Icon { kind: IconKind::File, size: 16 }
                                             }
                                             button {
-                                                class: if drawer() == Some("queue") { "photo-tool-btn active" } else { "photo-tool-btn" },
-                                                title: "Image Gallery Queue",
+                                                class: if drawer() == Some("share") { "photo-tool-btn active" } else { "photo-tool-btn" },
+                                                title: "Share Image",
                                                 onclick: move |_| {
-                                                    if drawer() == Some("queue") { drawer.set(None); } else { drawer.set(Some("queue")); }
+                                                    if drawer() == Some("share") { drawer.set(None); } else { drawer.set(Some("share")); }
                                                 },
-                                                Icon { kind: IconKind::Playlist, size: 16 }
+                                                Icon { kind: IconKind::Share, size: 16 }
+                                            }
+                                            button {
+                                                class: "photo-tool-btn danger-btn",
+                                                title: "Delete Image",
+                                                onclick: move |_| confirm_delete.set(true),
+                                                Icon { kind: IconKind::Trash, size: 16 }
                                             }
                                         }
 
@@ -3170,38 +3441,546 @@ fn MediaPlayerModal(
                 }
             }
 
-            // File Metadata Info Modal (Photos Inspector)
+            // File Metadata Info Drawer (Windows 11 Photos Style)
             if drawer() == Some("info") {
-                div {
-                    class: "player-drawer-backdrop",
-                    onclick: move |_| drawer.set(None),
-                    div {
-                        class: "player-drawer-modal",
-                        style: "max-width: 440px;",
-                        onclick: move |e| e.stop_propagation(),
-                        div { class: "player-drawer-header",
-                            h4 {
-                                Icon { kind: IconKind::InfoCircle, size: 18 }
-                                span { "File Properties" }
-                            }
-                            button {
-                                class: "icon-button sm",
-                                onclick: move |_| drawer.set(None),
-                                Icon { kind: IconKind::Close, size: 16 }
+                {
+                    let location_display = item.path.clone().unwrap_or_else(|| {
+                        if is_local {
+                            format!("Local device • {filename}")
+                        } else {
+                            url.clone()
+                        }
+                    });
+                    let loc_copy_btn = location_display.clone();
+                    let loc_copy_link = location_display.clone();
+                    let raw_tab_url = url.clone();
+                    let save_url = url.clone();
+                    let save_name = filename.clone();
+                    let rename_old_btn = filename.clone();
+                    let rename_old_key = filename.clone();
+                    let rename_init_name = filename.clone();
+                    let dpi_badge = item.dpi.map(|d| format!("{d} dpi"));
+                    let bit_badge = item.bit_depth.map(|b| format!("{b} bit"));
+
+                    rsx! {
+                        div {
+                            class: "photo-info-backdrop",
+                            onclick: move |_| drawer.set(None),
+                            aside {
+                                class: "photo-info-panel",
+                                onclick: move |e| e.stop_propagation(),
+                                div { class: "photo-info-header",
+                                    h4 { "Info" }
+                                    button {
+                                        class: "icon-button sm",
+                                        title: "Close Info",
+                                        onclick: move |_| drawer.set(None),
+                                        Icon { kind: IconKind::Close, size: 16 }
+                                    }
+                                }
+
+                                // Top 4 quick-action strip matching Windows Photos Info bar
+                                div { class: "photo-info-actions",
+                                    button {
+                                        class: "photo-info-action-tile",
+                                        title: "Toggle image adjustments & filters",
+                                        onclick: move |_| {
+                                            photo_edit_open.set(true);
+                                            drawer.set(None);
+                                        },
+                                        Icon { kind: IconKind::Edit, size: 18 }
+                                        span { "Resize / Edit" }
+                                    }
+                                    button {
+                                        class: "photo-info-action-tile",
+                                        title: "Copy file path to clipboard",
+                                        onclick: move |_| {
+                                            let path_txt = loc_copy_btn.clone();
+                                            spawn(async move {
+                                                let _ = document::eval(&format!(
+                                                    "navigator.clipboard && navigator.clipboard.writeText({path_txt:?}).catch(function(){{}});"
+                                                ));
+                                            });
+                                            toast.success("Path copied to clipboard");
+                                        },
+                                        Icon { kind: IconKind::Link, size: 18 }
+                                        span { "Copy Path" }
+                                    }
+                                    button {
+                                        class: "photo-info-action-tile",
+                                        title: "Open raw image in new browser tab",
+                                        onclick: move |_| {
+                                            let t = raw_tab_url.clone();
+                                            spawn(async move {
+                                                let _ = document::eval(&format!("window.open({t:?}, '_blank');"));
+                                            });
+                                        },
+                                        Icon { kind: IconKind::Eye, size: 18 }
+                                        span { "Inspect" }
+                                    }
+                                    a {
+                                        class: "photo-info-action-tile",
+                                        href: "{save_url}",
+                                        download: "{save_name}",
+                                        title: "Download image copy",
+                                        Icon { kind: IconKind::Download, size: 18 }
+                                        span { "Save Copy" }
+                                    }
+                                }
+
+                                div { class: "photo-info-divider" }
+
+                                div { class: "photo-info-body",
+                                    // File name with inline rename
+                                    div { class: "photo-info-section",
+                                        div { class: "photo-info-row-head",
+                                            span { class: "photo-info-label", "File name" }
+                                            if !renaming_info() {
+                                                button {
+                                                    class: "photo-info-edit-btn",
+                                                    title: "Rename file",
+                                                    onclick: move |_| {
+                                                        rename_draft.set(rename_init_name.clone());
+                                                        renaming_info.set(true);
+                                                    },
+                                                    Icon { kind: IconKind::Edit, size: 14 }
+                                                }
+                                            }
+                                        }
+                                        if renaming_info() {
+                                            div { class: "photo-info-rename-row",
+                                                input {
+                                                    class: "input photo-info-rename-input",
+                                                    value: "{rename_draft}",
+                                                    autofocus: true,
+                                                    oninput: move |e| rename_draft.set(e.value()),
+                                                    onkeydown: move |e| {
+                                                        if e.key() == Key::Enter {
+                                                            let next_n = rename_draft.read().trim().to_string();
+                                                            if !next_n.is_empty() && next_n != rename_old_key {
+                                                                on_rename.call((rename_old_key.clone(), next_n));
+                                                            }
+                                                            renaming_info.set(false);
+                                                        } else if e.key() == Key::Escape {
+                                                            renaming_info.set(false);
+                                                        }
+                                                    },
+                                                }
+                                                button {
+                                                    class: "icon-button sm",
+                                                    title: "Save new filename",
+                                                    onclick: move |_| {
+                                                        let next_n = rename_draft.read().trim().to_string();
+                                                        if !next_n.is_empty() && next_n != rename_old_btn {
+                                                            on_rename.call((rename_old_btn.clone(), next_n));
+                                                        }
+                                                        renaming_info.set(false);
+                                                    },
+                                                    Icon { kind: IconKind::Check, size: 14 }
+                                                }
+                                                button {
+                                                    class: "icon-button sm",
+                                                    title: "Cancel rename",
+                                                    onclick: move |_| renaming_info.set(false),
+                                                    Icon { kind: IconKind::Close, size: 14 }
+                                                }
+                                            }
+                                        } else {
+                                            p { class: "photo-info-value", "{filename}" }
+                                        }
+                                    }
+
+                                    // Date and time
+                                    div { class: "photo-info-section",
+                                        span { class: "photo-info-label", "Date and time" }
+                                        p { class: "photo-info-value", "{photo_date_str}" }
+                                        if !photo_time_str.read().is_empty() {
+                                            p { class: "photo-info-sub", "{photo_time_str}" }
+                                        }
+                                    }
+
+                                    // Size info
+                                    div { class: "photo-info-section",
+                                        span { class: "photo-info-label", "Size info" }
+                                        p { class: "photo-info-value", "{photo_dims}" }
+                                        div { class: "photo-info-sub-specs",
+                                            span { "{size_badge_text}" }
+                                            if let Some(d) = dpi_badge {
+                                                span { "{d}" }
+                                            }
+                                            if let Some(b) = bit_badge {
+                                                span { "{b}" }
+                                            }
+                                            span { "{ext_badge_text}" }
+                                        }
+                                    }
+
+                                    // Source and folder location
+                                    div { class: "photo-info-section",
+                                        span { class: "photo-info-label", "Source and folder location" }
+                                        p { class: "photo-info-sub",
+                                            if is_local { "This Device (Zero Upload)" } else { "FastMojo Server Uploads" }
+                                        }
+                                        button {
+                                            class: "photo-info-path-link",
+                                            title: "Click to copy path",
+                                            onclick: move |_| {
+                                                let p = loc_copy_link.clone();
+                                                spawn(async move {
+                                                    let _ = document::eval(&format!(
+                                                        "navigator.clipboard && navigator.clipboard.writeText({p:?}).catch(function(){{}});"
+                                                    ));
+                                                });
+                                                toast.success("Location copied");
+                                            },
+                                            "{location_display}"
+                                        }
+                                    }
+                                }
                             }
                         }
-                        div { class: "player-drawer-body",
-                            div { style: "display: grid; grid-template-columns: 120px 1fr; gap: 10px 14px; font-size: 0.88rem;",
-                                span { style: "color: rgba(255,255,255,0.65); font-weight: 600;", "Filename" }
-                                span { style: "color: #fff; word-break: break-all;", "{filename}" }
-                                span { style: "color: rgba(255,255,255,0.65); font-weight: 600;", "Format" }
-                                span { style: "color: #60a5fa; font-weight: 700;", "{ext_badge_text}" }
-                                span { style: "color: rgba(255,255,255,0.65); font-weight: 600;", "Dimensions" }
-                                span { style: "color: #fff;", "{photo_dims}" }
-                                span { style: "color: rgba(255,255,255,0.65); font-weight: 600;", "File Size" }
-                                span { style: "color: #fff;", "{size_badge_text}" }
-                                span { style: "color: rgba(255,255,255,0.65); font-weight: 600;", "Transform" }
-                                span { style: "color: #fff;", "{(zoom() * 100.0).round() as i32}% • {rotation()}°" }
+                    }
+                }
+            }
+
+            // Windows 11-Style Share Modal
+            if drawer() == Some("share") {
+                {
+                    let copy_url = url.clone();
+                    let copy_link_url = url.clone();
+                    let sys_url = url.clone();
+                    let sys_name = filename.clone();
+                    let mail_name = filename.clone();
+                    let mail_url = url.clone();
+                    let tab_url = url.clone();
+                    let dl_url = url.clone();
+                    let dl_name = filename.clone();
+                    let is_local_share = is_local;
+                    let thumb_url = url.clone();
+
+                    rsx! {
+                        div {
+                            class: "player-drawer-backdrop",
+                            onclick: move |_| drawer.set(None),
+                            div {
+                                class: "player-drawer-modal photo-share-modal",
+                                onclick: move |e| e.stop_propagation(),
+                                div { class: "player-drawer-header",
+                                    h4 {
+                                        Icon { kind: IconKind::Share, size: 17 }
+                                        span { "Share" }
+                                    }
+                                    button {
+                                        class: "icon-button sm",
+                                        title: "Close Share",
+                                        onclick: move |_| drawer.set(None),
+                                        Icon { kind: IconKind::Close, size: 16 }
+                                    }
+                                }
+
+                                div { class: "player-drawer-body photo-share-body",
+                                    // Shared File Summary Card
+                                    div { class: "share-file-card",
+                                        div { class: "share-file-thumb",
+                                            img { src: "{thumb_url}", alt: "{filename}" }
+                                        }
+                                        div { class: "share-file-meta",
+                                            div { class: "share-file-name", title: "{filename}", "{filename}" }
+                                            div { class: "share-file-sub",
+                                                span { "{size_badge_text}" }
+                                                span { "•" }
+                                                span { "{ext_badge_text}" }
+                                                span { "•" }
+                                                span { "{photo_dims}" }
+                                            }
+                                        }
+                                        div { class: "share-file-actions",
+                                            button {
+                                                class: "share-mini-pill",
+                                                title: "Open Adjust & Filters",
+                                                onclick: move |_| {
+                                                    photo_edit_open.set(true);
+                                                    drawer.set(None);
+                                                },
+                                                Icon { kind: IconKind::Edit, size: 13 }
+                                                span { "Edit" }
+                                            }
+                                            button {
+                                                class: "share-mini-icon-btn",
+                                                title: "Copy image bitmap or link",
+                                                onclick: move |_| {
+                                                    let u = copy_url.clone();
+                                                    let mut fb = share_feedback;
+                                                    spawn(async move {
+                                                        let mut ev = document::eval(&format!(
+                                                            "(async function() {{
+                                                                try {{
+                                                                    let targetUrl = ({is_local_share} || {u:?}.startsWith('blob:')) ? {u:?} : (window.location.origin + {u:?});
+                                                                    let img = document.getElementById('fastmojo-photo-img');
+                                                                    if (img && window.ClipboardItem && navigator.clipboard && navigator.clipboard.write) {{
+                                                                        let c = document.createElement('canvas');
+                                                                        c.width = img.naturalWidth || img.width;
+                                                                        c.height = img.naturalHeight || img.height;
+                                                                        let ctx = c.getContext('2d');
+                                                                        ctx.drawImage(img, 0, 0);
+                                                                        let blob = await new Promise(res => c.toBlob(res, 'image/png'));
+                                                                        if (blob) {{
+                                                                            await navigator.clipboard.write([new ClipboardItem({{ 'image/png': blob }})]);
+                                                                            dioxus.send('Image copied to clipboard');
+                                                                            return;
+                                                                        }}
+                                                                    }}
+                                                                    await navigator.clipboard.writeText(targetUrl);
+                                                                    dioxus.send('Link copied to clipboard');
+                                                                }} catch (_) {{
+                                                                    try {{
+                                                                        await navigator.clipboard.writeText({u:?});
+                                                                        dioxus.send('Link copied to clipboard');
+                                                                    }} catch (__) {{
+                                                                        dioxus.send('Clipboard unavailable');
+                                                                    }}
+                                                                }}
+                                                            }})();"
+                                                        ));
+                                                        if let Ok(msg) = ev.recv::<String>().await {
+                                                            fb.set(Some(msg));
+                                                        }
+                                                    });
+                                                },
+                                                Icon { kind: IconKind::Link, size: 15 }
+                                            }
+                                        }
+                                    }
+
+                                    if let Some(msg) = share_feedback.read().as_ref() {
+                                        div { class: "share-feedback-pill", "{msg}" }
+                                    }
+
+                                    div { class: "share-section-divider" }
+                                    div { class: "share-section-title", "Share using" }
+
+                                    div { class: "share-apps-grid",
+                                        button {
+                                            class: "share-app-tile",
+                                            onclick: move |_| {
+                                                let su = sys_url.clone();
+                                                let sn = sys_name.clone();
+                                                let mut fb = share_feedback;
+                                                spawn(async move {
+                                                    let mut ev = document::eval(&format!(
+                                                        "(async function() {{
+                                                            let fullUrl = ({is_local_share} || {su:?}.startsWith('blob:')) ? {su:?} : (window.location.origin + {su:?});
+                                                            if (navigator.share) {{
+                                                                try {{
+                                                                    await navigator.share({{ title: {sn:?}, text: {sn:?}, url: fullUrl }});
+                                                                    dioxus.send('Opened system share dialog');
+                                                                    return;
+                                                                }} catch (err) {{
+                                                                    if (err && err.name === 'AbortError') {{
+                                                                        dioxus.send('Share cancelled');
+                                                                        return;
+                                                                    }}
+                                                                }}
+                                                            }}
+                                                            if (navigator.clipboard) {{
+                                                                await navigator.clipboard.writeText(fullUrl);
+                                                                dioxus.send('System Share not supported here — copied link instead');
+                                                            }} else {{
+                                                                dioxus.send('System Share unavailable in this browser');
+                                                            }}
+                                                        }})();"
+                                                    ));
+                                                    if let Ok(msg) = ev.recv::<String>().await {
+                                                        fb.set(Some(msg));
+                                                    }
+                                                });
+                                            },
+                                            div { class: "share-app-icon share-accent-blue",
+                                                Icon { kind: IconKind::Share, size: 20 }
+                                            }
+                                            span { class: "share-app-label", "Nearby Share" }
+                                        }
+
+                                        button {
+                                            class: "share-app-tile",
+                                            onclick: move |_| {
+                                                let lu = copy_link_url.clone();
+                                                let mut fb = share_feedback;
+                                                spawn(async move {
+                                                    let mut ev = document::eval(&format!(
+                                                        "(async function() {{
+                                                            let fullUrl = ({is_local_share} || {lu:?}.startsWith('blob:')) ? {lu:?} : (window.location.origin + {lu:?});
+                                                            try {{
+                                                                await navigator.clipboard.writeText(fullUrl);
+                                                                dioxus.send('Link copied to clipboard');
+                                                            }} catch (_) {{
+                                                                dioxus.send('Copy failed');
+                                                            }}
+                                                        }})();"
+                                                    ));
+                                                    if let Ok(msg) = ev.recv::<String>().await {
+                                                        fb.set(Some(msg));
+                                                    }
+                                                });
+                                            },
+                                            div { class: "share-app-icon share-accent-slate",
+                                                Icon { kind: IconKind::Link, size: 20 }
+                                            }
+                                            span { class: "share-app-label", "Copy Link" }
+                                        }
+
+                                        button {
+                                            class: "share-app-tile",
+                                            onclick: move |_| {
+                                                let mut fb = share_feedback;
+                                                spawn(async move {
+                                                    let mut ev = document::eval(
+                                                        "(async function() {
+                                                            try {
+                                                                let img = document.getElementById('fastmojo-photo-img');
+                                                                if (!img) { dioxus.send('Image not loaded'); return; }
+                                                                let c = document.createElement('canvas');
+                                                                c.width = img.naturalWidth || img.width;
+                                                                c.height = img.naturalHeight || img.height;
+                                                                c.getContext('2d').drawImage(img, 0, 0);
+                                                                let blob = await new Promise(res => c.toBlob(res, 'image/png'));
+                                                                if (blob && window.ClipboardItem && navigator.clipboard && navigator.clipboard.write) {
+                                                                    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+                                                                    dioxus.send('Copied image to clipboard');
+                                                                } else {
+                                                                    dioxus.send('Clipboard image write not supported');
+                                                                }
+                                                            } catch (_) {
+                                                                dioxus.send('Failed to copy image');
+                                                            }
+                                                        })();"
+                                                    );
+                                                    if let Ok(msg) = ev.recv::<String>().await {
+                                                        fb.set(Some(msg));
+                                                    }
+                                                });
+                                            },
+                                            div { class: "share-app-icon share-accent-indigo",
+                                                Icon { kind: IconKind::Image, size: 20 }
+                                            }
+                                            span { class: "share-app-label", "Copy Image" }
+                                        }
+
+                                        button {
+                                            class: "share-app-tile",
+                                            onclick: move |_| {
+                                                let mn = mail_name.clone();
+                                                let mu = mail_url.clone();
+                                                spawn(async move {
+                                                    let _ = document::eval(&format!(
+                                                        "let fullUrl = ({is_local_share} || {mu:?}.startsWith('blob:')) ? {mu:?} : (window.location.origin + {mu:?});
+                                                         window.location.href = 'mailto:?subject=' + encodeURIComponent('Shared: ' + {mn:?}) + '&body=' + encodeURIComponent(fullUrl);"
+                                                    ));
+                                                });
+                                            },
+                                            div { class: "share-app-icon share-accent-sky",
+                                                Icon { kind: IconKind::File, size: 20 }
+                                            }
+                                            span { class: "share-app-label", "Email" }
+                                        }
+
+                                        button {
+                                            class: "share-app-tile",
+                                            onclick: move |_| {
+                                                let tu = tab_url.clone();
+                                                spawn(async move {
+                                                    let _ = document::eval(&format!("window.open({tu:?}, '_blank');"));
+                                                });
+                                            },
+                                            div { class: "share-app-icon share-accent-teal",
+                                                Icon { kind: IconKind::ArrowUpRight, size: 20 }
+                                            }
+                                            span { class: "share-app-label", "New Tab" }
+                                        }
+
+                                        a {
+                                            class: "share-app-tile",
+                                            href: "{dl_url}",
+                                            download: "{dl_name}",
+                                            div { class: "share-app-icon share-accent-emerald",
+                                                Icon { kind: IconKind::Download, size: 20 }
+                                            }
+                                            span { class: "share-app-label", "Download" }
+                                        }
+
+                                        button {
+                                            class: "share-app-tile",
+                                            onclick: move |_| {
+                                                on_close.call(());
+                                                nav.push(Route::Convert {});
+                                            },
+                                            div { class: "share-app-icon share-accent-red",
+                                                Icon { kind: IconKind::Convert, size: 20 }
+                                            }
+                                            span { class: "share-app-label", "File Studio" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Delete Confirmation inside Viewer
+            if confirm_delete() {
+                {
+                    let del_name = filename.clone();
+                    let del_name_btn = del_name.clone();
+                    let is_local_del = is_local;
+                    rsx! {
+                        div {
+                            class: "player-drawer-backdrop",
+                            onclick: move |_| confirm_delete.set(false),
+                            div {
+                                class: "player-drawer-modal photo-delete-confirm",
+                                onclick: move |e| e.stop_propagation(),
+                                div { class: "player-drawer-header",
+                                    h4 {
+                                        Icon { kind: IconKind::Trash, size: 17 }
+                                        span { "Delete Image" }
+                                    }
+                                    button {
+                                        class: "icon-button sm",
+                                        onclick: move |_| confirm_delete.set(false),
+                                        Icon { kind: IconKind::Close, size: 16 }
+                                    }
+                                }
+                                div { class: "player-drawer-body",
+                                    p { class: "photo-delete-msg",
+                                        if is_local_del {
+                                            "Remove "
+                                        } else {
+                                            "Permanently delete "
+                                        }
+                                        strong { "{del_name}" }
+                                        if is_local_del {
+                                            " from your local library?"
+                                        } else {
+                                            " from server storage?"
+                                        }
+                                    }
+                                    div { class: "photo-delete-actions",
+                                        button {
+                                            class: "button secondary sm",
+                                            onclick: move |_| confirm_delete.set(false),
+                                            "Cancel"
+                                        }
+                                        button {
+                                            class: "button danger sm",
+                                            onclick: move |_| {
+                                                confirm_delete.set(false);
+                                                on_delete.call(del_name_btn.clone());
+                                            },
+                                            "Delete"
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

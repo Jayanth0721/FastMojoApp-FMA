@@ -16,6 +16,12 @@ pub struct MediaFile {
     pub height: Option<u32>,
     #[serde(default)]
     pub codec: Option<String>,
+    #[serde(default)]
+    pub dpi: Option<u32>,
+    #[serde(default)]
+    pub bit_depth: Option<u32>,
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -52,14 +58,75 @@ pub struct SystemCapabilities {
     pub pillow: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoragePermissions {
+    #[serde(default = "default_true")]
+    pub local_storage: bool,
+    #[serde(default = "default_true")]
+    pub media_library: bool,
+    #[serde(default = "default_true")]
+    pub pdf_studio: bool,
+    #[serde(default = "default_true")]
+    pub knowledge_vault: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for StoragePermissions {
+    fn default() -> Self {
+        Self {
+            local_storage: true,
+            media_library: true,
+            pdf_studio: true,
+            knowledge_vault: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct StoragePaths {
+    #[serde(default)]
+    pub workspace_root: String,
     #[serde(default)]
     pub uploads: String,
     #[serde(default)]
     pub converted: String,
     #[serde(default)]
     pub vault: String,
+    #[serde(default)]
+    pub setup_completed: bool,
+    #[serde(default)]
+    pub permissions: StoragePermissions,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StorageUpdateRequest {
+    pub workspace_root: String,
+    pub uploads: String,
+    pub converted: String,
+    pub vault: String,
+    pub create_missing: bool,
+    pub setup_completed: bool,
+    pub permissions: StoragePermissions,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct StorageUpdateResponse {
+    pub success: bool,
+    pub storage: StoragePaths,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PickFolderResponse {
+    pub success: bool,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub cancelled: bool,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -181,4 +248,102 @@ pub struct CloudImportResponse {
     pub size: u64,
     #[serde(default)]
     pub message: Option<String>,
+}
+
+
+// ==========================================
+// File & PDF Studio Types
+// ==========================================
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfPageMeta {
+    pub page: usize,
+    pub width: f64,
+    pub height: f64,
+    #[serde(default)]
+    pub rotation: i32,
+    #[serde(default)]
+    pub preview: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfInspectResponse {
+    pub success: bool,
+    #[serde(default)]
+    pub page_count: usize,
+    #[serde(default)]
+    pub pages: Vec<PdfPageMeta>,
+    #[serde(default)]
+    pub encrypted: bool,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfPageCardPlan {
+    pub source_page: usize,
+    pub rotate: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfMarkupItem {
+    pub kind: String,
+    pub page: usize,
+    pub x_pct: f64,
+    pub y_pct: f64,
+    pub w_pct: f64,
+    pub h_pct: f64,
+    pub text: String,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfOpResponse {
+    pub success: bool,
+    #[serde(default)]
+    pub filename: Option<String>,
+    #[serde(default)]
+    pub pages: Option<usize>,
+    #[serde(default)]
+    pub pages_stamped: Option<usize>,
+    #[serde(default)]
+    pub annotated_page: Option<usize>,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub pages_processed: Option<usize>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KeepNote {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default = "default_keep_color")]
+    pub color: String,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+fn default_keep_color() -> String {
+    "default".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KeepSaveResponse {
+    pub success: bool,
+    #[serde(default)]
+    pub notes: Vec<KeepNote>,
 }

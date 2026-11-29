@@ -76,6 +76,63 @@ impl ApiClient {
             .map_err(|e| format!("JSON parse error: {e}"))
     }
 
+    pub async fn update_storage(
+        &self,
+        req: &StorageUpdateRequest,
+    ) -> Result<StorageUpdateResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/system/storage"))
+            .json(req)
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+
+        if !resp.status().is_success() {
+            let err_txt = resp.text().await.unwrap_or_else(|_| "Storage update failed".to_string());
+            return Err(err_txt);
+        }
+
+        resp.json::<StorageUpdateResponse>()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn pick_folder(&self) -> Result<PickFolderResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/system/pick-folder"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+
+        resp.json::<PickFolderResponse>()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn download_converted_bytes(&self, filename: &str) -> Result<Vec<u8>, String> {
+        let resp = self
+            .client
+            .get(self.convert_download_url(filename))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+
+        resp.bytes()
+            .await
+            .map(|b| b.to_vec())
+            .map_err(|e| format!("Failed reading bytes: {e}"))
+    }
+
     // ---- Media ----
 
     pub async fn list_media(&self) -> Result<MediaListResponse, String> {
@@ -483,6 +540,46 @@ async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<Stri
             .map_err(|e| format!("JSON parse error: {e}"))
     }
 
+    pub async fn list_keep_notes(&self) -> Result<Vec<crate::api::types::KeepNote>, String> {
+        let resp = self
+            .client
+            .get(self.url("/api/vault/keep"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+
+        resp.json::<Vec<crate::api::types::KeepNote>>()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn save_keep_notes(
+        &self,
+        notes: &[crate::api::types::KeepNote],
+    ) -> Result<crate::api::types::KeepSaveResponse, String> {
+        let body = serde_json::to_string(notes).map_err(|e| format!("JSON error: {e}"))?;
+        let resp = self
+            .client
+            .post(self.url("/api/vault/keep"))
+            .header("Content-Type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+
+        resp.json::<crate::api::types::KeepSaveResponse>()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
     // ---- Cloud & Home Server / NAS ----
 
     pub async fn get_cloud_configs(&self) -> Result<CloudConfigsResponse, String> {
@@ -558,6 +655,325 @@ async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<Stri
         resp.json::<CloudImportResponse>()
             .await
             .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    // ---- Shared Multipart Helper & File/PDF Studio ----
+
+    async fn post_multipart<T: serde::de::DeserializeOwned>(
+        &self,
+        endpoint: &str,
+        files: Vec<(&str, String, Vec<u8>)>,
+        fields: Vec<(&str, String)>,
+    ) -> Result<T, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            use web_sys::{Blob, FormData};
+            let form_data = FormData::new().map_err(|e| format!("FormData error: {e:?}"))?;
+            for (field, name, bytes) in files {
+                let u8_array = js_sys::Uint8Array::from(bytes.as_slice());
+                let array = js_sys::Array::new();
+                array.push(&u8_array);
+                let blob = Blob::new_with_u8_array_sequence(&array)
+                    .map_err(|e| format!("Blob error: {e:?}"))?;
+                form_data
+                    .append_with_blob_and_filename(field, &blob, &name)
+                    .map_err(|e| format!("Append file error: {e:?}"))?;
+            }
+            for (k, v) in fields {
+                let _ = form_data.append_with_str(k, &v);
+            }
+            let text = Self::wasm_post_form(&self.url(endpoint), &form_data).await?;
+            serde_json::from_str::<T>(&text).map_err(|e| format!("JSON parse error: {e}"))
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut form = reqwest::multipart::Form::new();
+            for (field, name, bytes) in files {
+                let part = reqwest::multipart::Part::bytes(bytes).file_name(name);
+                form = form.part(field.to_string(), part);
+            }
+            for (k, v) in fields {
+                form = form.text(k.to_string(), v);
+            }
+            let resp = self
+                .client
+                .post(self.url(endpoint))
+                .multipart(form)
+                .send()
+                .await
+                .map_err(|e| format!("Network error: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("HTTP error: {}", resp.status()));
+            }
+            resp.json::<T>()
+                .await
+                .map_err(|e| format!("JSON parse error: {e}"))
+        }
+    }
+
+    pub async fn pdf_inspect(&self, filename: &str, bytes: Vec<u8>) -> Result<PdfInspectResponse, String> {
+        self.post_multipart("/api/pdf/inspect", vec![("file", filename.to_string(), bytes)], vec![])
+            .await
+    }
+
+    pub async fn pdf_inspect_with_password(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+        password: &str,
+    ) -> Result<PdfInspectResponse, String> {
+        self.post_multipart(
+            "/api/pdf/inspect",
+            vec![("file", filename.to_string(), bytes)],
+            vec![("password", password.to_string())],
+        )
+        .await
+    }
+
+    pub async fn pdf_images_to_pdf(
+        &self,
+        images: Vec<(String, Vec<u8>)>,
+        scan_enhance: bool,
+        page_size: &str,
+        output_name: &str,
+    ) -> Result<PdfOpResponse, String> {
+        let files = images.into_iter().map(|(n, b)| ("files", n, b)).collect();
+        let fields = vec![
+            ("scan_enhance", if scan_enhance { "true" } else { "false" }.to_string()),
+            ("page_size", page_size.to_string()),
+            ("output_name", output_name.to_string()),
+        ];
+        self.post_multipart("/api/pdf/images-to-pdf", files, fields).await
+    }
+
+    pub async fn pdf_merge(
+        &self,
+        pdfs: Vec<(String, Vec<u8>)>,
+        output_name: &str,
+    ) -> Result<PdfOpResponse, String> {
+        let files = pdfs.into_iter().map(|(n, b)| ("files", n, b)).collect();
+        self.post_multipart("/api/pdf/merge", files, vec![("output_name", output_name.to_string())])
+            .await
+    }
+
+    pub async fn pdf_organize(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+        pages_spec: &str,
+        rotate_deg: i32,
+        output_name: &str,
+    ) -> Result<PdfOpResponse, String> {
+        self.post_multipart(
+            "/api/pdf/organize",
+            vec![("file", filename.to_string(), bytes)],
+            vec![
+                ("pages_spec", pages_spec.to_string()),
+                ("rotate_deg", rotate_deg.to_string()),
+                ("output_name", output_name.to_string()),
+            ],
+        )
+        .await
+    }
+
+    pub async fn pdf_page_numbers(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+        position: &str,
+        template: &str,
+        start_num: i32,
+        font_size: i32,
+        watermark: &str,
+        output_name: &str,
+    ) -> Result<PdfOpResponse, String> {
+        self.post_multipart(
+            "/api/pdf/page-numbers",
+            vec![("file", filename.to_string(), bytes)],
+            vec![
+                ("position", position.to_string()),
+                ("template", template.to_string()),
+                ("start_num", start_num.to_string()),
+                ("font_size", font_size.to_string()),
+                ("watermark", watermark.to_string()),
+                ("output_name", output_name.to_string()),
+            ],
+        )
+        .await
+    }
+
+    pub async fn pdf_stamp_image(
+        &self,
+        pdf_name: &str,
+        pdf_bytes: Vec<u8>,
+        image_file: Option<(String, Vec<u8>)>,
+        signature_data_url: Option<String>,
+        page_spec: &str,
+        x_pct: f64,
+        y_pct: f64,
+        width_pct: f64,
+        caption: &str,
+        remove_white_bg: bool,
+        output_name: &str,
+    ) -> Result<PdfOpResponse, String> {
+        let mut files = vec![("file", pdf_name.to_string(), pdf_bytes)];
+        if let Some((iname, ibytes)) = image_file {
+            files.push(("image", iname, ibytes));
+        }
+        let mut fields = vec![
+            ("page_spec", page_spec.to_string()),
+            ("x_pct", x_pct.to_string()),
+            ("y_pct", y_pct.to_string()),
+            ("width_pct", width_pct.to_string()),
+            ("caption", caption.to_string()),
+            ("remove_white_bg", if remove_white_bg { "true" } else { "false" }.to_string()),
+            ("output_name", output_name.to_string()),
+        ];
+        if let Some(sig) = signature_data_url {
+            fields.push(("signature_data_url", sig));
+        }
+        self.post_multipart("/api/pdf/stamp-image", files, fields).await
+    }
+
+    pub async fn pdf_annotate_text(
+        &self,
+        pdf_name: &str,
+        pdf_bytes: Vec<u8>,
+        page_num: usize,
+        text: &str,
+        x_pct: f64,
+        y_pct: f64,
+        font_size: i32,
+        color_hex: &str,
+        whiteout_bg: bool,
+        output_name: &str,
+    ) -> Result<PdfOpResponse, String> {
+        self.post_multipart(
+            "/api/pdf/annotate-text",
+            vec![("file", pdf_name.to_string(), pdf_bytes)],
+            vec![
+                ("page_num", page_num.to_string()),
+                ("text", text.to_string()),
+                ("x_pct", x_pct.to_string()),
+                ("y_pct", y_pct.to_string()),
+                ("font_size", font_size.to_string()),
+                ("color_hex", color_hex.to_string()),
+                ("whiteout_bg", if whiteout_bg { "true" } else { "false" }.to_string()),
+                ("output_name", output_name.to_string()),
+            ],
+        )
+        .await
+    }
+
+    pub async fn pdf_ocr(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+        output_format: &str,
+        output_name: &str,
+    ) -> Result<PdfOpResponse, String> {
+        self.post_multipart(
+            "/api/pdf/ocr",
+            vec![("file", filename.to_string(), bytes)],
+            vec![
+                ("output_format", output_format.to_string()),
+                ("output_name", output_name.to_string()),
+            ],
+        )
+        .await
+    }
+
+    pub async fn pdf_apply_cards(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+        cards: &[crate::api::types::PdfPageCardPlan],
+        password: &str,
+        output_name: &str,
+    ) -> Result<PdfOpResponse, String> {
+        let cards_json = serde_json::to_string(cards).map_err(|e| format!("JSON error: {e}"))?;
+        self.post_multipart(
+            "/api/pdf/apply-cards",
+            vec![("file", filename.to_string(), bytes)],
+            vec![
+                ("cards_json", cards_json),
+                ("password", password.to_string()),
+                ("output_name", output_name.to_string()),
+            ],
+        )
+        .await
+    }
+
+    pub async fn pdf_markup(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+        items: &[crate::api::types::PdfMarkupItem],
+        password: &str,
+        output_name: &str,
+    ) -> Result<PdfOpResponse, String> {
+        let items_json = serde_json::to_string(items).map_err(|e| format!("JSON error: {e}"))?;
+        self.post_multipart(
+            "/api/pdf/markup",
+            vec![("file", filename.to_string(), bytes)],
+            vec![
+                ("items_json", items_json),
+                ("password", password.to_string()),
+                ("output_name", output_name.to_string()),
+            ],
+        )
+        .await
+    }
+
+    pub async fn pdf_security_meta(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+        title: &str,
+        author: &str,
+        subject: &str,
+        current_password: &str,
+        new_password: &str,
+        remove_password: bool,
+        clean_rewrite: bool,
+        output_name: &str,
+    ) -> Result<PdfOpResponse, String> {
+        self.post_multipart(
+            "/api/pdf/security-meta",
+            vec![("file", filename.to_string(), bytes)],
+            vec![
+                ("title", title.to_string()),
+                ("author", author.to_string()),
+                ("subject", subject.to_string()),
+                ("current_password", current_password.to_string()),
+                ("new_password", new_password.to_string()),
+                ("remove_password", if remove_password { "true" } else { "false" }.to_string()),
+                ("clean_rewrite", if clean_rewrite { "true" } else { "false" }.to_string()),
+                ("output_name", output_name.to_string()),
+            ],
+        )
+        .await
+    }
+
+    pub async fn pdf_split_zip(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+        chunk_size: usize,
+        password: &str,
+        output_name: &str,
+    ) -> Result<PdfOpResponse, String> {
+        self.post_multipart(
+            "/api/pdf/split-zip",
+            vec![("file", filename.to_string(), bytes)],
+            vec![
+                ("chunk_size", chunk_size.to_string()),
+                ("password", password.to_string()),
+                ("output_name", output_name.to_string()),
+            ],
+        )
+        .await
     }
 }
 

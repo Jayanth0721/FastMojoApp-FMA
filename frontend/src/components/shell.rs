@@ -3,20 +3,22 @@ use dioxus::prelude::*;
 use crate::app::{BackendHealthState, Route, ThemeState};
 use crate::components::icons::{Icon, IconKind};
 use crate::components::logo::Logo;
+use crate::components::setup_wizard::SetupWizardModal;
 use crate::components::toast::ToastViewport;
 
 #[component]
 pub fn AppShell() -> Element {
     let mut theme = use_context::<ThemeState>();
     let health_state = use_context::<BackendHealthState>();
-    let mut menu_open = use_signal(|| false);
+    let mut desktop_open = use_signal(|| true);
+    let mut mobile_open = use_signal(|| false);
     let mut palette_open = use_signal(|| false);
     let mut palette_query = use_signal(String::new);
     let current_route = use_route::<Route>();
     let nav = use_navigator();
     let dark = *theme.dark.read();
 
-    // Global Ctrl+K / Cmd+K shortcut to open Command Palette
+    // Global Ctrl+K / Cmd+K shortcut & Escape close
     use_effect(move || {
         spawn(async move {
             let mut eval = document::eval(
@@ -40,15 +42,23 @@ pub fn AppShell() -> Element {
                     palette_open.set(!palette_open());
                 } else if cmd == "close" {
                     palette_open.set(false);
+                    mobile_open.set(false);
                 }
             }
         });
     });
 
-    let (status_class, status_label) = match health_state.health.read().as_ref() {
-        Some(Ok(_)) => ("status-pill online", "API"),
-        Some(Err(_)) => ("status-pill offline", "Offline"),
-        None => ("status-pill pending", "Syncing"),
+    let (status_dot_cls, status_title, status_sub) = match health_state.health.read().as_ref() {
+        Some(Ok(_)) => ("online", "Local Mode", "Ready"),
+        Some(Err(_)) => ("offline", "Local Mode", "Offline"),
+        None => ("pending", "Local Mode", "Connecting…"),
+    };
+
+    let search_placeholder = match current_route {
+        Route::Media {} => "Search media, audio, or images…",
+        Route::Convert {} => "Search tools, PDF studio, or formats…",
+        Route::Vault {} => "Search notes or jump to workspace…",
+        _ => "Search anything…",
     };
 
     let q = palette_query.read().trim().to_lowercase();
@@ -59,123 +69,237 @@ pub fn AppShell() -> Element {
         icon: IconKind,
         route: Option<Route>,
         is_theme: bool,
+        is_refresh: bool,
     }
 
     let commands = [
-        CmdEntry { label: "Go to Overview", hint: "Quick Convert & Studio Hub", icon: IconKind::Home, route: Some(Route::Home {}), is_theme: false },
-        CmdEntry { label: "Open Media Studio", hint: "1.43:1 Cinema, Audio EQ & Gallery", icon: IconKind::Media, route: Some(Route::Media {}), is_theme: false },
-        CmdEntry { label: "Open Universal Converter", hint: "Batch PDF, DOCX, Images, FFmpeg", icon: IconKind::Convert, route: Some(Route::Convert {}), is_theme: false },
-        CmdEntry { label: "Open Vault Notes", hint: "Markdown Split View & Graph", icon: IconKind::Vault, route: Some(Route::Vault {}), is_theme: false },
-        CmdEntry { label: "Open Studio Manual", hint: "Features & Shortcuts Reference", icon: IconKind::File, route: Some(Route::Tutorial {}), is_theme: false },
-        CmdEntry { label: "Open Workspace Settings", hint: "Cloud/NAS, Diagnostics & About", icon: IconKind::Settings, route: Some(Route::Settings {}), is_theme: false },
+        CmdEntry { label: "Home Dashboard", hint: "Quick Actions & Recent Files", icon: IconKind::Home, route: Some(Route::Home {}), is_theme: false, is_refresh: false },
+        CmdEntry { label: "Media Library", hint: "Videos, Audio, Photos & NAS", icon: IconKind::Media, route: Some(Route::Media {}), is_theme: false, is_refresh: false },
+        CmdEntry { label: "Convert & PDF Studio", hint: "Convert, Scan, Merge, Sign & OCR", icon: IconKind::Convert, route: Some(Route::Convert {}), is_theme: false, is_refresh: false },
+        CmdEntry { label: "Knowledge Vault", hint: "Markdown Notes & Graph", icon: IconKind::Vault, route: Some(Route::Vault {}), is_theme: false, is_refresh: false },
+        CmdEntry { label: "Settings & Server", hint: "Appearance, NAS & Diagnostics", icon: IconKind::Settings, route: Some(Route::Settings {}), is_theme: false, is_refresh: false },
+        CmdEntry { label: "Studio Guide", hint: "Help & Keyboard Shortcuts", icon: IconKind::File, route: Some(Route::Tutorial {}), is_theme: false, is_refresh: false },
+        CmdEntry { label: "Refresh Workspace", hint: "Reload current view", icon: IconKind::Refresh, route: None, is_theme: false, is_refresh: true },
         CmdEntry {
-            label: if dark { "Switch to Light Mode" } else { "Switch to Obsidian Dark Mode" },
+            label: if dark { "Switch to Light Professional" } else { "Switch to Dark Professional" },
             hint: "Appearance Theme",
             icon: if dark { IconKind::Sun } else { IconKind::Moon },
             route: None,
             is_theme: true,
+            is_refresh: false,
         },
     ];
 
+    let sidebar_class = {
+        let mut cls = String::from("sidebar");
+        if !desktop_open() {
+            cls.push_str(" is-collapsed");
+        }
+        if mobile_open() {
+            cls.push_str(" is-open");
+        }
+        cls
+    };
+
+    let shell_class = {
+        let mut cls = String::from("app app-shell");
+        if dark {
+            cls.push_str(" dark");
+        }
+        if !desktop_open() {
+            cls.push_str(" is-sidebar-collapsed");
+        }
+        cls
+    };
+
     rsx! {
         div {
-            class: if dark { "app dark" } else { "app" },
+            class: "{shell_class}",
             "data-theme": if dark { "dark" } else { "light" },
 
-            header { class: "topbar",
-                div { class: "topbar-left",
-                    Link { class: "brand", to: Route::Home {},
+            if mobile_open() {
+                div {
+                    class: "sidebar-backdrop",
+                    onclick: move |_| mobile_open.set(false),
+                }
+            }
+
+            // Left Persistent / Collapsible Navigation Sidebar
+            aside {
+                class: "{sidebar_class}",
+                aria_label: "Main navigation",
+
+                div { class: "sidebar-top",
+                    Link {
+                        class: "brand",
+                        to: Route::Home {},
+                        onclick: move |_| mobile_open.set(false),
                         Logo { compact: true }
-                        span { class: "brand-title", "FastMojoApp" }
+                        span { class: "brand-title", "FastMojo" }
                     }
-
-                    nav {
-                        class: if menu_open() { "nav-links is-open" } else { "nav-links" },
-                        aria_label: "Main navigation",
-                        Link {
-                            class: if matches!(current_route, Route::Home {}) { "nav-link active" } else { "nav-link" },
-                            to: Route::Home {},
-                            onclick: move |_| menu_open.set(false),
-                            span { "Overview" }
-                        }
-                        Link {
-                            class: if matches!(current_route, Route::Media {}) { "nav-link active" } else { "nav-link" },
-                            to: Route::Media {},
-                            onclick: move |_| menu_open.set(false),
-                            span { "Media" }
-                        }
-                        Link {
-                            class: if matches!(current_route, Route::Convert {}) { "nav-link active" } else { "nav-link" },
-                            to: Route::Convert {},
-                            onclick: move |_| menu_open.set(false),
-                            span { "Converter" }
-                        }
-                        Link {
-                            class: if matches!(current_route, Route::Vault {}) { "nav-link active" } else { "nav-link" },
-                            to: Route::Vault {},
-                            onclick: move |_| menu_open.set(false),
-                            span { "Vault" }
-                        }
-                        Link {
-                            class: if matches!(current_route, Route::Tutorial {}) { "nav-link active" } else { "nav-link" },
-                            to: Route::Tutorial {},
-                            onclick: move |_| menu_open.set(false),
-                            span { "Guide" }
-                        }
+                    button {
+                        class: "icon-button sm desktop-only-btn",
+                        title: "Collapse menu bar",
+                        aria_label: "Collapse menu bar",
+                        onclick: move |_| desktop_open.set(false),
+                        Icon { kind: IconKind::ChevronLeft, size: 16 }
+                    }
+                    button {
+                        class: "icon-button sm mobile-only-btn",
+                        title: "Close menu bar",
+                        aria_label: "Close menu bar",
+                        onclick: move |_| mobile_open.set(false),
+                        Icon { kind: IconKind::Close, size: 16 }
                     }
                 }
 
-                button {
-                    class: "cmd-trigger",
-                    title: "Quick Command Switcher (Ctrl+K)",
-                    onclick: move |_| {
-                        palette_query.set(String::new());
-                        palette_open.set(true);
-                    },
-                    Icon { kind: IconKind::Search, size: 14 }
-                    span { class: "cmd-trigger-text", "Jump to workspace or action…" }
-                    kbd { class: "cmd-kbd", "Ctrl K" }
-                }
-
-                div { class: "topbar-actions",
-                    Link { class: "{status_class}", to: Route::Settings {}, title: "Backend health & diagnostics",
-                        span { class: "status-pill-dot" }
-                        span { class: "status-pill-text", "{status_label}" }
+                nav { class: "sidebar-nav",
+                    Link {
+                        class: if matches!(current_route, Route::Home {}) { "sidebar-link active" } else { "sidebar-link" },
+                        to: Route::Home {},
+                        onclick: move |_| mobile_open.set(false),
+                        Icon { kind: IconKind::Home, size: 17 }
+                        span { "Home" }
                     }
                     Link {
-                        class: if matches!(current_route, Route::Settings {}) { "icon-button active" } else { "icon-button" },
+                        class: if matches!(current_route, Route::Media {}) { "sidebar-link active" } else { "sidebar-link" },
+                        to: Route::Media {},
+                        onclick: move |_| mobile_open.set(false),
+                        Icon { kind: IconKind::Media, size: 17 }
+                        span { "Media" }
+                    }
+                    Link {
+                        class: if matches!(current_route, Route::Convert {}) { "sidebar-link active" } else { "sidebar-link" },
+                        to: Route::Convert {},
+                        onclick: move |_| mobile_open.set(false),
+                        Icon { kind: IconKind::Convert, size: 17 }
+                        span { "Convert" }
+                    }
+                    Link {
+                        class: if matches!(current_route, Route::Vault {}) { "sidebar-link active" } else { "sidebar-link" },
+                        to: Route::Vault {},
+                        onclick: move |_| mobile_open.set(false),
+                        Icon { kind: IconKind::Vault, size: 17 }
+                        span { "Vault" }
+                    }
+                    Link {
+                        class: if matches!(current_route, Route::Settings {}) { "sidebar-link active" } else { "sidebar-link" },
                         to: Route::Settings {},
-                        title: "Settings",
-                        aria_label: "Settings",
+                        onclick: move |_| mobile_open.set(false),
                         Icon { kind: IconKind::Settings, size: 17 }
+                        span { "Settings" }
+                    }
+
+                    div { class: "sidebar-divider" }
+
+                    Link {
+                        class: if matches!(current_route, Route::Tutorial {}) { "sidebar-link active" } else { "sidebar-link" },
+                        to: Route::Tutorial {},
+                        onclick: move |_| mobile_open.set(false),
+                        Icon { kind: IconKind::InfoCircle, size: 17 }
+                        span { "Guide" }
                     }
                     button {
-                        class: "theme-toggle-btn",
-                        aria_label: if dark { "Switch to light theme" } else { "Switch to dark theme" },
-                        title: if dark { "Light mode" } else { "Dark mode" },
-                        onclick: move |_| theme.dark.set(!dark),
-                        if dark {
-                            Icon { kind: IconKind::Sun, size: 16 }
-                        } else {
-                            Icon { kind: IconKind::Moon, size: 16 }
-                        }
+                        class: "sidebar-link",
+                        title: "Refresh current workspace",
+                        onclick: move |_| {
+                            mobile_open.set(false);
+                            spawn(async move {
+                                let _ = document::eval("window.location.reload();");
+                            });
+                        },
+                        Icon { kind: IconKind::Refresh, size: 17 }
+                        span { "Refresh" }
                     }
-                    button {
-                        class: "icon-button menu-button",
-                        aria_label: "Toggle navigation",
-                        aria_expanded: menu_open(),
-                        onclick: move |_| menu_open.set(!menu_open()),
-                        if menu_open() {
-                            Icon { kind: IconKind::Close, size: 18 }
-                        } else {
-                            Icon { kind: IconKind::Menu, size: 18 }
+                }
+
+                div { class: "sidebar-footer",
+                    Link {
+                        class: "local-status-box",
+                        to: Route::Settings {},
+                        title: "Backend status & server settings",
+                        onclick: move |_| mobile_open.set(false),
+                        span { class: "local-status-dot {status_dot_cls}" }
+                        div { class: "local-status-text",
+                            strong { "{status_title}" }
+                            span { "{status_sub}" }
                         }
                     }
                 }
             }
 
-            main { class: "main-content",
-                Outlet::<Route> {}
+            // Right Workspace Shell (Sticky Search Header + Page Canvas)
+            div { class: "workspace-shell",
+                header { class: "topbar",
+                    div { class: "topbar-left",
+                        button {
+                            class: "icon-button desktop-only-btn",
+                            title: if desktop_open() { "Collapse menu bar" } else { "Open menu bar" },
+                            aria_label: if desktop_open() { "Collapse menu bar" } else { "Open menu bar" },
+                            aria_expanded: desktop_open(),
+                            onclick: move |_| desktop_open.set(!desktop_open()),
+                            Icon { kind: IconKind::Menu, size: 18 }
+                        }
+                        button {
+                            class: "icon-button mobile-only-btn",
+                            title: if mobile_open() { "Close menu bar" } else { "Open menu bar" },
+                            aria_label: if mobile_open() { "Close menu bar" } else { "Open menu bar" },
+                            aria_expanded: mobile_open(),
+                            onclick: move |_| mobile_open.set(!mobile_open()),
+                            if mobile_open() {
+                                Icon { kind: IconKind::Close, size: 18 }
+                            } else {
+                                Icon { kind: IconKind::Menu, size: 18 }
+                            }
+                        }
+
+                        if !desktop_open() {
+                            Link { class: "brand desktop-only-brand", to: Route::Home {},
+                                Logo { compact: true }
+                            }
+                        }
+
+                        button {
+                            class: "cmd-trigger",
+                            title: "Quick Search & Command Palette (Ctrl+K)",
+                            onclick: move |_| {
+                                palette_query.set(String::new());
+                                palette_open.set(true);
+                            },
+                            Icon { kind: IconKind::Search, size: 15 }
+                            span { class: "cmd-trigger-text", "{search_placeholder}" }
+                            kbd { class: "cmd-kbd", "Ctrl K" }
+                        }
+                    }
+
+                    div { class: "topbar-actions",
+                        div {
+                            class: "theme-switcher",
+                            role: "group",
+                            aria_label: "Color theme",
+                            button {
+                                class: if !dark { "theme-opt active-light" } else { "theme-opt" },
+                                aria_pressed: !dark,
+                                title: "Switch to Light Professional theme",
+                                onclick: move |_| theme.dark.set(false),
+                                Icon { kind: IconKind::Sun, size: 14 }
+                                span { "Light" }
+                            }
+                            button {
+                                class: if dark { "theme-opt active-dark" } else { "theme-opt" },
+                                aria_pressed: dark,
+                                title: "Switch to Dark Professional theme",
+                                onclick: move |_| theme.dark.set(true),
+                                Icon { kind: IconKind::Moon, size: 14 }
+                                span { "Dark" }
+                            }
+                        }
+                    }
+                }
+
+                main { class: "main-content",
+                    Outlet::<Route> {}
+                }
             }
 
             if palette_open() {
@@ -206,6 +330,7 @@ pub fn AppShell() -> Element {
                                     {
                                         let route_target = cmd.route.clone();
                                         let is_theme = cmd.is_theme;
+                                        let is_refresh = cmd.is_refresh;
                                         rsx! {
                                             button {
                                                 key: "{cmd.label}",
@@ -213,6 +338,10 @@ pub fn AppShell() -> Element {
                                                 onclick: move |_| {
                                                     if is_theme {
                                                         theme.dark.set(!dark);
+                                                    } else if is_refresh {
+                                                        spawn(async move {
+                                                            let _ = document::eval("window.location.reload();");
+                                                        });
                                                     } else if let Some(ref rt) = route_target {
                                                         nav.push(rt.clone());
                                                     }
@@ -233,14 +362,8 @@ pub fn AppShell() -> Element {
                 }
             }
 
+            SetupWizardModal {}
             ToastViewport {}
-
-            footer { class: "footer",
-                div { class: "footer-content",
-                    span { class: "footer-brand", "FastMojoApp v3.2" }
-                    span { class: "footer-status", "100% On-Device Private Processing" }
-                }
-            }
         }
     }
 }

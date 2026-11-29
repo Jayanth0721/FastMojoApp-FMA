@@ -4,9 +4,16 @@ use std::f64::consts::TAU;
 use dioxus::prelude::*;
 use pulldown_cmark::{html, Event, Options, Parser};
 
+use crate::api::types::KeepNote;
 use crate::api::{use_api_client, VaultItem};
 use crate::components::icons::{Icon, IconKind};
 use crate::components::toast::use_toast;
+
+#[derive(Clone, Copy, PartialEq)]
+enum VaultTab {
+    Files,
+    Keep,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum EditorMode {
@@ -28,11 +35,45 @@ struct FlatNote {
     content: String,
 }
 
+const KEEP_COLORS: &[(&str, &str)] = &[
+    ("default", "Default"),
+    ("amber", "Warm Amber"),
+    ("rose", "Soft Rose"),
+    ("blue", "Cobalt Mist"),
+    ("mint", "Sage Mint"),
+    ("lavender", "Lavender"),
+];
+
+fn normalize_note_with_ext(raw: &str, default_ext: &str) -> String {
+    let trimmed = raw.trim().replace('\\', "/");
+    let lower = trimmed.to_lowercase();
+    if lower.ends_with(".md") || lower.ends_with(".txt") {
+        trimmed
+    } else {
+        format!("{trimmed}{default_ext}")
+    }
+}
+
+fn strip_note_ext(name: &str) -> &str {
+    if let Some(s) = name.strip_suffix(".md").or_else(|| name.strip_suffix(".MD")) {
+        s
+    } else if let Some(s) = name.strip_suffix(".txt").or_else(|| name.strip_suffix(".TXT")) {
+        s
+    } else {
+        name
+    }
+}
+
+fn is_txt_path(path: &str) -> bool {
+    path.to_lowercase().ends_with(".txt")
+}
+
 #[component]
 pub fn Vault() -> Element {
     let api = use_api_client();
     let mut toast = use_toast();
 
+    let mut active_tab = use_signal(|| VaultTab::Files);
     let mut items = use_signal(Vec::<VaultItem>::new);
     let mut selected_path = use_signal(|| None::<String>);
     let mut content = use_signal(String::new);
@@ -41,14 +82,26 @@ pub fn Vault() -> Element {
     let mut editor_mode = use_signal(|| EditorMode::Split);
     let mut collapsed_folders = use_signal(HashSet::<String>::new);
 
-    // Modals & toolbar state
+    // Modals & toolbar state for Files (.md / .txt)
     let mut create_modal = use_signal(|| None::<CreateKind>);
     let mut create_path = use_signal(String::new);
+    let mut create_ext = use_signal(|| ".md".to_string());
     let mut rename_modal = use_signal(|| false);
     let mut rename_input = use_signal(String::new);
     let mut delete_confirm = use_signal(|| false);
     let mut graph_open = use_signal(|| false);
     let mut saving = use_signal(|| false);
+
+    // Google Keep-style Quick Notes state
+    let mut keep_notes = use_signal(Vec::<KeepNote>::new);
+    let mut keep_search = use_signal(String::new);
+    let mut keep_composer_open = use_signal(|| false);
+    let mut keep_title = use_signal(String::new);
+    let mut keep_body = use_signal(String::new);
+    let mut keep_color = use_signal(|| "default".to_string());
+    let mut keep_pinned = use_signal(|| false);
+    let mut keep_seq = use_signal(|| 1usize);
+    let mut keep_editing = use_signal(|| None::<KeepNote>);
 
     let api_init = api.clone();
     use_effect(move || {
@@ -57,15 +110,42 @@ pub fn Vault() -> Element {
             if let Ok(notes) = api.list_vault().await {
                 items.set(notes);
             }
+            if let Ok(knotes) = api.list_keep_notes().await {
+                let next_idx = knotes.len() + 1;
+                keep_seq.set(next_idx);
+                keep_notes.set(knotes);
+            }
         });
+    });
+
+    use_effect(move || {
+        if active_tab() == VaultTab::Keep {
+            let _count = keep_notes.read().len();
+            spawn(async move {
+                let _ = document::eval("if (window.__fastmojo_motion) window.__fastmojo_motion.staggerCards('.keep-grid .keep-card');");
+            });
+        }
     });
 
     let all_notes = collect_notes(&items.read());
     let query = search.read().trim().to_lowercase();
     let is_dirty = selected_path.read().is_some() && *content.read() != *saved_content.read();
-    let preview_html = render_safe_markdown(&content.read());
+    let current_is_txt = selected_path
+        .read()
+        .as_deref()
+        .map(is_txt_path)
+        .unwrap_or(false);
+    let preview_html = if current_is_txt {
+        String::new()
+    } else {
+        render_safe_markdown(&content.read())
+    };
 
-    let outgoing_links = extract_wikilinks(&content.read());
+    let outgoing_links = if current_is_txt {
+        Vec::new()
+    } else {
+        extract_wikilinks(&content.read())
+    };
     let backlinks = selected_path
         .read()
         .as_ref()
@@ -91,17 +171,19 @@ pub fn Vault() -> Element {
                     }
                 });
             } else {
-                // Offer creating the missing wikilink note prefilled
-                let normalized = if target.to_lowercase().ends_with(".md") {
-                    target
+                let normalized = normalize_note_with_ext(&target, ".md");
+                create_ext.set(if is_txt_path(&normalized) {
+                    ".txt".to_string()
                 } else {
-                    format!("{target}.md")
-                };
+                    ".md".to_string()
+                });
                 create_path.set(normalized);
                 create_modal.set(Some(CreateKind::Note));
             }
         }
     };
+
+    let keep_count = keep_notes.read().len();
 
     rsx! {
         section {
@@ -109,7 +191,10 @@ pub fn Vault() -> Element {
             onkeydown: {
                 let api = api.clone();
                 move |e| {
-                    if e.modifiers().ctrl() && e.key() == Key::Character("s".to_string()) {
+                    if active_tab() == VaultTab::Files
+                        && e.modifiers().ctrl()
+                        && e.key() == Key::Character("s".to_string())
+                    {
                         e.prevent_default();
                         let Some(path) = selected_path.read().clone() else { return; };
                         let text = content.read().clone();
@@ -132,286 +217,730 @@ pub fn Vault() -> Element {
                 }
             },
 
-            div { class: "workspace-hero vault-hero",
-                div { class: "workspace-icon",
-                    Icon { kind: IconKind::Vault, size: 30 }
-                }
-                div { class: "workspace-hero-text",
+            div { class: "page-header-bar",
+                div { class: "page-header-left",
                     h1 { "Knowledge Vault" }
-                    p { "Organize Markdown notes, inspect [[wikilink]] backlinks, and explore your local knowledge graph." }
+                    p { "Edit .md & .txt files with [[wikilinks]], or capture Google Keep-style quick notes." }
                 }
                 div { class: "workspace-hero-actions",
-                    button {
-                        class: "button secondary",
-                        onclick: move |_| graph_open.set(true),
-                        Icon { kind: IconKind::Graph, size: 16 }
-                        span { "Knowledge Graph" }
+                    div { class: "segmented-control",
+                        button {
+                            class: if active_tab() == VaultTab::Files { "selected" } else { "" },
+                            onclick: move |_| active_tab.set(VaultTab::Files),
+                            Icon { kind: IconKind::File, size: 14 }
+                            span { "Files (.MD / .TXT)" }
+                        }
+                        button {
+                            class: if active_tab() == VaultTab::Keep { "selected" } else { "" },
+                            onclick: move |_| active_tab.set(VaultTab::Keep),
+                            Icon { kind: IconKind::Layers, size: 14 }
+                            span { "Quick Notes ({keep_count})" }
+                        }
                     }
-                    button {
-                        class: "button primary",
-                        onclick: move |_| {
-                            create_path.set(String::new());
-                            create_modal.set(Some(CreateKind::Note));
-                        },
-                        Icon { kind: IconKind::Plus, size: 16 }
-                        span { "New Note" }
+
+                    if active_tab() == VaultTab::Files {
+                        button {
+                            class: "button secondary sm",
+                            onclick: move |_| graph_open.set(true),
+                            Icon { kind: IconKind::Graph, size: 15 }
+                            span { "Knowledge Graph" }
+                        }
+                        button {
+                            class: "button primary sm",
+                            onclick: move |_| {
+                                create_path.set(String::new());
+                                create_ext.set(".md".to_string());
+                                create_modal.set(Some(CreateKind::Note));
+                            },
+                            Icon { kind: IconKind::Plus, size: 15 }
+                            span { "New Note" }
+                        }
                     }
                 }
             }
 
-            div { class: "vault-layout",
-                aside { class: "vault-sidebar",
-                    div { class: "search-input-wrap",
-                        Icon { kind: IconKind::Search, size: 15, class: "search-icon".to_string() }
-                        input {
-                            class: "input search-input",
-                            placeholder: "Search notes…",
-                            value: "{search}",
-                            oninput: move |e| search.set(e.value()),
+            if active_tab() == VaultTab::Keep {
+                // Google Keep-style Quick Notes Board
+                div { class: "keep-workspace",
+                    div { class: "keep-top-bar",
+                        div { class: "search-input-wrap keep-search-wrap",
+                            Icon { kind: IconKind::Search, size: 15, class: "search-icon".to_string() }
+                            input {
+                                class: "input search-input",
+                                placeholder: "Search quick notes…",
+                                value: "{keep_search}",
+                                oninput: move |e| keep_search.set(e.value()),
+                            }
                         }
                     }
 
-                    div { class: "vault-sidebar-actions",
-                        button {
-                            class: "button secondary sm",
-                            onclick: move |_| {
-                                create_path.set(String::new());
-                                create_modal.set(Some(CreateKind::Note));
-                            },
-                            Icon { kind: IconKind::Plus, size: 14 }
-                            span { "Note" }
+                    // Expandable Google Keep-style Note Composer
+                    div { class: "keep-composer keep-color-{keep_color}",
+                        if keep_composer_open() {
+                            input {
+                                class: "keep-composer-title",
+                                placeholder: "Title",
+                                value: "{keep_title}",
+                                oninput: move |e| keep_title.set(e.value()),
+                            }
                         }
-                        button {
-                            class: "button secondary sm",
-                            onclick: move |_| {
-                                create_path.set(String::new());
-                                create_modal.set(Some(CreateKind::Folder));
+                        textarea {
+                            class: "keep-composer-body",
+                            rows: if keep_composer_open() { "3" } else { "1" },
+                            placeholder: "Take a quick note…",
+                            value: "{keep_body}",
+                            onfocus: move |_| keep_composer_open.set(true),
+                            oninput: move |e| {
+                                keep_composer_open.set(true);
+                                keep_body.set(e.value());
                             },
-                            Icon { kind: IconKind::Folder, size: 14 }
-                            span { "Folder" }
                         }
-                    }
-
-                    div { class: "note-tree",
-                        if items.read().is_empty() {
-                            p { class: "empty-state", "Vault is empty. Create your first note." }
-                        } else {
-                            VaultTreeNodes {
-                                nodes: items.read().clone(),
-                                query: query.clone(),
-                                selected_path: selected_path.read().clone(),
-                                collapsed: collapsed_folders.read().clone(),
-                                depth: 0,
-                                on_toggle_folder: move |folder_path: String| {
-                                    let mut set = collapsed_folders.write();
-                                    if set.contains(&folder_path) {
-                                        set.remove(&folder_path);
-                                    } else {
-                                        set.insert(folder_path);
+                        if keep_composer_open() {
+                            div { class: "keep-composer-footer",
+                                div { class: "keep-color-dots",
+                                    for &(cid, cname) in KEEP_COLORS {
+                                        button {
+                                            key: "{cid}",
+                                            class: if keep_color() == cid { "keep-dot swatch-{cid} active" } else { "keep-dot swatch-{cid}" },
+                                            title: "{cname}",
+                                            onclick: move |_| keep_color.set(cid.to_string()),
+                                        }
                                     }
-                                },
-                                on_new_in_folder: move |folder_path: String| {
-                                    create_path.set(format!("{folder_path}/"));
+                                }
+                                div { class: "keep-composer-actions",
+                                    button {
+                                        class: if keep_pinned() { "button secondary sm active-pin" } else { "button ghost sm" },
+                                        onclick: move |_| keep_pinned.set(!keep_pinned()),
+                                        if keep_pinned() { "Pinned" } else { "Pin" }
+                                    }
+                                    button {
+                                        class: "button ghost sm",
+                                        onclick: move |_| {
+                                            keep_composer_open.set(false);
+                                            keep_title.set(String::new());
+                                            keep_body.set(String::new());
+                                            keep_color.set("default".to_string());
+                                            keep_pinned.set(false);
+                                        },
+                                        "Close"
+                                    }
+                                    button {
+                                        class: "button primary sm",
+                                        disabled: keep_title.read().trim().is_empty() && keep_body.read().trim().is_empty(),
+                                        onclick: {
+                                            let api = api.clone();
+                                            move |_| {
+                                                let t = keep_title.read().trim().to_string();
+                                                let b = keep_body.read().trim().to_string();
+                                                if t.is_empty() && b.is_empty() {
+                                                    return;
+                                                }
+                                                let id_num = keep_seq();
+                                                keep_seq.set(id_num + 1);
+                                                let new_note = KeepNote {
+                                                    id: format!("kn-{id_num}-{}", t.len() + b.len()),
+                                                    title: t,
+                                                    body: b,
+                                                    color: keep_color(),
+                                                    pinned: keep_pinned(),
+                                                    updated_at: "Just now".to_string(),
+                                                };
+                                                let mut next_list = keep_notes.read().clone();
+                                                next_list.insert(0, new_note);
+                                                keep_notes.set(next_list.clone());
+                                                keep_title.set(String::new());
+                                                keep_body.set(String::new());
+                                                keep_color.set("default".to_string());
+                                                keep_pinned.set(false);
+                                                keep_composer_open.set(false);
+                                                let api = api.clone();
+                                                spawn(async move {
+                                                    if let Err(e) = api.save_keep_notes(&next_list).await {
+                                                        toast.error(e);
+                                                    } else {
+                                                        toast.success("Quick note saved");
+                                                    }
+                                                });
+                                            }
+                                        },
+                                        Icon { kind: IconKind::Plus, size: 14 }
+                                        span { "Add Note" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Keep Notes Cards Grid (Pinned + Others)
+                    {
+                        let kq = keep_search.read().trim().to_lowercase();
+                        let filtered: Vec<KeepNote> = keep_notes
+                            .read()
+                            .iter()
+                            .filter(|n| {
+                                kq.is_empty()
+                                    || n.title.to_lowercase().contains(&kq)
+                                    || n.body.to_lowercase().contains(&kq)
+                            })
+                            .cloned()
+                            .collect();
+                        let pinned: Vec<KeepNote> = filtered.iter().filter(|n| n.pinned).cloned().collect();
+                        let others: Vec<KeepNote> = filtered.iter().filter(|n| !n.pinned).cloned().collect();
+                        let has_pinned = !pinned.is_empty();
+
+                        rsx! {
+                            if filtered.is_empty() {
+                                div { class: "empty-panel",
+                                    Icon { kind: IconKind::Layers, size: 36 }
+                                    p { "No quick notes yet. Click \"Take a quick note…\" above to jot down ideas, checklists, or snippets." }
+                                }
+                            } else {
+                                if has_pinned {
+                                    div { class: "keep-section-label", "Pinned" }
+                                    div { class: "keep-grid",
+                                        for kn in pinned {
+                                            KeepCardView {
+                                                key: "pin-{kn.id}",
+                                                note: kn.clone(),
+                                                on_edit: move |n: KeepNote| keep_editing.set(Some(n)),
+                                                on_toggle_pin: {
+                                                    let api = api.clone();
+                                                    move |id: String| {
+                                                        let mut next = keep_notes.read().clone();
+                                                        for item in next.iter_mut() {
+                                                            if item.id == id {
+                                                                item.pinned = !item.pinned;
+                                                            }
+                                                        }
+                                                        keep_notes.set(next.clone());
+                                                        let api = api.clone();
+                                                        spawn(async move {
+                                                            let _ = api.save_keep_notes(&next).await;
+                                                        });
+                                                    }
+                                                },
+                                                on_color: {
+                                                    let api = api.clone();
+                                                    move |(id, clr): (String, String)| {
+                                                        let mut next = keep_notes.read().clone();
+                                                        for item in next.iter_mut() {
+                                                            if item.id == id {
+                                                                item.color = clr.clone();
+                                                            }
+                                                        }
+                                                        keep_notes.set(next.clone());
+                                                        let api = api.clone();
+                                                        spawn(async move {
+                                                            let _ = api.save_keep_notes(&next).await;
+                                                        });
+                                                    }
+                                                },
+                                                on_export_txt: {
+                                                    let api = api.clone();
+                                                    move |n: KeepNote| {
+                                                        let api = api.clone();
+                                                        spawn(async move {
+                                                            let raw_name = if n.title.trim().is_empty() {
+                                                                format!("quick-note-{}.txt", n.id)
+                                                            } else {
+                                                                let safe: String = n.title.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '-' }).collect();
+                                                                format!("{}.txt", safe.trim())
+                                                            };
+                                                            let body = if n.title.trim().is_empty() { n.body.clone() } else { format!("{}\n\n{}", n.title, n.body) };
+                                                            match api.write_vault(&raw_name, &body).await {
+                                                                Ok(resp) => {
+                                                                    let saved_p = resp.path.unwrap_or(raw_name);
+                                                                    toast.success(format!("Saved as {saved_p}"));
+                                                                    if let Ok(notes) = api.list_vault().await {
+                                                                        items.set(notes);
+                                                                    }
+                                                                    selected_path.set(Some(saved_p.clone()));
+                                                                    content.set(body.clone());
+                                                                    saved_content.set(body);
+                                                                    rename_input.set(saved_p);
+                                                                    active_tab.set(VaultTab::Files);
+                                                                }
+                                                                Err(e) => toast.error(e),
+                                                            }
+                                                        });
+                                                    }
+                                                },
+                                                on_delete: {
+                                                    let api = api.clone();
+                                                    move |id: String| {
+                                                        let mut next = keep_notes.read().clone();
+                                                        next.retain(|x| x.id != id);
+                                                        keep_notes.set(next.clone());
+                                                        let api = api.clone();
+                                                        spawn(async move {
+                                                            if let Err(e) = api.save_keep_notes(&next).await {
+                                                                toast.error(e);
+                                                            } else {
+                                                                toast.success("Note removed");
+                                                            }
+                                                        });
+                                                    }
+                                                },
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if !others.is_empty() {
+                                    if has_pinned {
+                                        div { class: "keep-section-label", "Others" }
+                                    }
+                                    div { class: "keep-grid",
+                                        for kn in others {
+                                            KeepCardView {
+                                                key: "note-{kn.id}",
+                                                note: kn.clone(),
+                                                on_edit: move |n: KeepNote| keep_editing.set(Some(n)),
+                                                on_toggle_pin: {
+                                                    let api = api.clone();
+                                                    move |id: String| {
+                                                        let mut next = keep_notes.read().clone();
+                                                        for item in next.iter_mut() {
+                                                            if item.id == id {
+                                                                item.pinned = !item.pinned;
+                                                            }
+                                                        }
+                                                        keep_notes.set(next.clone());
+                                                        let api = api.clone();
+                                                        spawn(async move {
+                                                            let _ = api.save_keep_notes(&next).await;
+                                                        });
+                                                    }
+                                                },
+                                                on_color: {
+                                                    let api = api.clone();
+                                                    move |(id, clr): (String, String)| {
+                                                        let mut next = keep_notes.read().clone();
+                                                        for item in next.iter_mut() {
+                                                            if item.id == id {
+                                                                item.color = clr.clone();
+                                                            }
+                                                        }
+                                                        keep_notes.set(next.clone());
+                                                        let api = api.clone();
+                                                        spawn(async move {
+                                                            let _ = api.save_keep_notes(&next).await;
+                                                        });
+                                                    }
+                                                },
+                                                on_export_txt: {
+                                                    let api = api.clone();
+                                                    move |n: KeepNote| {
+                                                        let api = api.clone();
+                                                        spawn(async move {
+                                                            let raw_name = if n.title.trim().is_empty() {
+                                                                format!("quick-note-{}.txt", n.id)
+                                                            } else {
+                                                                let safe: String = n.title.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '-' }).collect();
+                                                                format!("{}.txt", safe.trim())
+                                                            };
+                                                            let body = if n.title.trim().is_empty() { n.body.clone() } else { format!("{}\n\n{}", n.title, n.body) };
+                                                            match api.write_vault(&raw_name, &body).await {
+                                                                Ok(resp) => {
+                                                                    let saved_p = resp.path.unwrap_or(raw_name);
+                                                                    toast.success(format!("Saved as {saved_p}"));
+                                                                    if let Ok(notes) = api.list_vault().await {
+                                                                        items.set(notes);
+                                                                    }
+                                                                    selected_path.set(Some(saved_p.clone()));
+                                                                    content.set(body.clone());
+                                                                    saved_content.set(body);
+                                                                    rename_input.set(saved_p);
+                                                                    active_tab.set(VaultTab::Files);
+                                                                }
+                                                                Err(e) => toast.error(e),
+                                                            }
+                                                        });
+                                                    }
+                                                },
+                                                on_delete: {
+                                                    let api = api.clone();
+                                                    move |id: String| {
+                                                        let mut next = keep_notes.read().clone();
+                                                        next.retain(|x| x.id != id);
+                                                        keep_notes.set(next.clone());
+                                                        let api = api.clone();
+                                                        spawn(async move {
+                                                            if let Err(e) = api.save_keep_notes(&next).await {
+                                                                toast.error(e);
+                                                            } else {
+                                                                toast.success("Note removed");
+                                                            }
+                                                        });
+                                                    }
+                                                },
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Markdown (.md) & Plain Text (.txt) File Vault
+                div { class: "vault-layout",
+                    aside { class: "vault-sidebar",
+                        div { class: "search-input-wrap",
+                            Icon { kind: IconKind::Search, size: 15, class: "search-icon".to_string() }
+                            input {
+                                class: "input search-input",
+                                placeholder: "Search .md & .txt notes…",
+                                value: "{search}",
+                                oninput: move |e| search.set(e.value()),
+                            }
+                        }
+
+                        div { class: "vault-all-notes",
+                            span { "All Notes (.md / .txt)" }
+                            span { class: "vault-all-notes-count", "{count_vault_files(&items.read())}" }
+                        }
+
+                        div { class: "vault-sidebar-actions",
+                            button {
+                                class: "button secondary sm",
+                                onclick: move |_| {
+                                    create_path.set(String::new());
+                                    create_ext.set(".md".to_string());
                                     create_modal.set(Some(CreateKind::Note));
                                 },
-                                on_select_note: {
+                                Icon { kind: IconKind::Plus, size: 14 }
+                                span { "Note" }
+                            }
+                            button {
+                                class: "button secondary sm",
+                                onclick: move |_| {
+                                    create_path.set(String::new());
+                                    create_modal.set(Some(CreateKind::Folder));
+                                },
+                                Icon { kind: IconKind::Folder, size: 14 }
+                                span { "Folder" }
+                            }
+                        }
+
+                        div { class: "note-tree",
+                            if items.read().is_empty() {
+                                p { class: "empty-state", "Vault is empty. Create a .md or .txt note." }
+                            } else {
+                                VaultTreeNodes {
+                                    nodes: items.read().clone(),
+                                    query: query.clone(),
+                                    selected_path: selected_path.read().clone(),
+                                    collapsed: collapsed_folders.read().clone(),
+                                    depth: 0,
+                                    on_toggle_folder: move |folder_path: String| {
+                                        let mut set = collapsed_folders.write();
+                                        if set.contains(&folder_path) {
+                                            set.remove(&folder_path);
+                                        } else {
+                                            set.insert(folder_path);
+                                        }
+                                    },
+                                    on_new_in_folder: move |folder_path: String| {
+                                        create_path.set(format!("{folder_path}/"));
+                                        create_ext.set(".md".to_string());
+                                        create_modal.set(Some(CreateKind::Note));
+                                    },
+                                    on_select_note: {
+                                        let api = api.clone();
+                                        move |path: String| {
+                                            let api = api.clone();
+                                            spawn(async move {
+                                                match api.read_vault(&path).await {
+                                                    Ok(note) => {
+                                                        content.set(note.content.clone());
+                                                        saved_content.set(note.content);
+                                                        selected_path.set(Some(path.clone()));
+                                                        rename_input.set(path);
+                                                    }
+                                                    Err(err) => toast.error(err),
+                                                }
+                                            });
+                                        }
+                                    },
+                                }
+                            }
+                        }
+                    }
+
+                    div { class: "vault-editor",
+                        if let Some(active_path) = selected_path.read().clone() {
+                            div { class: "editor-toolbar",
+                                div { class: "editor-title-row",
+                                    Icon { kind: IconKind::File, size: 16 }
+                                    span { class: "editor-path", "{active_path}" }
+                                    span { class: "format-chip",
+                                        if current_is_txt { "TXT" } else { "MD" }
+                                    }
+                                    if is_dirty {
+                                        span { class: "badge badge-warning", "Unsaved" }
+                                    } else {
+                                        span { class: "badge badge-success", "Saved" }
+                                    }
+                                }
+
+                                div { class: "editor-toolbar-actions",
+                                    div { class: "segmented-control compact",
+                                        button {
+                                            class: if *editor_mode.read() == EditorMode::Edit { "selected" } else { "" },
+                                            onclick: move |_| editor_mode.set(EditorMode::Edit),
+                                            Icon { kind: IconKind::Edit, size: 14 }
+                                            span { "Edit" }
+                                        }
+                                        button {
+                                            class: if *editor_mode.read() == EditorMode::Split { "selected" } else { "" },
+                                            onclick: move |_| editor_mode.set(EditorMode::Split),
+                                            Icon { kind: IconKind::Split, size: 14 }
+                                            span { "Split" }
+                                        }
+                                        button {
+                                            class: if *editor_mode.read() == EditorMode::Preview { "selected" } else { "" },
+                                            onclick: move |_| editor_mode.set(EditorMode::Preview),
+                                            Icon { kind: IconKind::Eye, size: 14 }
+                                            span { "Preview" }
+                                        }
+                                    }
+
+                                    button {
+                                        class: "icon-button sm",
+                                        title: "Rename note",
+                                        onclick: move |_| {
+                                            rename_input.set(active_path.clone());
+                                            rename_modal.set(true);
+                                        },
+                                        Icon { kind: IconKind::Edit, size: 15 }
+                                    }
+                                    button {
+                                        class: "icon-button sm danger",
+                                        title: "Delete note",
+                                        onclick: move |_| delete_confirm.set(true),
+                                        Icon { kind: IconKind::Trash, size: 15 }
+                                    }
+                                    button {
+                                        class: "button primary sm",
+                                        disabled: saving(),
+                                        onclick: {
+                                            let api = api.clone();
+                                            move |_| {
+                                                let Some(path) = selected_path.read().clone() else { return; };
+                                                let text = content.read().clone();
+                                                let api = api.clone();
+                                                saving.set(true);
+                                                spawn(async move {
+                                                    match api.write_vault(&path, &text).await {
+                                                        Ok(_) => {
+                                                            saved_content.set(text);
+                                                            toast.success("Note saved");
+                                                            if let Ok(notes) = api.list_vault().await {
+                                                                items.set(notes);
+                                                            }
+                                                        }
+                                                        Err(err) => toast.error(err),
+                                                    }
+                                                    saving.set(false);
+                                                });
+                                            }
+                                        },
+                                        Icon { kind: IconKind::Save, size: 14 }
+                                        span { if saving() { "Saving…" } else { "Save" } }
+                                    }
+                                }
+                            }
+
+                            div {
+                                class: match *editor_mode.read() {
+                                    EditorMode::Edit => "editor-split mode-edit",
+                                    EditorMode::Split => "editor-split mode-split",
+                                    EditorMode::Preview => "editor-split mode-preview",
+                                },
+                                if *editor_mode.read() != EditorMode::Preview {
+                                    textarea {
+                                        class: "markdown-editor",
+                                        aria_label: if current_is_txt { "Text note editor" } else { "Markdown editor" },
+                                        placeholder: if current_is_txt {
+                                            "Write plain text note here… Press Ctrl+S to save."
+                                        } else {
+                                            "Write Markdown here… Link notes with [[note-name]]. Press Ctrl+S to save."
+                                        },
+                                        value: "{content}",
+                                        oninput: move |e| content.set(e.value()),
+                                    }
+                                }
+                                if *editor_mode.read() != EditorMode::Edit {
+                                    if current_is_txt {
+                                        pre { class: "plain-text-preview", "{content}" }
+                                    } else {
+                                        div {
+                                            class: "markdown-preview",
+                                            dangerous_inner_html: "{preview_html}",
+                                        }
+                                    }
+                                }
+                            }
+
+                            if !outgoing_links.is_empty() || !backlinks.is_empty() {
+                                div { class: "vault-links-bar",
+                                    if !outgoing_links.is_empty() {
+                                        div { class: "links-group",
+                                            span { class: "links-label",
+                                                Icon { kind: IconKind::Link, size: 13 }
+                                                span { "Links:" }
+                                            }
+                                            for link in outgoing_links {
+                                                button {
+                                                    key: "out-{link}",
+                                                    class: "wikilink-chip",
+                                                    onclick: {
+                                                        let mut open = open_note_action.clone();
+                                                        let link = link.clone();
+                                                        move |_| open(link.clone())
+                                                    },
+                                                    "[[{link}]]"
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if !backlinks.is_empty() {
+                                        div { class: "links-group",
+                                            span { class: "links-label",
+                                                Icon { kind: IconKind::Link, size: 13 }
+                                                span { "Backlinks:" }
+                                            }
+                                            for src in backlinks {
+                                                button {
+                                                    key: "in-{src.path}",
+                                                    class: "wikilink-chip backlink",
+                                                    onclick: {
+                                                        let mut open = open_note_action.clone();
+                                                        let p = src.path.clone();
+                                                        move |_| open(p.clone())
+                                                    },
+                                                    "{src.name}"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            div { class: "empty-editor",
+                                Icon { kind: IconKind::Vault, size: 42 }
+                                h2 { "Select or create a note" }
+                                p { "Open any .md or .txt file from the sidebar, switch to Quick Notes for Keep-style cards, or inspect the Knowledge Graph." }
+                                div { class: "empty-editor-actions",
+                                    button {
+                                        class: "button primary sm",
+                                        onclick: move |_| {
+                                            create_path.set(String::new());
+                                            create_ext.set(".md".to_string());
+                                            create_modal.set(Some(CreateKind::Note));
+                                        },
+                                        Icon { kind: IconKind::Plus, size: 14 }
+                                        span { "Create Note" }
+                                    }
+                                    button {
+                                        class: "button secondary sm",
+                                        onclick: move |_| active_tab.set(VaultTab::Keep),
+                                        Icon { kind: IconKind::Layers, size: 14 }
+                                        span { "Open Quick Notes" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Edit Keep Note Modal
+            if let Some(editing) = keep_editing.read().clone() {
+                div {
+                    class: "modal-backdrop",
+                    onclick: move |_| keep_editing.set(None),
+                    div {
+                        class: "modal-dialog keep-edit-dialog keep-color-{editing.color}",
+                        onclick: move |e| e.stop_propagation(),
+                        div { class: "modal-header",
+                            h3 { "Edit Quick Note" }
+                            button { class: "icon-button sm", onclick: move |_| keep_editing.set(None),
+                                Icon { kind: IconKind::Close, size: 16 }
+                            }
+                        }
+                        div { class: "modal-body",
+                            input {
+                                class: "input",
+                                placeholder: "Title",
+                                value: "{editing.title}",
+                                oninput: move |e| {
+                                    if let Some(ref mut cur) = *keep_editing.write() {
+                                        cur.title = e.value();
+                                    }
+                                },
+                            }
+                            textarea {
+                                class: "input",
+                                rows: "6",
+                                placeholder: "Write note…",
+                                value: "{editing.body}",
+                                oninput: move |e| {
+                                    if let Some(ref mut cur) = *keep_editing.write() {
+                                        cur.body = e.value();
+                                    }
+                                },
+                            }
+                            div { class: "keep-color-dots",
+                                for &(cid, cname) in KEEP_COLORS {
+                                    button {
+                                        key: "ed-{cid}",
+                                        class: if editing.color == cid { "keep-dot swatch-{cid} active" } else { "keep-dot swatch-{cid}" },
+                                        title: "{cname}",
+                                        onclick: move |_| {
+                                            if let Some(ref mut cur) = *keep_editing.write() {
+                                                cur.color = cid.to_string();
+                                            }
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                        div { class: "modal-footer",
+                            button { class: "button secondary sm", onclick: move |_| keep_editing.set(None), "Cancel" }
+                            button {
+                                class: "button primary sm",
+                                onclick: {
                                     let api = api.clone();
-                                    move |path: String| {
+                                    move |_| {
+                                        let Some(updated) = keep_editing.read().clone() else { return; };
+                                        let mut next = keep_notes.read().clone();
+                                        for item in next.iter_mut() {
+                                            if item.id == updated.id {
+                                                *item = updated.clone();
+                                            }
+                                        }
+                                        keep_notes.set(next.clone());
+                                        keep_editing.set(None);
                                         let api = api.clone();
                                         spawn(async move {
-                                            match api.read_vault(&path).await {
-                                                Ok(note) => {
-                                                    content.set(note.content.clone());
-                                                    saved_content.set(note.content);
-                                                    selected_path.set(Some(path.clone()));
-                                                    rename_input.set(path);
-                                                }
-                                                Err(err) => toast.error(err),
+                                            if let Err(e) = api.save_keep_notes(&next).await {
+                                                toast.error(e);
+                                            } else {
+                                                toast.success("Quick note updated");
                                             }
                                         });
                                     }
                                 },
-                            }
-                        }
-                    }
-                }
-
-                div { class: "vault-editor",
-                    if let Some(active_path) = selected_path.read().clone() {
-                        div { class: "editor-toolbar",
-                            div { class: "editor-title-row",
-                                Icon { kind: IconKind::File, size: 16 }
-                                span { class: "editor-path", "{active_path}" }
-                                if is_dirty {
-                                    span { class: "badge badge-warning", "Unsaved" }
-                                } else {
-                                    span { class: "badge badge-success", "Saved" }
-                                }
-                            }
-
-                            div { class: "editor-toolbar-actions",
-                                div { class: "segmented-control compact",
-                                    button {
-                                        class: if *editor_mode.read() == EditorMode::Edit { "selected" } else { "" },
-                                        onclick: move |_| editor_mode.set(EditorMode::Edit),
-                                        Icon { kind: IconKind::Edit, size: 14 }
-                                        span { "Edit" }
-                                    }
-                                    button {
-                                        class: if *editor_mode.read() == EditorMode::Split { "selected" } else { "" },
-                                        onclick: move |_| editor_mode.set(EditorMode::Split),
-                                        Icon { kind: IconKind::Split, size: 14 }
-                                        span { "Split" }
-                                    }
-                                    button {
-                                        class: if *editor_mode.read() == EditorMode::Preview { "selected" } else { "" },
-                                        onclick: move |_| editor_mode.set(EditorMode::Preview),
-                                        Icon { kind: IconKind::Eye, size: 14 }
-                                        span { "Preview" }
-                                    }
-                                }
-
-                                button {
-                                    class: "icon-button sm",
-                                    title: "Rename note",
-                                    onclick: move |_| {
-                                        rename_input.set(active_path.clone());
-                                        rename_modal.set(true);
-                                    },
-                                    Icon { kind: IconKind::Edit, size: 15 }
-                                }
-                                button {
-                                    class: "icon-button sm danger",
-                                    title: "Delete note",
-                                    onclick: move |_| delete_confirm.set(true),
-                                    Icon { kind: IconKind::Trash, size: 15 }
-                                }
-                                button {
-                                    class: "button primary sm",
-                                    disabled: saving(),
-                                    onclick: {
-                                        let api = api.clone();
-                                        move |_| {
-                                            let Some(path) = selected_path.read().clone() else { return; };
-                                            let text = content.read().clone();
-                                            let api = api.clone();
-                                            saving.set(true);
-                                            spawn(async move {
-                                                match api.write_vault(&path, &text).await {
-                                                    Ok(_) => {
-                                                        saved_content.set(text);
-                                                        toast.success("Note saved");
-                                                        if let Ok(notes) = api.list_vault().await {
-                                                            items.set(notes);
-                                                        }
-                                                    }
-                                                    Err(err) => toast.error(err),
-                                                }
-                                                saving.set(false);
-                                            });
-                                        }
-                                    },
-                                    Icon { kind: IconKind::Save, size: 14 }
-                                    span { if saving() { "Saving…" } else { "Save" } }
-                                }
-                            }
-                        }
-
-                        div {
-                            class: match *editor_mode.read() {
-                                EditorMode::Edit => "editor-split mode-edit",
-                                EditorMode::Split => "editor-split mode-split",
-                                EditorMode::Preview => "editor-split mode-preview",
-                            },
-                            if *editor_mode.read() != EditorMode::Preview {
-                                textarea {
-                                    class: "markdown-editor",
-                                    aria_label: "Markdown editor",
-                                    placeholder: "Write Markdown here… Link notes with [[note-name]]. Press Ctrl+S to save.",
-                                    value: "{content}",
-                                    oninput: move |e| content.set(e.value()),
-                                }
-                            }
-                            if *editor_mode.read() != EditorMode::Edit {
-                                div {
-                                    class: "markdown-preview",
-                                    dangerous_inner_html: "{preview_html}",
-                                }
-                            }
-                        }
-
-                        if !outgoing_links.is_empty() || !backlinks.is_empty() {
-                            div { class: "vault-links-bar",
-                                if !outgoing_links.is_empty() {
-                                    div { class: "links-group",
-                                        span { class: "links-label",
-                                            Icon { kind: IconKind::Link, size: 13 }
-                                            span { "Links:" }
-                                        }
-                                        for link in outgoing_links {
-                                            button {
-                                                key: "out-{link}",
-                                                class: "wikilink-chip",
-                                                onclick: {
-                                                    let mut open = open_note_action.clone();
-                                                    let link = link.clone();
-                                                    move |_| open(link.clone())
-                                                },
-                                                "[[{link}]]"
-                                            }
-                                        }
-                                    }
-                                }
-                                if !backlinks.is_empty() {
-                                    div { class: "links-group",
-                                        span { class: "links-label",
-                                            Icon { kind: IconKind::Link, size: 13 }
-                                            span { "Backlinks:" }
-                                        }
-                                        for src in backlinks {
-                                            button {
-                                                key: "in-{src.path}",
-                                                class: "wikilink-chip backlink",
-                                                onclick: {
-                                                    let mut open = open_note_action.clone();
-                                                    let p = src.path.clone();
-                                                    move |_| open(p.clone())
-                                                },
-                                                "{src.name}"
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        div { class: "empty-editor",
-                            Icon { kind: IconKind::Vault, size: 42 }
-                            h2 { "Select or create a note" }
-                            p { "Choose a Markdown note from the sidebar, create a new note, or inspect the Knowledge Graph." }
-                            div { class: "empty-editor-actions",
-                                button {
-                                    class: "button primary sm",
-                                    onclick: move |_| {
-                                        create_path.set(String::new());
-                                        create_modal.set(Some(CreateKind::Note));
-                                    },
-                                    Icon { kind: IconKind::Plus, size: 14 }
-                                    span { "Create Note" }
-                                }
-                                button {
-                                    class: "button secondary sm",
-                                    onclick: move |_| graph_open.set(true),
-                                    Icon { kind: IconKind::Graph, size: 14 }
-                                    span { "Open Graph" }
-                                }
+                                "Save"
                             }
                         }
                     }
                 }
             }
 
-            // Create Note / Folder Modal
+            // Create Note / Folder Modal (.md or .txt supported cleanly)
             if let Some(kind) = create_modal.read().clone() {
                 div {
                     class: "modal-backdrop",
@@ -428,12 +957,37 @@ pub fn Vault() -> Element {
                             }
                         }
                         div { class: "modal-body",
+                            if kind == CreateKind::Note {
+                                div { class: "pdf-field",
+                                    label { class: "label", "File Format" }
+                                    div { class: "segmented-control compact",
+                                        button {
+                                            class: if create_ext() == ".md" { "selected" } else { "" },
+                                            onclick: move |_| create_ext.set(".md".to_string()),
+                                            "Markdown (.md)"
+                                        }
+                                        button {
+                                            class: if create_ext() == ".txt" { "selected" } else { "" },
+                                            onclick: move |_| create_ext.set(".txt".to_string()),
+                                            "Plain Text (.txt)"
+                                        }
+                                    }
+                                }
+                            }
                             label { class: "label",
-                                if kind == CreateKind::Note { "Note path (e.g. ideas/roadmap.md)" } else { "Folder path (e.g. projects/2026)" }
+                                if kind == CreateKind::Note {
+                                    "Note path (supports .md and .txt, e.g. ideas/roadmap.txt)"
+                                } else {
+                                    "Folder path (e.g. projects/2026)"
+                                }
                             }
                             input {
                                 class: "input",
-                                placeholder: if kind == CreateKind::Note { "my-note.md" } else { "folder-name" },
+                                placeholder: if kind == CreateKind::Note {
+                                    if create_ext() == ".txt" { "my-note.txt" } else { "my-note.md" }
+                                } else {
+                                    "folder-name"
+                                },
                                 value: "{create_path}",
                                 oninput: move |e| create_path.set(e.value()),
                             }
@@ -445,21 +999,26 @@ pub fn Vault() -> Element {
                                 onclick: {
                                     let api = api.clone();
                                     move |_| {
-                                        let raw_path = create_path.read().trim().to_string();
-                                        if raw_path.is_empty() {
+                                        let raw_input = create_path.read().trim().to_string();
+                                        if raw_input.is_empty() {
                                             return;
                                         }
                                         let api = api.clone();
                                         let is_folder = kind == CreateKind::Folder;
+                                        let ext_pref = create_ext();
+                                        let raw_path = if is_folder {
+                                            raw_input
+                                        } else {
+                                            normalize_note_with_ext(&raw_input, &ext_pref)
+                                        };
                                         spawn(async move {
                                             let initial = if is_folder {
                                                 String::new()
+                                            } else if is_txt_path(&raw_path) {
+                                                String::new()
                                             } else {
-                                                let title = raw_path
-                                                    .rsplit('/')
-                                                    .next()
-                                                    .unwrap_or(&raw_path)
-                                                    .trim_end_matches(".md");
+                                                let base = raw_path.rsplit('/').next().unwrap_or(&raw_path);
+                                                let title = strip_note_ext(base);
                                                 format!("# {title}\n\n")
                                             };
                                             match api
@@ -516,7 +1075,7 @@ pub fn Vault() -> Element {
                                 }
                             }
                             div { class: "modal-body",
-                                label { class: "label", "New path" }
+                                label { class: "label", "New path (.md or .txt)" }
                                 input {
                                     class: "input",
                                     value: "{rename_input}",
@@ -645,6 +1204,94 @@ pub fn Vault() -> Element {
 }
 
 #[component]
+fn KeepCardView(
+    note: KeepNote,
+    on_edit: EventHandler<KeepNote>,
+    on_toggle_pin: EventHandler<String>,
+    on_color: EventHandler<(String, String)>,
+    on_export_txt: EventHandler<KeepNote>,
+    on_delete: EventHandler<String>,
+) -> Element {
+    let n_edit = note.clone();
+    let n_export = note.clone();
+    let id_pin = note.id.clone();
+    let id_del = note.id.clone();
+
+    rsx! {
+        article { class: "keep-card keep-color-{note.color}",
+            div { class: "keep-card-head",
+                h3 {
+                    class: "keep-card-title",
+                    onclick: {
+                        let n = n_edit.clone();
+                        move |_| on_edit.call(n.clone())
+                    },
+                    if note.title.trim().is_empty() { "Quick Note" } else { "{note.title}" }
+                }
+                button {
+                    class: if note.pinned { "keep-pin-btn active" } else { "keep-pin-btn" },
+                    title: if note.pinned { "Unpin" } else { "Pin to top" },
+                    onclick: move |_| on_toggle_pin.call(id_pin.clone()),
+                    svg {
+                        width: "14",
+                        height: "14",
+                        view_box: "0 0 24 24",
+                        fill: if note.pinned { "currentColor" } else { "none" },
+                        stroke: "currentColor",
+                        stroke_width: "1.8",
+                        "aria-hidden": "true",
+                        path { d: "M12 17v5M9 3h6l-1 7 3 3v2H7v-2l3-3-1-7Z" }
+                    }
+                }
+            }
+
+            div {
+                class: "keep-card-body",
+                onclick: move |_| on_edit.call(n_edit.clone()),
+                if note.body.trim().is_empty() {
+                    span { class: "keep-empty-body", "Empty note — click to edit" }
+                } else {
+                    "{note.body}"
+                }
+            }
+
+            div { class: "keep-card-footer",
+                div { class: "keep-color-dots compact",
+                    for &(cid, cname) in KEEP_COLORS {
+                        {
+                            let id_clr = note.id.clone();
+                            let c_val = cid.to_string();
+                            rsx! {
+                                button {
+                                    key: "{cid}",
+                                    class: if note.color == cid { "keep-dot sm swatch-{cid} active" } else { "keep-dot sm swatch-{cid}" },
+                                    title: "{cname}",
+                                    onclick: move |_| on_color.call((id_clr.clone(), c_val.clone())),
+                                }
+                            }
+                        }
+                    }
+                }
+                div { class: "keep-card-actions",
+                    button {
+                        class: "keep-export-btn",
+                        title: "Save copy into Vault as .txt file",
+                        onclick: move |_| on_export_txt.call(n_export.clone()),
+                        "→ .txt"
+                    }
+                    button {
+                        class: "icon-button xs danger",
+                        title: "Delete quick note",
+                        onclick: move |_| on_delete.call(id_del.clone()),
+                        Icon { kind: IconKind::Trash, size: 13 }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
 fn VaultTreeNodes(
     nodes: Vec<VaultItem>,
     query: String,
@@ -747,6 +1394,12 @@ fn KnowledgeGraphModal(
 ) -> Element {
     let width = 760.0_f64;
     let height = 460.0_f64;
+
+    use_effect(move || {
+        spawn(async move {
+            let _ = document::eval("if (window.__fastmojo_motion) window.__fastmojo_motion.drawKnowledgeGraph();");
+        });
+    });
     let cx = width / 2.0;
     let cy = height / 2.0;
     let count = notes.len().max(1);
@@ -813,7 +1466,7 @@ fn KnowledgeGraphModal(
                                 {
                                     let (x, y) = positions.get(&note.path).copied().unwrap_or((cx, cy));
                                     let is_active = active_path.as_deref() == Some(note.path.as_str());
-                                    let label = note.name.trim_end_matches(".md");
+                                    let label = strip_note_ext(&note.name);
                                     let path_click = note.path.clone();
                                     rsx! {
                                         g {
@@ -908,15 +1561,17 @@ fn extract_wikilinks(markdown: &str) -> Vec<String> {
 
 fn resolve_wikilink_path(target: &str, notes: &[FlatNote]) -> Option<String> {
     let normalized = target.trim().replace('\\', "/");
-    let with_ext = if normalized.to_lowercase().ends_with(".md") {
-        normalized.clone()
+    let lower = normalized.to_lowercase();
+    let candidates = if lower.ends_with(".md") || lower.ends_with(".txt") {
+        vec![lower]
     } else {
-        format!("{normalized}.md")
+        vec![format!("{lower}.md"), format!("{lower}.txt")]
     };
-    let lower_target = with_ext.to_lowercase();
-    for note in notes {
-        if note.path.to_lowercase() == lower_target || note.name.to_lowercase() == lower_target {
-            return Some(note.path.clone());
+    for cand in candidates {
+        for note in notes {
+            if note.path.to_lowercase() == cand || note.name.to_lowercase() == cand {
+                return Some(note.path.clone());
+            }
         }
     }
     None
@@ -971,4 +1626,12 @@ fn highlight_wikilinks_in_html(html_input: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+fn count_vault_files(items: &[crate::api::VaultItem]) -> usize {
+    items.iter().fold(0, |acc, item| {
+        let self_count = usize::from(item.item_type == "file");
+        let child_count = item.children.as_deref().map(count_vault_files).unwrap_or(0);
+        acc + self_count + child_count
+    })
 }

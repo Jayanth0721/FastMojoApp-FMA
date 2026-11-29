@@ -6,6 +6,8 @@ use crate::components::toast::provide_toast_state;
 use crate::pages::{Convert, Home, Media, Settings, Tutorial, Vault};
 
 const APP_CSS: Asset = asset!("/assets/app.css");
+const ANIME_JS: Asset = asset!("/assets/anime.min.js");
+const MOTION_JS: Asset = asset!("/assets/motion.js");
 
 // Web uses same-origin (FastAPI or dx serve proxy); native desktop calls FastAPI directly.
 #[cfg(target_arch = "wasm32")]
@@ -21,6 +23,11 @@ pub struct ThemeState {
 #[derive(Clone, Copy)]
 pub struct BackendHealthState {
     pub health: Signal<Option<Result<HealthResponse, String>>>,
+}
+
+#[derive(Clone, Copy)]
+pub struct SetupWizardState {
+    pub open: Signal<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Routable)]
@@ -92,12 +99,20 @@ pub fn App() -> Element {
     let mut health_sig = use_signal(|| None::<Result<HealthResponse, String>>);
     use_context_provider(|| BackendHealthState { health: health_sig });
 
+    let mut wizard_open = use_signal(|| false);
+    use_context_provider(|| SetupWizardState { open: wizard_open });
+
     let api = use_api_client();
     use_effect(move || {
         let api = api.clone();
         spawn(async move {
             let first = api.health().await;
             let mut is_ok = first.is_ok();
+            if let Ok(ref h) = first {
+                if !h.storage.setup_completed {
+                    wizard_open.set(true);
+                }
+            }
             health_sig.set(Some(first));
 
             if !is_ok {
@@ -105,6 +120,11 @@ pub fn App() -> Element {
                     let _ = document::eval("new Promise(r => setTimeout(r, 1500))").await;
                     let retry = api.health().await;
                     is_ok = retry.is_ok();
+                    if let Ok(ref h) = retry {
+                        if !h.storage.setup_completed {
+                            wizard_open.set(true);
+                        }
+                    }
                     health_sig.set(Some(retry));
                     if is_ok {
                         break;
@@ -120,6 +140,8 @@ pub fn App() -> Element {
 
     rsx! {
         document::Link { rel: "stylesheet", href: APP_CSS }
+        document::Script { src: ANIME_JS }
+        document::Script { src: MOTION_JS }
         Router::<Route> {}
     }
 }

@@ -1,17 +1,134 @@
 """Configuration, directory setup, and path safety utilities."""
 
+import json
+import sys
 from pathlib import Path
+from typing import Any
 from fastapi import HTTPException
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+WORKSPACE_CONFIG_PATH = BASE_DIR / "workspace_config.json"
 STATIC_DIR = BASE_DIR / "static"
 UPLOAD_DIR = BASE_DIR / "uploads"
 CONVERT_DIR = BASE_DIR / "converted"
 VAULT_DIR = BASE_DIR / "vault"
+WORKSPACE_ROOT = str(BASE_DIR)
+SETUP_COMPLETED = False
+WORKSPACE_PERMISSIONS: dict[str, bool] = {
+    "local_storage": True,
+    "media_library": True,
+    "pdf_studio": True,
+    "knowledge_vault": True,
+}
 TARGET_WEB_DIR = (
     BASE_DIR / "frontend" / "target" / "dx" / "fastmojo-ui" / "release" / "web" / "public"
 )
 DIST_WEB_DIR = BASE_DIR / "frontend" / "dist" / "public"
+
+
+def _apply_saved_storage_config() -> None:
+    """Load persisted storage directories and setup flags if ``workspace_config.json`` exists."""
+    global UPLOAD_DIR, CONVERT_DIR, VAULT_DIR, WORKSPACE_ROOT, SETUP_COMPLETED, WORKSPACE_PERMISSIONS
+    if not WORKSPACE_CONFIG_PATH.exists():
+        return
+    try:
+        data = json.loads(WORKSPACE_CONFIG_PATH.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            if data.get("workspace_root"):
+                WORKSPACE_ROOT = str(Path(str(data["workspace_root"])).expanduser())
+            if data.get("uploads"):
+                UPLOAD_DIR = Path(str(data["uploads"])).expanduser()
+            if data.get("converted"):
+                CONVERT_DIR = Path(str(data["converted"])).expanduser()
+            if data.get("vault"):
+                VAULT_DIR = Path(str(data["vault"])).expanduser()
+            if "setup_completed" in data:
+                SETUP_COMPLETED = bool(data["setup_completed"])
+            perms = data.get("permissions")
+            if isinstance(perms, dict):
+                for key in list(WORKSPACE_PERMISSIONS.keys()):
+                    if key in perms:
+                        WORKSPACE_PERMISSIONS[key] = bool(perms[key])
+    except Exception:
+        pass
+
+
+_apply_saved_storage_config()
+
+
+def get_storage_state() -> dict[str, Any]:
+    """Return active storage paths, setup status, and granted feature permissions."""
+    return {
+        "workspace_root": WORKSPACE_ROOT,
+        "uploads": str(UPLOAD_DIR),
+        "converted": str(CONVERT_DIR),
+        "vault": str(VAULT_DIR),
+        "setup_completed": SETUP_COMPLETED,
+        "permissions": dict(WORKSPACE_PERMISSIONS),
+    }
+
+
+def update_storage_directories(
+    workspace_root: str | None = None,
+    uploads: str | None = None,
+    converted: str | None = None,
+    vault: str | None = None,
+    setup_completed: bool | None = None,
+    permissions: dict[str, bool] | None = None,
+    create_missing: bool = True,
+) -> dict[str, Any]:
+    """Validate, create if requested, persist, and hot-swap runtime storage directories."""
+    global UPLOAD_DIR, CONVERT_DIR, VAULT_DIR, WORKSPACE_ROOT, SETUP_COMPLETED, WORKSPACE_PERMISSIONS
+
+    new_root = Path(workspace_root.strip()).expanduser() if workspace_root and workspace_root.strip() else Path(WORKSPACE_ROOT)
+    new_uploads = Path(uploads.strip()).expanduser() if uploads and uploads.strip() else (new_root / "uploads")
+    new_converted = Path(converted.strip()).expanduser() if converted and converted.strip() else (new_root / "converted")
+    new_vault = Path(vault.strip()).expanduser() if vault and vault.strip() else (new_root / "vault")
+
+    if create_missing:
+        for path in (new_root, new_uploads, new_converted, new_vault):
+            try:
+                path.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise HTTPException(status_code=400, detail=f"Cannot create directory {path}: {exc}") from exc
+    else:
+        for path in (new_uploads, new_converted, new_vault):
+            if not path.exists() or not path.is_dir():
+                raise HTTPException(status_code=400, detail=f"Directory does not exist: {path}")
+
+    WORKSPACE_ROOT = str(new_root)
+    UPLOAD_DIR = new_uploads
+    CONVERT_DIR = new_converted
+    VAULT_DIR = new_vault
+    if setup_completed is not None:
+        SETUP_COMPLETED = bool(setup_completed)
+    if permissions is not None:
+        for key in list(WORKSPACE_PERMISSIONS.keys()):
+            if key in permissions:
+                WORKSPACE_PERMISSIONS[key] = bool(permissions[key])
+
+    # Propagate updated Path bindings into already-imported service modules
+    for mod_name in (
+        "backend.services.media",
+        "backend.services.converter",
+        "backend.services.vault",
+        "backend.services.pdf_studio",
+        "backend.services.cloud",
+        "backend.routers.system",
+    ):
+        mod = sys.modules.get(mod_name)
+        if mod is None:
+            continue
+        if hasattr(mod, "UPLOAD_DIR"):
+            setattr(mod, "UPLOAD_DIR", UPLOAD_DIR)
+        if hasattr(mod, "CONVERT_DIR"):
+            setattr(mod, "CONVERT_DIR", CONVERT_DIR)
+        if hasattr(mod, "VAULT_DIR"):
+            setattr(mod, "VAULT_DIR", VAULT_DIR)
+
+    state = get_storage_state()
+    WORKSPACE_CONFIG_PATH.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    return state
 
 
 def resolve_web_dir() -> Path:
@@ -32,7 +149,7 @@ def resolve_web_dir() -> Path:
 DIOXUS_WEB_DIR = resolve_web_dir()
 
 VIDEO_EXTENSIONS = {".mp4", ".avi", ".mkv", ".mov", ".webm", ".flv", ".wmv", ".m4v"}
-AUDIO_EXTENSIONS = {".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac", ".wma"}
+AUDIO_EXTENSIONS = {".mp3", ".wav", ".flac", ".ogg", ".m4a", ".mp4a", ".aac", ".wma"}
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg", ".tiff"}
 
 CORS_ORIGINS = [

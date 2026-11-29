@@ -16,6 +16,7 @@ build/
 
 # Application data
 data/
+workspace_config.json
 *.db
 *.db-journal
 *.sqlite

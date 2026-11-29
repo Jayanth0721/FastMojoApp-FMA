@@ -1,7 +1,8 @@
 use dioxus::prelude::*;
 
+use crate::api::types::StorageUpdateRequest;
 use crate::api::use_api_client;
-use crate::app::{BackendHealthState, ThemeState};
+use crate::app::{BackendHealthState, SetupWizardState, ThemeState};
 use crate::components::icons::{Icon, IconKind};
 use crate::components::toast::use_toast;
 
@@ -9,9 +10,17 @@ use crate::components::toast::use_toast;
 pub fn Settings() -> Element {
     let mut theme = use_context::<ThemeState>();
     let mut health_state = use_context::<BackendHealthState>();
+    let mut wizard = use_context::<SetupWizardState>();
     let api = use_api_client();
     let mut toast = use_toast();
     let mut checking = use_signal(|| false);
+    let mut editing_storage = use_signal(|| false);
+    let mut storage_root = use_signal(String::new);
+    let mut storage_uploads = use_signal(String::new);
+    let mut storage_converted = use_signal(String::new);
+    let mut storage_vault = use_signal(String::new);
+    let mut saving_storage = use_signal(|| false);
+    let mut picking_folder = use_signal(|| false);
     let mut cloud_configs = use_signal(|| None::<Vec<crate::api::types::CloudConfig>>);
     let mut testing_provider = use_signal(|| None::<String>);
     let mut test_result = use_signal(|| None::<(String, bool, String)>);
@@ -33,11 +42,8 @@ pub fn Settings() -> Element {
 
     rsx! {
         section { class: "workspace-page",
-            div { class: "workspace-hero settings-hero",
-                div { class: "workspace-icon",
-                    Icon { kind: IconKind::Settings, size: 30 }
-                }
-                div { class: "workspace-hero-text",
+            div { class: "page-header-bar",
+                div { class: "page-header-left",
                     h1 { "Workspace Settings" }
                     p { "Configure appearance, inspect backend capabilities, storage directories, and Cloud/NAS links." }
                 }
@@ -138,18 +144,151 @@ pub fn Settings() -> Element {
                             }
 
                             div { class: "storage-paths",
-                                h3 { "Storage Directories" }
-                                div { class: "storage-row",
-                                    span { "Uploads" }
-                                    code { "{info.storage.uploads}" }
+                                div { class: "storage-header-row",
+                                    h3 { "Storage Directories" }
+                                    div { class: "storage-header-actions",
+                                        button {
+                                            class: "button secondary sm",
+                                            onclick: move |_| wizard.open.set(true),
+                                            Icon { kind: IconKind::Folder, size: 14 }
+                                            span { "Setup Wizard" }
+                                        }
+                                        if !editing_storage() {
+                                            button {
+                                                class: "button secondary sm",
+                                                onclick: {
+                                                    let cur_s = info.storage.clone();
+                                                    move |_| {
+                                                        storage_root.set(cur_s.workspace_root.clone());
+                                                        storage_uploads.set(cur_s.uploads.clone());
+                                                        storage_converted.set(cur_s.converted.clone());
+                                                        storage_vault.set(cur_s.vault.clone());
+                                                        editing_storage.set(true);
+                                                    }
+                                                },
+                                                Icon { kind: IconKind::Edit, size: 14 }
+                                                span { "Edit" }
+                                            }
+                                        }
+                                    }
                                 }
-                                div { class: "storage-row",
-                                    span { "Converted" }
-                                    code { "{info.storage.converted}" }
-                                }
-                                div { class: "storage-row",
-                                    span { "Vault" }
-                                    code { "{info.storage.vault}" }
+                                if editing_storage() {
+                                    div { class: "storage-edit-panel",
+                                        div { class: "pdf-field",
+                                            label { class: "label", "Workspace Root Folder (auto-updates subfolders)" }
+                                            div { class: "setup-path-row",
+                                                input {
+                                                    class: "input",
+                                                    value: "{storage_root}",
+                                                    oninput: move |e| {
+                                                        let val = e.value();
+                                                        let clean = val.trim_end_matches(['/', '\\']);
+                                                        let sep = if clean.contains('/') && !clean.contains('\\') { "/" } else { "\\" };
+                                                        if !clean.is_empty() {
+                                                            storage_uploads.set(format!("{clean}{sep}uploads"));
+                                                            storage_converted.set(format!("{clean}{sep}converted"));
+                                                            storage_vault.set(format!("{clean}{sep}vault"));
+                                                        }
+                                                        storage_root.set(val);
+                                                    },
+                                                }
+                                                button {
+                                                    class: "button secondary sm",
+                                                    disabled: picking_folder(),
+                                                    onclick: {
+                                                        let api = api.clone();
+                                                        move |_| {
+                                                            let api = api.clone();
+                                                            picking_folder.set(true);
+                                                            spawn(async move {
+                                                                if let Ok(res) = api.pick_folder().await {
+                                                                    if !res.cancelled && !res.path.is_empty() {
+                                                                        let clean = res.path.trim_end_matches(['/', '\\']).to_string();
+                                                                        let sep = if clean.contains('/') && !clean.contains('\\') { "/" } else { "\\" };
+                                                                        storage_root.set(clean.clone());
+                                                                        storage_uploads.set(format!("{clean}{sep}uploads"));
+                                                                        storage_converted.set(format!("{clean}{sep}converted"));
+                                                                        storage_vault.set(format!("{clean}{sep}vault"));
+                                                                    }
+                                                                }
+                                                                picking_folder.set(false);
+                                                            });
+                                                        }
+                                                    },
+                                                    Icon { kind: IconKind::Folder, size: 14 }
+                                                    span { "Browse…" }
+                                                }
+                                            }
+                                        }
+                                        div { class: "pdf-field",
+                                            label { class: "label", "Uploads Folder" }
+                                            input { class: "input", value: "{storage_uploads}", oninput: move |e| storage_uploads.set(e.value()) }
+                                        }
+                                        div { class: "pdf-field",
+                                            label { class: "label", "Converted Folder" }
+                                            input { class: "input", value: "{storage_converted}", oninput: move |e| storage_converted.set(e.value()) }
+                                        }
+                                        div { class: "pdf-field",
+                                            label { class: "label", "Vault Folder" }
+                                            input { class: "input", value: "{storage_vault}", oninput: move |e| storage_vault.set(e.value()) }
+                                        }
+                                        div { class: "storage-edit-actions",
+                                            button {
+                                                class: "button secondary sm",
+                                                onclick: move |_| editing_storage.set(false),
+                                                "Cancel"
+                                            }
+                                            button {
+                                                class: "button primary sm",
+                                                disabled: saving_storage(),
+                                                onclick: {
+                                                    let api = api.clone();
+                                                    let cur_perms = info.storage.permissions.clone();
+                                                    move |_| {
+                                                        let api = api.clone();
+                                                        let req = StorageUpdateRequest {
+                                                            workspace_root: storage_root(),
+                                                            uploads: storage_uploads(),
+                                                            converted: storage_converted(),
+                                                            vault: storage_vault(),
+                                                            create_missing: true,
+                                                            setup_completed: true,
+                                                            permissions: cur_perms.clone(),
+                                                        };
+                                                        saving_storage.set(true);
+                                                        spawn(async move {
+                                                            match api.update_storage(&req).await {
+                                                                Ok(_) => {
+                                                                    if let Ok(h) = api.health().await {
+                                                                        health_state.health.set(Some(Ok(h)));
+                                                                    }
+                                                                    toast.success("Storage directories updated");
+                                                                    editing_storage.set(false);
+                                                                }
+                                                                Err(err) => toast.error(err),
+                                                            }
+                                                            saving_storage.set(false);
+                                                        });
+                                                    }
+                                                },
+                                                Icon { kind: IconKind::Save, size: 14 }
+                                                span { if saving_storage() { "Saving…" } else { "Save & Create Folders" } }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    div { class: "storage-row",
+                                        span { "Uploads" }
+                                        code { "{info.storage.uploads}" }
+                                    }
+                                    div { class: "storage-row",
+                                        span { "Converted" }
+                                        code { "{info.storage.converted}" }
+                                    }
+                                    div { class: "storage-row",
+                                        span { "Vault" }
+                                        code { "{info.storage.vault}" }
+                                    }
                                 }
                             }
                         },

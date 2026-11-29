@@ -10,8 +10,10 @@ from fastapi.testclient import TestClient
 
 from app import app
 import backend.config as cfg
+import backend.services.cloud as cloud_svc
 import backend.services.converter as conv_svc
 import backend.services.media as media_svc
+import backend.services.pdf_studio as pdf_studio_svc
 import backend.services.vault as vault_svc
 
 
@@ -31,9 +33,14 @@ class FastMojoAppTests(unittest.TestCase):
             mock.patch.object(cfg, "UPLOAD_DIR", cls.upload_dir),
             mock.patch.object(cfg, "CONVERT_DIR", cls.convert_dir),
             mock.patch.object(cfg, "VAULT_DIR", cls.vault_dir),
+            mock.patch.object(cfg, "WORKSPACE_CONFIG_PATH", root / "workspace_config.json"),
+            mock.patch.object(cfg, "WORKSPACE_ROOT", str(root)),
+            mock.patch.object(cfg, "SETUP_COMPLETED", False),
             mock.patch.object(media_svc, "UPLOAD_DIR", cls.upload_dir),
             mock.patch.object(conv_svc, "UPLOAD_DIR", cls.upload_dir),
             mock.patch.object(conv_svc, "CONVERT_DIR", cls.convert_dir),
+            mock.patch.object(pdf_studio_svc, "CONVERT_DIR", cls.convert_dir),
+            mock.patch.object(cloud_svc, "UPLOAD_DIR", cls.upload_dir),
             mock.patch.object(vault_svc, "VAULT_DIR", cls.vault_dir),
         ]
         for p in cls._patches:
@@ -56,6 +63,47 @@ class FastMojoAppTests(unittest.TestCase):
             self.assertIn("capabilities", data)
             self.assertIn("storage", data)
             self.assertEqual(set(data["features"]), {"media", "convert", "vault"})
+
+        storage_get = self.client.get("/api/system/storage")
+        self.assertEqual(storage_get.status_code, 200)
+        self.assertIn("uploads", storage_get.json())
+
+        custom_root = self.upload_dir.parent / "custom_ws"
+        storage_post = self.client.post(
+            "/api/system/storage",
+            json={
+                "workspace_root": str(custom_root),
+                "uploads": str(custom_root / "uploads"),
+                "converted": str(custom_root / "converted"),
+                "vault": str(custom_root / "vault"),
+                "create_missing": True,
+                "setup_completed": True,
+                "permissions": {
+                    "local_storage": True,
+                    "media_library": True,
+                    "pdf_studio": True,
+                    "knowledge_vault": True,
+                },
+            },
+        )
+        self.assertEqual(storage_post.status_code, 200)
+        self.assertTrue(storage_post.json()["success"])
+        self.assertTrue((custom_root / "uploads").is_dir())
+        self.assertTrue((custom_root / "converted").is_dir())
+        self.assertTrue((custom_root / "vault").is_dir())
+
+        # Restore original temp dirs for remaining tests
+        self.client.post(
+            "/api/system/storage",
+            json={
+                "workspace_root": str(self.upload_dir.parent),
+                "uploads": str(self.upload_dir),
+                "converted": str(self.convert_dir),
+                "vault": str(self.vault_dir),
+                "create_missing": True,
+                "setup_completed": False,
+            },
+        )
 
     def test_spa_routes_and_api_404(self) -> None:
         for route in ("/", "/media", "/convert", "/vault", "/tutorial", "/settings"):
@@ -92,6 +140,10 @@ class FastMojoAppTests(unittest.TestCase):
         self.assertEqual(listed.status_code, 200)
         names = [item["name"] for item in listed.json()["video"]]
         self.assertIn(filename, names)
+
+        full = self.client.get(f"/uploads/{filename}")
+        self.assertEqual(full.status_code, 200)
+        self.assertEqual(full.headers.get("accept-ranges"), "bytes")
 
         partial = self.client.get(
             f"/uploads/{filename}",
@@ -148,6 +200,27 @@ class FastMojoAppTests(unittest.TestCase):
         )
         self.assertEqual(rename_resp.status_code, 200)
 
+        # Plain-text (.txt) note should preserve .txt without forcing .md
+        txt_note = f"{folder}/roadmap.txt"
+        txt_create = self.client.post(
+            "/api/vault/create",
+            data={"path": txt_note, "content": "Plain text note\nLine 2", "type": "file"},
+        )
+        self.assertEqual(txt_create.status_code, 200)
+        self.assertEqual(txt_create.json()["path"], txt_note)
+        txt_read = self.client.get("/api/vault/read", params={"path": txt_note})
+        self.assertEqual(txt_read.status_code, 200)
+        self.assertEqual(txt_read.json()["content"], "Plain text note\nLine 2")
+
+        # Keep-style quick notes persistence
+        keep_payload = [{"id": "n1", "title": "Shopping", "body": "Milk\nCoffee", "color": "amber", "pinned": True, "updated_at": "2026-11-28"}]
+        keep_save = self.client.post("/api/vault/keep", json=keep_payload)
+        self.assertEqual(keep_save.status_code, 200)
+        keep_get = self.client.get("/api/vault/keep")
+        self.assertEqual(keep_get.status_code, 200)
+        self.assertEqual(len(keep_get.json()), 1)
+        self.assertEqual(keep_get.json()[0]["title"], "Shopping")
+
         traversal = self.client.get("/api/vault/read", params={"path": "../app.py"})
         self.assertEqual(traversal.status_code, 400)
 
@@ -171,7 +244,33 @@ class FastMojoAppTests(unittest.TestCase):
         self.assertIn("docx", fmts)
         self.assertIn("txt", fmts)
         self.assertIn("png", fmts)
+        self.assertIn("jpg", fmts)
+        self.assertIn("mp4a", fmts)
+        self.assertIn("m4a", fmts)
         self.assertIn("pptx", fmts)
+
+        # PNG <-> JPG conversion test
+        from PIL import Image
+        png_buf = io.BytesIO()
+        Image.new("RGBA", (32, 32), (220, 38, 38, 128)).save(png_buf, format="PNG")
+        jpg_resp = self.client.post(
+            "/api/convert",
+            data={"target_format": "jpg"},
+            files={"file": ("sample.png", io.BytesIO(png_buf.getvalue()), "image/png")},
+        )
+        self.assertEqual(jpg_resp.status_code, 200)
+        self.assertTrue(jpg_resp.json()["success"])
+        self.assertTrue(jpg_resp.json()["filename"].endswith(".jpg"))
+
+        jpg_bytes = self.client.get(f"/api/convert/download/{jpg_resp.json()['filename']}").content
+        back_png = self.client.post(
+            "/api/convert",
+            data={"target_format": "png"},
+            files={"file": ("sample.jpg", io.BytesIO(jpg_bytes), "image/jpeg")},
+        )
+        self.assertEqual(back_png.status_code, 200)
+        self.assertTrue(back_png.json()["success"])
+        self.assertTrue(back_png.json()["filename"].endswith(".png"))
 
         # Successful conversion test: txt -> pptx
         pptx_resp = self.client.post(

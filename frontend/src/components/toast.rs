@@ -72,8 +72,18 @@ pub fn use_toast() -> ToastState {
 pub fn ToastViewport() -> Element {
     let mut toast = use_toast();
     let items = toast.items.read().clone();
+    let count = items.len();
 
-    if items.is_empty() {
+    use_effect(move || {
+        let cur = toast.items.read().len();
+        if cur > 0 {
+            spawn(async move {
+                let _ = document::eval("if (window.__fastmojo_motion) window.__fastmojo_motion.popNewToasts();");
+            });
+        }
+    });
+
+    if count == 0 {
         return rsx! {};
     }
 

@@ -23,16 +23,13 @@ pub fn Logo(compact: bool) -> Element {
                 class: "hero-logo-showcase",
                 role: "img",
                 aria_label: "FastMojoApp emblem",
-                div { class: "hero-logo-glow" }
                 div { class: "hero-logo-frame",
                     img {
                         class: "hero-logo-img",
                         src: LOGO_ASSET,
                         alt: "FastMojoApp Logo",
                     }
-                    div { class: "hero-logo-gloss" }
                 }
-                div { class: "hero-logo-reflection" }
             }
         }
     }

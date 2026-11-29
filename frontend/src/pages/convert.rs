@@ -5,6 +5,15 @@ use crate::api::{use_api_client, ConvertedFile};
 use crate::app::BackendHealthState;
 use crate::components::icons::{Icon, IconKind};
 use crate::components::toast::use_toast;
+use crate::pages::pdf_tools::ScanToPdfPanel;
+use crate::pages::pdf_workbench::PdfWorkbenchPanel;
+
+#[derive(Clone, Copy, PartialEq)]
+enum StudioTab {
+    Convert,
+    Workbench,
+    ScanPdf,
+}
 
 #[derive(Clone, PartialEq)]
 pub enum QueueItemStatus {
@@ -52,11 +61,11 @@ const PRESETS: &[PresetItem] = &[
         icon: IconKind::File,
     },
     PresetItem {
-        id: "img_webp",
-        title: "Image → WebP",
-        desc: "Modern compact web image",
+        id: "img_jpg",
+        title: "Image → JPG",
+        desc: "Universal compressed JPG (PNG ↔ JPG)",
         category: "Images",
-        target: "webp",
+        target: "jpg",
         icon: IconKind::Image,
     },
     PresetItem {
@@ -65,6 +74,14 @@ const PRESETS: &[PresetItem] = &[
         desc: "Lossless crisp image output",
         category: "Images",
         target: "png",
+        icon: IconKind::Image,
+    },
+    PresetItem {
+        id: "img_webp",
+        title: "Image → WebP",
+        desc: "Modern compact web image",
+        category: "Images",
+        target: "webp",
         icon: IconKind::Image,
     },
     PresetItem {
@@ -138,13 +155,14 @@ fn get_available_targets(filename: &str) -> Vec<&'static str> {
         "csv" => vec!["xlsx", "json", "html"],
         "json" => vec!["csv", "txt"],
         // Video / Audio (Media Extraction & Transcoding)
-        "mp4" | "mkv" | "mov" | "avi" | "webm" => vec!["mp3", "wav", "aac", "flac", "ogg", "gif", "mp4"],
-        "mp3" => vec!["wav", "aac", "flac", "ogg"],
-        "wav" => vec!["mp3", "aac", "flac", "ogg"],
-        "aac" => vec!["mp3", "wav", "flac", "ogg"],
-        "flac" => vec!["mp3", "wav", "aac", "ogg"],
-        "ogg" => vec!["mp3", "wav", "aac", "flac"],
-        "m4a" => vec!["mp3", "wav", "flac"],
+        "mp4" | "mkv" | "mov" | "avi" | "webm" => vec!["mp3", "wav", "aac", "flac", "ogg", "m4a", "mp4a", "gif", "mp4"],
+        "mp3" => vec!["wav", "aac", "flac", "ogg", "m4a", "mp4a"],
+        "wav" => vec!["mp3", "aac", "flac", "ogg", "m4a", "mp4a"],
+        "aac" => vec!["mp3", "wav", "flac", "ogg", "m4a", "mp4a"],
+        "flac" => vec!["mp3", "wav", "aac", "ogg", "m4a", "mp4a"],
+        "ogg" => vec!["mp3", "wav", "aac", "flac", "m4a", "mp4a"],
+        "m4a" => vec!["mp3", "wav", "aac", "flac", "ogg", "mp4a"],
+        "mp4a" => vec!["mp3", "wav", "aac", "flac", "ogg", "m4a"],
         _ => vec![],
     }
 }
@@ -154,13 +172,13 @@ fn get_default_target(filename: &str) -> Option<&'static str> {
     match ext.as_str() {
         "pdf" => Some("docx"),
         "docx" | "doc" | "pptx" | "ppt" | "txt" | "md" => Some("pdf"),
-        "png" | "jpg" | "jpeg" | "bmp" | "tiff" => Some("webp"),
-        "webp" | "ico" | "gif" => Some("png"),
+        "png" | "bmp" | "tiff" => Some("jpg"),
+        "jpg" | "jpeg" | "webp" | "ico" | "gif" => Some("png"),
         "csv" => Some("xlsx"),
         "json" => Some("csv"),
         "mp4" | "mkv" | "mov" | "avi" | "webm" => Some("mp3"),
         "mp3" => Some("wav"),
-        "wav" | "aac" | "flac" | "ogg" | "m4a" => Some("mp3"),
+        "wav" | "aac" | "flac" | "ogg" | "m4a" | "mp4a" => Some("mp3"),
         _ => None,
     }
 }
@@ -172,7 +190,7 @@ fn get_file_category_icon(filename: &str) -> IconKind {
         "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tiff" | "gif" | "ico" => IconKind::Image,
         "csv" | "json" => IconKind::Grid,
         "mp4" | "mkv" | "mov" | "avi" | "webm" => IconKind::Video,
-        "mp3" | "wav" | "aac" | "flac" | "ogg" | "m4a" => IconKind::Music,
+        "mp3" | "wav" | "aac" | "flac" | "ogg" | "m4a" | "mp4a" => IconKind::Music,
         _ => IconKind::File,
     }
 }
@@ -183,6 +201,7 @@ pub fn Convert() -> Element {
     let mut toast = use_toast();
     let health_state = use_context::<BackendHealthState>();
 
+    let mut studio_tab = use_signal(|| StudioTab::Convert);
     let mut queue = use_signal(Vec::<QueueItem>::new);
     let mut next_id = use_signal(|| 1usize);
     let mut dragging = use_signal(|| false);
@@ -191,6 +210,7 @@ pub fn Convert() -> Element {
     let mut scale_opt = use_signal(|| 100u32);
     let mut bitrate_opt = use_signal(|| "192k".to_string());
     let mut show_options = use_signal(|| false);
+    let mut show_presets = use_signal(|| false);
     let mut is_batch_converting = use_signal(|| false);
     let mut history = use_signal(Vec::<ConvertedFile>::new);
 
@@ -201,6 +221,13 @@ pub fn Convert() -> Element {
             if let Ok(resp) = api.list_converted().await {
                 history.set(resp.files);
             }
+        });
+    });
+
+    use_effect(move || {
+        let _tab = studio_tab();
+        spawn(async move {
+            let _ = document::eval("if (window.__fastmojo_motion) window.__fastmojo_motion.staggerCards('.convert-layout > *, .pdfcraft-workbench');");
         });
     });
 
@@ -222,201 +249,91 @@ pub fn Convert() -> Element {
 
     rsx! {
         section { class: "workspace-page",
-            // Header / Hero Section
-            div { class: "workspace-hero convert-hero",
-                div { class: "workspace-icon",
-                    Icon { kind: IconKind::Convert, size: 30 }
-                }
-                div { class: "workspace-hero-text",
-                    h1 { "Universal File Converter" }
-                    p { "Batch convert Documents, Images, Audio, Video, and Spreadsheets locally with zero cloud upload." }
+            // Compact Studio Page Header
+            div { class: "page-header-bar",
+                div { class: "page-header-left",
+                    h1 { "File & PDF Studio" }
+                    p { "Convert files, combine scans into PDF, merge, split, number pages, sign, and run offline OCR." }
                 }
                 div { class: "capability-pills",
                     span { class: if caps.pdf_to_docx { "badge badge-success" } else { "badge badge-warning" },
-                        "PDF ↔ Word: Ready"
+                        "PDF ↔ Word"
                     }
                     span { class: "badge badge-success",
-                        "Images (WebP/PNG/ICO): Ready"
+                        "PDF Editor"
                     }
                     span { class: "badge badge-success",
-                        "Video ➔ Audio (MP3/WAV): Ready"
+                        "Offline OCR"
                     }
                     span { class: "badge badge-success",
-                        "CSV ➔ Excel (XLSX): Ready"
+                        "FFmpeg"
                     }
                 }
             }
 
-            // Quick Presets Toolbar (Inspired by Filee Presets & Donut Toolbar)
-            div { class: "filee-presets-section",
-                div { class: "presets-header-row",
-                    div { class: "presets-title-group",
-                        Icon { kind: IconKind::Layers, size: 18 }
-                        strong { "Quick Conversion Presets" }
-                        span { class: "presets-subhint", "Click any preset to apply to compatible files in queue" }
-                    }
-                    div { class: "presets-category-tabs",
-                        for cat in categories {
-                            {
-                                let cat_str = cat;
-                                let is_active = active_category() == cat_str;
-                                rsx! {
-                                    button {
-                                        key: "{cat_str}",
-                                        class: if is_active { "cat-tab active" } else { "cat-tab" },
-                                        onclick: move |_| active_category.set(cat_str),
-                                        "{cat_str}"
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                div { class: "presets-grid",
-                    for preset in PRESETS {
-                        {
-                            let p = preset.clone();
-                            let is_visible = active_category() == "All" || active_category() == p.category;
-                            if is_visible {
-                                rsx! {
-                                    div {
-                                        key: "{p.id}",
-                                        class: "preset-card",
-                                        onclick: {
-                                            let target_fmt = p.target.to_string();
-                                            let mut toast = toast.clone();
-                                            move |_| {
-                                                let target = target_fmt.clone();
-                                                let mut updated_count = 0;
-                                                queue.with_mut(|q| {
-                                                    for item in q.iter_mut() {
-                                                        let avail = get_available_targets(&item.name);
-                                                        if avail.contains(&target.as_str()) {
-                                                            item.target_format = target.clone();
-                                                            updated_count += 1;
-                                                        }
-                                                    }
-                                                });
-                                                if updated_count > 0 {
-                                                    toast.success(format!("Applied {} preset to {} queued file(s)", target.to_uppercase(), updated_count));
-                                                } else {
-                                                    toast.info(format!("Preset {} selected. Drop matching files to convert.", target.to_uppercase()));
-                                                }
-                                            }
-                                        },
-                                        div { class: "preset-icon-badge",
-                                            Icon { kind: p.icon, size: 18 }
-                                        }
-                                        div { class: "preset-card-text",
-                                            strong { class: "preset-title", "{p.title}" }
-                                            span { class: "preset-desc", "{p.desc}" }
-                                        }
-                                        span { class: "preset-arrow", "➔" }
-                                    }
-                                }
-                            } else {
-                                rsx! {}
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Options Drawer Toggle & Panel
-            div { class: "converter-options-banner",
+            // Studio Workspace Mode Switcher
+            div { class: "studio-mode-bar",
                 button {
-                    class: "btn-ghost sm options-toggle-btn",
-                    onclick: move |_| show_options.set(!show_options()),
-                    Icon { kind: IconKind::Sliders, size: 16 }
-                    span { if show_options() { "Hide Advanced Options" } else { "Customize Quality, Scaling & Bitrate" } }
+                    class: if studio_tab() == StudioTab::Convert { "studio-mode-btn active" } else { "studio-mode-btn" },
+                    onclick: move |_| studio_tab.set(StudioTab::Convert),
+                    Icon { kind: IconKind::Convert, size: 15 }
+                    span { "Format Converter" }
                 }
-
-                if show_options() {
-                    div { class: "options-drawer",
-                        div { class: "option-group",
-                            label {
-                                strong { "Image Quality: {quality_opt}%" }
-                                span { class: "option-hint", "Applies to WebP and JPEG exports" }
-                            }
-                            input {
-                                r#type: "range",
-                                min: "30",
-                                max: "100",
-                                value: "{quality_opt}",
-                                oninput: move |e| {
-                                    if let Ok(val) = e.value().parse::<u32>() {
-                                        quality_opt.set(val);
-                                    }
-                                },
-                            }
-                        }
-
-                        div { class: "option-group",
-                            label {
-                                strong { "Image Scale / Resize: {scale_opt}%" }
-                                span { class: "option-hint", "Downscale dimensions for web performance" }
-                            }
-                            div { class: "scale-pills",
-                                for &scale_val in &[100u32, 75u32, 50u32, 25u32] {
-                                    {
-                                        let is_sel = scale_opt() == scale_val;
-                                        rsx! {
-                                            button {
-                                                key: "{scale_val}",
-                                                class: if is_sel { "filee-pill sm active" } else { "filee-pill sm" },
-                                                onclick: move |_| scale_opt.set(scale_val),
-                                                if scale_val == 100 { "100% (Original)" } else { "{scale_val}%" }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        div { class: "option-group",
-                            label {
-                                strong { "Audio Extraction Bitrate: {bitrate_opt}" }
-                                span { class: "option-hint", "Audio quality when converting Video or Audio" }
-                            }
-                            div { class: "scale-pills",
-                                for &br in &["128k", "192k", "320k"] {
-                                    {
-                                        let is_sel = bitrate_opt() == br;
-                                        rsx! {
-                                            button {
-                                                key: "{br}",
-                                                class: if is_sel { "filee-pill sm active" } else { "filee-pill sm" },
-                                                onclick: move |_| bitrate_opt.set(br.to_string()),
-                                                match br {
-                                                    "128k" => "128 kbps (Voice/Light)",
-                                                    "192k" => "192 kbps (Standard)",
-                                                    "320k" => "320 kbps (High Fidelity)",
-                                                    _ => br,
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                button {
+                    class: if studio_tab() == StudioTab::Workbench { "studio-mode-btn active" } else { "studio-mode-btn" },
+                    onclick: move |_| studio_tab.set(StudioTab::Workbench),
+                    Icon { kind: IconKind::Grid, size: 15 }
+                    span { "PDF Workbench (All-in-One)" }
+                }
+                button {
+                    class: if studio_tab() == StudioTab::ScanPdf { "studio-mode-btn active" } else { "studio-mode-btn" },
+                    onclick: move |_| studio_tab.set(StudioTab::ScanPdf),
+                    Icon { kind: IconKind::Camera, size: 15 }
+                    span { "Scan & Image → PDF" }
                 }
             }
 
-            // Main Conversion Layout: Batch Queue + Dropzone on left, History on right
+            if studio_tab() == StudioTab::Workbench {
+                PdfWorkbenchPanel {
+                    on_complete: {
+                        let api = api.clone();
+                        move |_| {
+                            let api = api.clone();
+                            spawn(async move {
+                                if let Ok(list) = api.list_converted().await {
+                                    history.set(list.files);
+                                }
+                            });
+                        }
+                    },
+                }
+            } else {
+            // Main Layout: Active Studio Panel on left, Conversion History on right
             div { class: "convert-layout",
-                div { class: "tool-panel filee-converter-box",
+                if studio_tab() == StudioTab::Convert {
+                    div { class: "tool-panel filee-converter-box",
                     div { class: "panel-header-row",
                         div { class: "panel-title-with-count",
-                            h2 { "Batch Conversion Queue" }
+                            h2 { "Convert Files" }
                             if queue_len > 0 {
                                 span { class: "queue-count-badge", "{queue_len} file(s)" }
                             }
                         }
 
-                        if queue_len > 0 {
-                            div { class: "queue-top-actions",
+                        div { class: "queue-top-actions",
+                            button {
+                                class: if show_presets() { "btn-secondary sm" } else { "btn-ghost sm" },
+                                onclick: move |_| show_presets.set(!show_presets()),
+                                Icon { kind: IconKind::Layers, size: 14 }
+                                span { "Presets" }
+                            }
+                            button {
+                                class: if show_options() { "btn-secondary sm" } else { "btn-ghost sm" },
+                                onclick: move |_| show_options.set(!show_options()),
+                                Icon { kind: IconKind::Sliders, size: 14 }
+                                span { "Quality" }
+                            }
+                            if queue_len > 0 {
                                 button {
                                     class: "btn-ghost sm danger",
                                     disabled: is_batch_converting(),
@@ -424,13 +341,13 @@ pub fn Convert() -> Element {
                                         queue.set(Vec::new());
                                     },
                                     Icon { kind: IconKind::Trash, size: 14 }
-                                    span { "Clear All" }
+                                    span { "Clear" }
                                 }
                             }
                         }
                     }
 
-                    // Dropzone supporting multiple files
+                    // Dropzone supporting multiple files (Dropzone-first per Concept A & B)
                     label {
                         class: if dragging() { "file-drop drag-active" } else { "file-drop" },
                         ondragover: move |e| {
@@ -447,7 +364,7 @@ pub fn Convert() -> Element {
                             for file in files {
                                 let name = file.name();
                                 let default_tgt = get_default_target(&name).unwrap_or("pdf").to_string();
-                                let size = 0u64; // Will be read on convert
+                                let size = 0u64;
                                 new_items.push(QueueItem {
                                     id: current_id,
                                     file,
@@ -465,7 +382,7 @@ pub fn Convert() -> Element {
                             class: "sr-only",
                             r#type: "file",
                             multiple: true,
-                            accept: ".pdf,.docx,.doc,.pptx,.ppt,.txt,.md,.png,.jpg,.jpeg,.webp,.bmp,.tiff,.gif,.ico,.csv,.json,.mp4,.mkv,.mov,.avi,.webm,.mp3,.wav,.aac,.flac,.ogg,.m4a",
+                            accept: ".pdf,.docx,.doc,.pptx,.ppt,.txt,.md,.png,.jpg,.jpeg,.webp,.bmp,.tiff,.gif,.ico,.csv,.json,.mp4,.mkv,.mov,.avi,.webm,.mp3,.wav,.aac,.flac,.ogg,.m4a,.mp4a",
                             onchange: move |event| {
                                 let files = event.files();
                                 let mut current_id = next_id();
@@ -489,11 +406,166 @@ pub fn Convert() -> Element {
                             },
                         }
                         span { class: "file-drop-icon",
-                            Icon { kind: IconKind::Upload, size: 36 }
+                            Icon { kind: IconKind::Upload, size: 34 }
                         }
-                        strong { "Drop files here or click to add (Multiple Files Supported)" }
+                        strong { "Drag & Drop Files Here" }
                         span { class: "file-drop-subtext",
-                            "Documents • Images • Audio & Video • Spreadsheets • Data"
+                            "or click to browse · multiple files supported"
+                        }
+                    }
+
+                    // Supported Formats Chips Row
+                    div { class: "supported-formats-row",
+                        span { class: "supported-formats-label", "Supported Formats:" }
+                        for fmt_lbl in ["MP4", "MKV", "MP3", "WAV", "PDF", "DOCX", "PNG", "WEBP", "XLSX"] {
+                            span { key: "{fmt_lbl}", class: "format-chip", "{fmt_lbl}" }
+                        }
+                    }
+
+                    if show_presets() {
+                        div { class: "filee-presets-section",
+                            div { class: "presets-header-row",
+                                div { class: "presets-title-group",
+                                    Icon { kind: IconKind::Layers, size: 16 }
+                                    strong { "Quick Conversion Presets" }
+                                }
+                                div { class: "presets-category-tabs",
+                                    for cat in categories {
+                                        {
+                                            let cat_str = cat;
+                                            let is_active = active_category() == cat_str;
+                                            rsx! {
+                                                button {
+                                                    key: "{cat_str}",
+                                                    class: if is_active { "cat-tab active" } else { "cat-tab" },
+                                                    onclick: move |_| active_category.set(cat_str),
+                                                    "{cat_str}"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            div { class: "presets-grid",
+                                for preset in PRESETS {
+                                    {
+                                        let p = preset.clone();
+                                        let is_visible = active_category() == "All" || active_category() == p.category;
+                                        if is_visible {
+                                            rsx! {
+                                                div {
+                                                    key: "{p.id}",
+                                                    class: "preset-card",
+                                                    onclick: {
+                                                        let target_fmt = p.target.to_string();
+                                                        let mut toast = toast.clone();
+                                                        move |_| {
+                                                            let target = target_fmt.clone();
+                                                            let mut updated_count = 0;
+                                                            queue.with_mut(|q| {
+                                                                for item in q.iter_mut() {
+                                                                    let avail = get_available_targets(&item.name);
+                                                                    if avail.contains(&target.as_str()) {
+                                                                        item.target_format = target.clone();
+                                                                        updated_count += 1;
+                                                                    }
+                                                                }
+                                                            });
+                                                            if updated_count > 0 {
+                                                                toast.success(format!("Applied {} preset to {} queued file(s)", target.to_uppercase(), updated_count));
+                                                            } else {
+                                                                toast.info(format!("Preset {} selected. Drop matching files to convert.", target.to_uppercase()));
+                                                            }
+                                                        }
+                                                    },
+                                                    div { class: "preset-icon-badge",
+                                                        Icon { kind: p.icon, size: 18 }
+                                                    }
+                                                    div { class: "preset-card-text",
+                                                        strong { class: "preset-title", "{p.title}" }
+                                                        span { class: "preset-desc", "{p.desc}" }
+                                                    }
+                                                    span { class: "preset-arrow", "➔" }
+                                                }
+                                            }
+                                        } else {
+                                            rsx! {}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if show_options() {
+                        div { class: "options-drawer",
+                            div { class: "option-group",
+                                label {
+                                    strong { "Image Quality: {quality_opt}%" }
+                                    span { class: "option-hint", "Applies to WebP and JPEG exports" }
+                                }
+                                input {
+                                    r#type: "range",
+                                    min: "30",
+                                    max: "100",
+                                    value: "{quality_opt}",
+                                    oninput: move |e| {
+                                        if let Ok(val) = e.value().parse::<u32>() {
+                                            quality_opt.set(val);
+                                        }
+                                    },
+                                }
+                            }
+
+                            div { class: "option-group",
+                                label {
+                                    strong { "Image Scale / Resize: {scale_opt}%" }
+                                    span { class: "option-hint", "Downscale dimensions for web performance" }
+                                }
+                                div { class: "scale-pills",
+                                    for &scale_val in &[100u32, 75u32, 50u32, 25u32] {
+                                        {
+                                            let is_sel = scale_opt() == scale_val;
+                                            rsx! {
+                                                button {
+                                                    key: "{scale_val}",
+                                                    class: if is_sel { "filee-pill sm active" } else { "filee-pill sm" },
+                                                    onclick: move |_| scale_opt.set(scale_val),
+                                                    if scale_val == 100 { "100% (Original)" } else { "{scale_val}%" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            div { class: "option-group",
+                                label {
+                                    strong { "Audio Extraction Bitrate: {bitrate_opt}" }
+                                    span { class: "option-hint", "Audio quality when converting Video or Audio" }
+                                }
+                                div { class: "scale-pills",
+                                    for &br in &["128k", "192k", "320k"] {
+                                        {
+                                            let is_sel = bitrate_opt() == br;
+                                            rsx! {
+                                                button {
+                                                    key: "{br}",
+                                                    class: if is_sel { "filee-pill sm active" } else { "filee-pill sm" },
+                                                    onclick: move |_| bitrate_opt.set(br.to_string()),
+                                                    match br {
+                                                        "128k" => "128 kbps (Voice/Light)",
+                                                        "192k" => "192 kbps (Standard)",
+                                                        "320k" => "320 kbps (High Fidelity)",
+                                                        _ => br,
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -833,6 +905,23 @@ pub fn Convert() -> Element {
                             }
                         }
                     }
+                    }
+                } else {
+                    div { class: "tool-panel",
+                        ScanToPdfPanel {
+                            on_complete: {
+                                let api = api.clone();
+                                move |_| {
+                                    let api = api.clone();
+                                    spawn(async move {
+                                        if let Ok(list) = api.list_converted().await {
+                                            history.set(list.files);
+                                        }
+                                    });
+                                }
+                            },
+                        }
+                    }
                 }
 
                 // History Panel
@@ -937,6 +1026,7 @@ pub fn Convert() -> Element {
                         }
                     }
                 }
+            }
             }
         }
     }

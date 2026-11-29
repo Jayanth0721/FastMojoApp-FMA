@@ -13,7 +13,7 @@ from backend.config import (
     ensure_directories,
     safe_resolve,
 )
-from backend.routers import cloud, convert, media, system, vault
+from backend.routers import cloud, convert, media, pdf, system, vault
 
 ensure_directories()
 
@@ -31,6 +31,7 @@ app.add_middleware(
 app.include_router(system.router)
 app.include_router(media.router)
 app.include_router(convert.router)
+app.include_router(pdf.router)
 app.include_router(vault.router)
 app.include_router(cloud.router)
 

@@ -23,6 +23,8 @@ from backend.config import (
 mimetypes.add_type("video/x-matroska", ".mkv")
 mimetypes.add_type("video/webm", ".webm")
 mimetypes.add_type("audio/flac", ".flac")
+mimetypes.add_type("audio/mp4", ".m4a")
+mimetypes.add_type("audio/mp4", ".mp4a")
 mimetypes.add_type("image/webp", ".webp")
 
 
@@ -132,16 +134,53 @@ def _probe_video_meta(file_path: Path) -> dict[str, Any]:
         return {}
 
 
-def _probe_image_dimensions(file_path: Path) -> tuple[int, int] | None:
+_PIL_MODE_BITS: dict[str, int] = {
+    "1": 1,
+    "L": 8,
+    "P": 8,
+    "RGB": 24,
+    "RGBA": 32,
+    "CMYK": 32,
+    "YCbCr": 24,
+    "LAB": 24,
+    "HSV": 24,
+    "I": 32,
+    "F": 32,
+    "LA": 16,
+    "PA": 16,
+    "I;16": 16,
+    "I;16B": 16,
+    "I;16L": 16,
+    "RGBX": 32,
+}
+
+
+def _probe_image_meta(file_path: Path) -> dict[str, Any]:
+    """Extract dimensions, DPI, and bit depth from an image with Pillow."""
     if not has_pillow():
-        return None
+        return {}
     try:
         from PIL import Image
 
         with Image.open(file_path) as img:
-            return img.size
+            meta: dict[str, Any] = {
+                "width": img.size[0],
+                "height": img.size[1],
+            }
+            dpi_info = img.info.get("dpi")
+            if isinstance(dpi_info, (tuple, list)) and len(dpi_info) >= 1:
+                try:
+                    dpi_val = int(round(float(dpi_info[0])))
+                    if dpi_val > 0:
+                        meta["dpi"] = dpi_val
+                except (TypeError, ValueError):
+                    pass
+            bit_depth = _PIL_MODE_BITS.get(img.mode)
+            if bit_depth is not None:
+                meta["bit_depth"] = bit_depth
+            return meta
     except Exception:
-        return None
+        return {}
 
 
 def list_media_files() -> dict[str, list[dict[str, Any]]]:
@@ -161,6 +200,7 @@ def list_media_files() -> dict[str, list[dict[str, Any]]]:
             "name": file_path.name,
             "size": stat.st_size,
             "modified": stat.st_mtime,
+            "path": str(file_path.resolve()),
         }
         if ext in VIDEO_EXTENSIONS:
             v_meta = _probe_video_meta(file_path)
@@ -178,9 +218,8 @@ def list_media_files() -> dict[str, list[dict[str, Any]]]:
                 info["duration"] = duration
             result["audio"].append(info)
         elif ext in IMAGE_EXTENSIONS:
-            dims = _probe_image_dimensions(file_path)
-            if dims is not None:
-                info["width"], info["height"] = dims
+            i_meta = _probe_image_meta(file_path)
+            info.update(i_meta)
             result["image"].append(info)
 
     return result
@@ -269,4 +308,8 @@ def build_media_response(filename: str, request: Request) -> StreamingResponse |
             }
             return StreamingResponse(iterfile(), status_code=206, headers=headers)
 
-    return FileResponse(file_path, media_type=media_type)
+    return FileResponse(
+        file_path,
+        media_type=media_type,
+        headers={"Accept-Ranges": "bytes"},
+    )
