@@ -17,6 +17,8 @@ build/
 # Application data
 data/
 workspace_config.json
+.impeccable/
+.gemini/
 *.db
 *.db-journal
 *.sqlite
