@@ -7,12 +7,23 @@ from backend.services.pdf_studio import (
     add_page_numbers_and_watermark,
     annotate_pdf_text,
     apply_page_cards,
+    apply_pdf_form_ops,
     apply_pdf_markup,
+    apply_pdf_standards,
+    compare_pdfs,
+    compress_pdf,
     images_to_pdf,
     inspect_pdf,
+    inspect_pdf_forms,
+    inspect_pdf_signatures,
     merge_pdfs,
     organize_pdf,
+    render_pdf_page,
+    render_pdf_thumbnails,
+    run_guided_pdf_pipeline,
     run_ocr_on_file,
+    search_pdf_text,
+    sign_pdf_with_certificate,
     split_pdf_to_zip,
     stamp_image_or_signature,
     update_pdf_security_and_meta,
@@ -269,6 +280,209 @@ async def pdf_split_zip_endpoint(
             content,
             source_name=file.filename or "document.pdf",
             chunk_size=chunk_size,
+            password=password,
+            output_name=output_name,
+        )
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
+@router.post("/api/pdf/render-page")
+async def pdf_render_page_endpoint(
+    file: UploadFile = File(...),
+    page_num: int = Form(1),
+    zoom: float = Form(1.4),
+    password: str = Form(""),
+) -> dict:
+    try:
+        content = await file.read()
+        return render_pdf_page(content, page_num=page_num, zoom=zoom, password=password)
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
+@router.post("/api/pdf/thumbnails")
+async def pdf_thumbnails_endpoint(
+    file: UploadFile = File(...),
+    max_pages: int = Form(40),
+    password: str = Form(""),
+) -> dict:
+    try:
+        content = await file.read()
+        return render_pdf_thumbnails(content, max_pages=max_pages, password=password)
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
+@router.post("/api/pdf/search")
+async def pdf_search_endpoint(
+    file: UploadFile = File(...),
+    query: str = Form(""),
+    password: str = Form(""),
+) -> dict:
+    try:
+        content = await file.read()
+        return search_pdf_text(content, query=query, password=password)
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
+@router.post("/api/pdf/compress")
+async def pdf_compress_endpoint(
+    file: UploadFile = File(...),
+    password: str = Form(""),
+    output_name: str = Form(""),
+) -> dict:
+    try:
+        content = await file.read()
+        return compress_pdf(
+            content,
+            source_name=file.filename or "document.pdf",
+            password=password,
+            output_name=output_name,
+        )
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
+@router.post("/api/pdf/compare")
+async def pdf_compare_endpoint(
+    file_a: UploadFile = File(...),
+    file_b: UploadFile = File(...),
+    password_a: str = Form(""),
+    password_b: str = Form(""),
+) -> dict:
+    try:
+        bytes_a = await file_a.read()
+        bytes_b = await file_b.read()
+        return compare_pdfs(
+            bytes_a,
+            bytes_b,
+            left_name=file_a.filename or "Document_A.pdf",
+            right_name=file_b.filename or "Document_B.pdf",
+            password_left=password_a,
+            password_right=password_b,
+        )
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
+@router.post("/api/pdf/forms/inspect")
+async def pdf_forms_inspect_endpoint(
+    file: UploadFile = File(...),
+    password: str = Form(""),
+) -> dict:
+    try:
+        content = await file.read()
+        return inspect_pdf_forms(content, password=password)
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
+@router.post("/api/pdf/forms/apply")
+async def pdf_forms_apply_endpoint(
+    file: UploadFile = File(...),
+    fill_values_json: str = Form("{}"),
+    new_fields_json: str = Form("[]"),
+    flatten: bool = Form(False),
+    password: str = Form(""),
+    output_name: str = Form(""),
+) -> dict:
+    try:
+        content = await file.read()
+        return apply_pdf_form_ops(
+            content,
+            source_name=file.filename or "document.pdf",
+            fill_values_json=fill_values_json,
+            new_fields_json=new_fields_json,
+            flatten=flatten,
+            password=password,
+            output_name=output_name,
+        )
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
+@router.post("/api/pdf/cert/sign")
+async def pdf_cert_sign_endpoint(
+    file: UploadFile = File(...),
+    pfx_file: Optional[UploadFile] = File(None),
+    pfx_password: str = Form(""),
+    signer_name: str = Form("FastMojo Signer"),
+    reason: str = Form("Approved"),
+    location: str = Form("Local Device"),
+    page_num: int = Form(1),
+    x_pct: float = Form(60.0),
+    y_pct: float = Form(80.0),
+    password: str = Form(""),
+    output_name: str = Form(""),
+) -> dict:
+    try:
+        content = await file.read()
+        pfx_bytes = await pfx_file.read() if pfx_file is not None else None
+        return sign_pdf_with_certificate(
+            content,
+            source_name=file.filename or "document.pdf",
+            pfx_bytes=pfx_bytes,
+            pfx_password=pfx_password,
+            signer_name=signer_name,
+            reason=reason,
+            location=location,
+            page_num=page_num,
+            x_pct=x_pct,
+            y_pct=y_pct,
+            password=password,
+            output_name=output_name,
+        )
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
+@router.post("/api/pdf/cert/inspect")
+async def pdf_cert_inspect_endpoint(
+    file: UploadFile = File(...),
+    password: str = Form(""),
+) -> dict:
+    try:
+        content = await file.read()
+        return inspect_pdf_signatures(content, password=password)
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
+@router.post("/api/pdf/standards")
+async def pdf_standards_endpoint(
+    file: UploadFile = File(...),
+    fix_issues: bool = Form(True),
+    password: str = Form(""),
+    output_name: str = Form(""),
+) -> dict:
+    try:
+        content = await file.read()
+        return apply_pdf_standards(
+            content,
+            source_name=file.filename or "document.pdf",
+            fix_issues=fix_issues,
+            password=password,
+            output_name=output_name,
+        )
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
+@router.post("/api/pdf/guided-pipeline")
+async def pdf_guided_pipeline_endpoint(
+    file: UploadFile = File(...),
+    steps_json: str = Form(...),
+    password: str = Form(""),
+    output_name: str = Form(""),
+) -> dict:
+    try:
+        content = await file.read()
+        return run_guided_pdf_pipeline(
+            content,
+            source_name=file.filename or "document.pdf",
+            steps_json=steps_json,
             password=password,
             output_name=output_name,
         )

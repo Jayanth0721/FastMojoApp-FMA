@@ -19,6 +19,7 @@ dependencies = [
     "reportlab>=4.2.0",
     "uvicorn>=0.32.0",
     "xlsxwriter>=3.2.0",
+    "pymupdf>=2.2",
 ]
 
 [dependency-groups]

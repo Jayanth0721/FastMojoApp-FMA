@@ -194,3 +194,175 @@ class PdfStudioEndpointTests(unittest.TestCase):
         self.created_files.append(r_zip.json()["filename"])
         with zipfile.ZipFile(CONVERT_DIR / r_zip.json()["filename"]) as zf:
             self.assertEqual(len(zf.namelist()), 2)
+
+        # 13. PyMuPDF Page Render & Batch Thumbnails
+        r_ren = self.client.post(
+            "/api/pdf/render-page",
+            files={"file": ("num.pdf", (CONVERT_DIR / r_num.json()["filename"]).read_bytes(), "application/pdf")},
+            data={"page_num": "1", "zoom": "1.2"},
+        )
+        self.assertTrue(r_ren.json()["success"])
+        self.assertTrue(r_ren.json()["image"].startswith("data:image/png;base64,"))
+
+        r_th = self.client.post(
+            "/api/pdf/thumbnails",
+            files={"file": ("num.pdf", (CONVERT_DIR / r_num.json()["filename"]).read_bytes(), "application/pdf")},
+            data={"max_pages": "5"},
+        )
+        self.assertTrue(r_th.json()["success"])
+        self.assertEqual(len(r_th.json()["thumbnails"]), 2)
+
+        # 14. PyMuPDF Text Search & True Two-Phase Structural Redaction
+        num_bytes = (CONVERT_DIR / r_num.json()["filename"]).read_bytes()
+        r_srch = self.client.post(
+            "/api/pdf/search",
+            files={"file": ("num.pdf", num_bytes, "application/pdf")},
+            data={"query": "Page 1 of 2"},
+        )
+        self.assertTrue(r_srch.json()["success"])
+        self.assertGreaterEqual(len(r_srch.json()["matches"]), 1)
+        hit = r_srch.json()["matches"][0]
+
+        import json as _json
+        r_red = self.client.post(
+            "/api/pdf/markup",
+            files={"file": ("num.pdf", num_bytes, "application/pdf")},
+            data={
+                "items_json": _json.dumps([{
+                    "kind": "redact",
+                    "page": hit["page"],
+                    "x_pct": max(0.0, hit["x_pct"] - 1.0),
+                    "y_pct": max(0.0, hit["y_pct"] - 1.0),
+                    "w_pct": hit["w_pct"] + 2.0,
+                    "h_pct": hit["h_pct"] + 2.0,
+                    "color": "#000000",
+                    "text": "",
+                }]),
+                "output_name": "_ut_redacted",
+            },
+        )
+        self.assertTrue(r_red.json()["success"])
+        self.created_files.append(r_red.json()["filename"])
+        redacted_bytes = (CONVERT_DIR / r_red.json()["filename"]).read_bytes()
+        r_after = self.client.post(
+            "/api/pdf/search",
+            files={"file": ("red.pdf", redacted_bytes, "application/pdf")},
+            data={"query": "Page 1 of 2"},
+        )
+        self.assertEqual(len(r_after.json()["matches"]), 0)
+
+        # 15. PyMuPDF Compress / Garbage-Collect Rewrite
+        r_comp = self.client.post(
+            "/api/pdf/compress",
+            files={"file": ("num.pdf", num_bytes, "application/pdf")},
+            data={"output_name": "_ut_compressed"},
+        )
+        self.assertTrue(r_comp.json()["success"])
+        self.assertGreater(r_comp.json()["compressed_bytes"], 0)
+        self.created_files.append(r_comp.json()["filename"])
+
+        # 16. Compare Files (Identical vs Changed PDFs)
+        ann_bytes = (CONVERT_DIR / r_txt.json()["filename"]).read_bytes()
+        r_cmp = self.client.post(
+            "/api/pdf/compare",
+            files={
+                "file_a": ("orig.pdf", pdf_bytes, "application/pdf"),
+                "file_b": ("edited.pdf", ann_bytes, "application/pdf"),
+            },
+        )
+        self.assertTrue(r_cmp.json()["success"])
+        self.assertGreaterEqual(r_cmp.json()["changed_pages"], 1)
+        self.assertTrue(r_cmp.json()["pages"][0]["left_image"].startswith("data:image/png;base64,"))
+
+        # 17. Prepare a Form (Author Widgets -> Inspect -> Fill Values)
+        r_form_new = self.client.post(
+            "/api/pdf/forms/apply",
+            files={"file": ("doc.pdf", pdf_bytes, "application/pdf")},
+            data={
+                "new_fields_json": _json.dumps([
+                    {"name": "applicant", "kind": "text", "page": 1, "x_pct": 12, "y_pct": 25, "w_pct": 30, "h_pct": 5, "value": "Ada"},
+                    {"name": "agreed", "kind": "checkbox", "page": 1, "x_pct": 12, "y_pct": 35, "w_pct": 4, "h_pct": 3.5, "value": "false"},
+                ]),
+                "output_name": "_ut_form_authored",
+            },
+        )
+        self.assertTrue(r_form_new.json()["success"])
+        self.assertEqual(r_form_new.json()["fields_added"], 2)
+        self.created_files.append(r_form_new.json()["filename"])
+
+        authored_bytes = (CONVERT_DIR / r_form_new.json()["filename"]).read_bytes()
+        r_form_insp = self.client.post(
+            "/api/pdf/forms/inspect",
+            files={"file": ("form.pdf", authored_bytes, "application/pdf")},
+        )
+        self.assertTrue(r_form_insp.json()["success"])
+        self.assertEqual(len(r_form_insp.json()["fields"]), 2)
+
+        r_form_fill = self.client.post(
+            "/api/pdf/forms/apply",
+            files={"file": ("form.pdf", authored_bytes, "application/pdf")},
+            data={
+                "fill_values_json": _json.dumps({"applicant": "Grace Hopper", "agreed": "true"}),
+                "output_name": "_ut_form_filled",
+            },
+        )
+        self.assertTrue(r_form_fill.json()["success"])
+        self.assertEqual(r_form_fill.json()["fields_updated"], 2)
+        self.created_files.append(r_form_fill.json()["filename"])
+
+        filled_bytes = (CONVERT_DIR / r_form_fill.json()["filename"]).read_bytes()
+        r_form_check = self.client.post(
+            "/api/pdf/forms/inspect",
+            files={"file": ("filled.pdf", filled_bytes, "application/pdf")},
+        )
+        vals = {f["name"]: f["value"] for f in r_form_check.json()["fields"]}
+        self.assertEqual(vals.get("applicant"), "Grace Hopper")
+        self.assertEqual(vals.get("agreed"), "true")
+
+        # 18. Use a Certificate (X.509 PKCS#7 Sign + ByteRange Integrity Inspect)
+        r_cert = self.client.post(
+            "/api/pdf/cert/sign",
+            files={"file": ("doc.pdf", pdf_bytes, "application/pdf")},
+            data={"signer_name": "Jayanth Studio", "reason": "Final Signoff", "location": "Local", "output_name": "_ut_cert"},
+        )
+        self.assertTrue(r_cert.json()["success"])
+        self.created_files.append(r_cert.json()["filename"])
+        cert_bytes = (CONVERT_DIR / r_cert.json()["filename"]).read_bytes()
+
+        r_cert_insp = self.client.post(
+            "/api/pdf/cert/inspect",
+            files={"file": ("signed.pdf", cert_bytes, "application/pdf")},
+        )
+        self.assertTrue(r_cert_insp.json()["success"])
+        self.assertEqual(r_cert_insp.json()["count"], 1)
+        self.assertTrue(r_cert_insp.json()["signatures"][0]["intact"])
+        self.assertEqual(r_cert_insp.json()["signatures"][0]["signer"], "Jayanth Studio")
+
+        # 19. Apply PDF Standards (PDF/A Audit & Sanitize)
+        r_std = self.client.post(
+            "/api/pdf/standards",
+            files={"file": ("doc.pdf", pdf_bytes, "application/pdf")},
+            data={"fix_issues": "true", "output_name": "_ut_pdfa"},
+        )
+        self.assertTrue(r_std.json()["success"])
+        self.assertTrue(r_std.json()["after"]["has_xmp"])
+        self.assertTrue(r_std.json()["after"]["compliant"])
+        self.created_files.append(r_std.json()["filename"])
+
+        # 20. Use Guided Actions (Multi-Step Pipeline)
+        r_pipe = self.client.post(
+            "/api/pdf/guided-pipeline",
+            files={"file": ("doc.pdf", pdf_bytes, "application/pdf")},
+            data={
+                "steps_json": _json.dumps([
+                    {"op": "stamp", "text": "DRAFT"},
+                    {"op": "page_numbers"},
+                    {"op": "standards"},
+                    {"op": "compress"},
+                ]),
+                "output_name": "_ut_guided",
+            },
+        )
+        self.assertTrue(r_pipe.json()["success"])
+        self.assertEqual(len(r_pipe.json()["steps_applied"]), 4)
+        self.created_files.append(r_pipe.json()["filename"])

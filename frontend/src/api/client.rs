@@ -975,6 +975,379 @@ async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<Stri
         )
         .await
     }
+
+    pub async fn pdf_render_page(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+        page_num: usize,
+        zoom: f64,
+        password: &str,
+    ) -> Result<PdfRenderPageResponse, String> {
+        self.post_multipart(
+            "/api/pdf/render-page",
+            vec![("file", filename.to_string(), bytes)],
+            vec![
+                ("page_num", page_num.to_string()),
+                ("zoom", format!("{zoom:.2}")),
+                ("password", password.to_string()),
+            ],
+        )
+        .await
+    }
+
+    pub async fn pdf_thumbnails(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+        max_pages: usize,
+        password: &str,
+    ) -> Result<PdfThumbnailsResponse, String> {
+        self.post_multipart(
+            "/api/pdf/thumbnails",
+            vec![("file", filename.to_string(), bytes)],
+            vec![
+                ("max_pages", max_pages.to_string()),
+                ("password", password.to_string()),
+            ],
+        )
+        .await
+    }
+
+    pub async fn pdf_search(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+        query: &str,
+        password: &str,
+    ) -> Result<PdfSearchResponse, String> {
+        self.post_multipart(
+            "/api/pdf/search",
+            vec![("file", filename.to_string(), bytes)],
+            vec![
+                ("query", query.to_string()),
+                ("password", password.to_string()),
+            ],
+        )
+        .await
+    }
+
+    pub async fn pdf_compress(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+        password: &str,
+        output_name: &str,
+    ) -> Result<PdfCompressResponse, String> {
+        self.post_multipart(
+            "/api/pdf/compress",
+            vec![("file", filename.to_string(), bytes)],
+            vec![
+                ("password", password.to_string()),
+                ("output_name", output_name.to_string()),
+            ],
+        )
+        .await
+    }
+
+    pub async fn pdf_compare(
+        &self,
+        name_a: &str,
+        bytes_a: Vec<u8>,
+        name_b: &str,
+        bytes_b: Vec<u8>,
+        password_a: &str,
+        password_b: &str,
+    ) -> Result<PdfCompareResponse, String> {
+        self.post_multipart(
+            "/api/pdf/compare",
+            vec![
+                ("file_a", name_a.to_string(), bytes_a),
+                ("file_b", name_b.to_string(), bytes_b),
+            ],
+            vec![
+                ("password_a", password_a.to_string()),
+                ("password_b", password_b.to_string()),
+            ],
+        )
+        .await
+    }
+
+    pub async fn pdf_forms_inspect(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+        password: &str,
+    ) -> Result<PdfFormsInspectResponse, String> {
+        self.post_multipart(
+            "/api/pdf/forms/inspect",
+            vec![("file", filename.to_string(), bytes)],
+            vec![("password", password.to_string())],
+        )
+        .await
+    }
+
+    pub async fn pdf_forms_apply(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+        fill_values: &std::collections::HashMap<String, String>,
+        new_fields: &[crate::api::types::PdfNewFormField],
+        flatten: bool,
+        password: &str,
+        output_name: &str,
+    ) -> Result<PdfOpResponse, String> {
+        let fill_json = serde_json::to_string(fill_values).map_err(|e| format!("JSON error: {e}"))?;
+        let new_json = serde_json::to_string(new_fields).map_err(|e| format!("JSON error: {e}"))?;
+        self.post_multipart(
+            "/api/pdf/forms/apply",
+            vec![("file", filename.to_string(), bytes)],
+            vec![
+                ("fill_values_json", fill_json),
+                ("new_fields_json", new_json),
+                ("flatten", if flatten { "true" } else { "false" }.to_string()),
+                ("password", password.to_string()),
+                ("output_name", output_name.to_string()),
+            ],
+        )
+        .await
+    }
+
+    pub async fn convert_submit_job(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+        target_format: Option<String>,
+        quality: Option<u32>,
+        scale: Option<u32>,
+        bitrate: Option<String>,
+    ) -> Result<ConvertJobSubmitResponse, String> {
+        let mut fields = Vec::new();
+        if let Some(t) = target_format {
+            fields.push(("target_format", t));
+        }
+        if let Some(q) = quality {
+            fields.push(("quality", q.to_string()));
+        }
+        if let Some(s) = scale {
+            fields.push(("scale", s.to_string()));
+        }
+        if let Some(b) = bitrate {
+            fields.push(("bitrate", b));
+        }
+        self.post_multipart(
+            "/api/convert/jobs",
+            vec![("file", filename.to_string(), bytes)],
+            fields,
+        )
+        .await
+    }
+
+    pub async fn convert_job_status(&self, job_id: &str) -> Result<ConvertJobStatusResponse, String> {
+        let resp = self
+            .client
+            .get(self.url(&format!(
+                "/api/convert/jobs/{}",
+                encode_uri_component(job_id)
+            )))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json::<ConvertJobStatusResponse>()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn convert_cancel_job(&self, job_id: &str) -> Result<ConvertJobStatusResponse, String> {
+        let resp = self
+            .client
+            .post(self.url(&format!(
+                "/api/convert/jobs/{}/cancel",
+                encode_uri_component(job_id)
+            )))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json::<ConvertJobStatusResponse>()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn trim_media(
+        &self,
+        filename: &str,
+        source_area: &str,
+        start_sec: f64,
+        end_sec: f64,
+        output_name: &str,
+    ) -> Result<MediaTrimResponse, String> {
+        self.post_multipart(
+            "/api/media/trim",
+            vec![],
+            vec![
+                ("filename", filename.to_string()),
+                ("source_area", source_area.to_string()),
+                ("start_sec", format!("{start_sec:.3}")),
+                ("end_sec", format!("{end_sec:.3}")),
+                ("output_name", output_name.to_string()),
+            ],
+        )
+        .await
+    }
+
+    pub async fn pdf_cert_sign(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+        pfx_file: Option<(String, Vec<u8>)>,
+        pfx_password: &str,
+        signer_name: &str,
+        reason: &str,
+        location: &str,
+        page_num: usize,
+        password: &str,
+        output_name: &str,
+    ) -> Result<PdfCertSignResponse, String> {
+        let mut files = vec![("file", filename.to_string(), bytes)];
+        if let Some((pname, pbytes)) = pfx_file {
+            files.push(("pfx_file", pname, pbytes));
+        }
+        self.post_multipart(
+            "/api/pdf/cert/sign",
+            files,
+            vec![
+                ("pfx_password", pfx_password.to_string()),
+                ("signer_name", signer_name.to_string()),
+                ("reason", reason.to_string()),
+                ("location", location.to_string()),
+                ("page_num", page_num.to_string()),
+                ("password", password.to_string()),
+                ("output_name", output_name.to_string()),
+            ],
+        )
+        .await
+    }
+
+    pub async fn pdf_cert_inspect(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+        password: &str,
+    ) -> Result<PdfCertInspectResponse, String> {
+        self.post_multipart(
+            "/api/pdf/cert/inspect",
+            vec![("file", filename.to_string(), bytes)],
+            vec![("password", password.to_string())],
+        )
+        .await
+    }
+
+    pub async fn pdf_standards(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+        fix_issues: bool,
+        password: &str,
+        output_name: &str,
+    ) -> Result<PdfStandardsResponse, String> {
+        self.post_multipart(
+            "/api/pdf/standards",
+            vec![("file", filename.to_string(), bytes)],
+            vec![
+                ("fix_issues", if fix_issues { "true" } else { "false" }.to_string()),
+                ("password", password.to_string()),
+                ("output_name", output_name.to_string()),
+            ],
+        )
+        .await
+    }
+
+    pub async fn pdf_guided_pipeline(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+        steps: &[serde_json::Value],
+        password: &str,
+        output_name: &str,
+    ) -> Result<PdfGuidedPipelineResponse, String> {
+        let steps_json = serde_json::to_string(steps).map_err(|e| format!("JSON error: {e}"))?;
+        self.post_multipart(
+            "/api/pdf/guided-pipeline",
+            vec![("file", filename.to_string(), bytes)],
+            vec![
+                ("steps_json", steps_json),
+                ("password", password.to_string()),
+                ("output_name", output_name.to_string()),
+            ],
+        )
+        .await
+    }
+
+    pub async fn search_vault(&self, query: &str) -> Result<Vec<VaultSearchHit>, String> {
+        let q = encode_uri_component(query);
+        let url = self.url(&format!("/api/vault/search?q={q}&limit=12"));
+        let resp = self
+            .client
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        let parsed: VaultSearchResponse = resp
+            .json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))?;
+        Ok(parsed.results)
+    }
+
+    pub async fn list_vault_snapshots(&self, path: &str) -> Result<Vec<VaultSnapshotItem>, String> {
+        let p = encode_uri_component(path);
+        let url = self.url(&format!("/api/vault/snapshots?path={p}"));
+        let resp = self
+            .client
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        let parsed: VaultSnapshotsResponse = resp
+            .json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))?;
+        Ok(parsed.snapshots)
+    }
+
+    pub async fn restore_vault_snapshot(
+        &self,
+        path: &str,
+        snap_id: &str,
+    ) -> Result<VaultSnapshotRestoreResponse, String> {
+        let url = self.url("/api/vault/snapshots/restore");
+        let resp = self
+            .client
+            .post(url)
+            .form(&[("path", path), ("snapId", snap_id)])
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            let err_txt = resp.text().await.unwrap_or_else(|_| "Snapshot restore failed".to_string());
+            return Err(err_txt);
+        }
+        resp.json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
 }
 
 /// Percent-encode a URI path segment or query value (RFC 3986 unreserved set).

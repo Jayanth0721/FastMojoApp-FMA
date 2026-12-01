@@ -3,6 +3,7 @@ use dioxus::prelude::*;
 use crate::api::types::{StoragePermissions, StorageUpdateRequest};
 use crate::api::use_api_client;
 use crate::app::{BackendHealthState, SetupWizardState};
+use crate::components::blueprint::{BlueprintGraphic, BlueprintKind};
 use crate::components::icons::{Icon, IconKind};
 use crate::components::toast::use_toast;
 
@@ -115,6 +116,9 @@ pub fn SetupWizardModal() -> Element {
                     if step() == 1 {
                         p { class: "setup-lead",
                             "Select where FastMojoApp stores uploaded media, converted documents, and local Markdown vault notes. You can keep the active project folder or choose any custom folder on your computer."
+                        }
+                        div { class: "blueprint-wizard-strip",
+                            BlueprintGraphic { kind: BlueprintKind::StorageTree }
                         }
                         div { class: "setup-field-group",
                             label { class: "label", "Workspace Destination Folder" }

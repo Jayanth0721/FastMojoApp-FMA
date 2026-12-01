@@ -32,6 +32,19 @@ pub struct SetupWizardState {
     pub open: Signal<bool>,
 }
 
+#[derive(Clone, Default, PartialEq)]
+pub struct PendingHandoff {
+    pub media_filename: Option<String>,
+    pub vault_note_title: Option<String>,
+    pub vault_note_body: Option<String>,
+    pub vault_open_path: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+pub struct HandoffState {
+    pub pending: Signal<PendingHandoff>,
+}
+
 #[derive(Clone, Debug, PartialEq, Routable)]
 pub enum Route {
     #[layout(AppShell)]
@@ -103,6 +116,11 @@ pub fn App() -> Element {
 
     let mut wizard_open = use_signal(|| false);
     use_context_provider(|| SetupWizardState { open: wizard_open });
+
+    let handoff_pending = use_signal(PendingHandoff::default);
+    use_context_provider(|| HandoffState {
+        pending: handoff_pending,
+    });
 
     let api = use_api_client();
     use_effect(move || {

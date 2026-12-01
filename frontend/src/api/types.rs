@@ -273,6 +273,13 @@ pub struct PdfPageMeta {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfTocEntry {
+    pub level: i32,
+    pub title: String,
+    pub page: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PdfInspectResponse {
     pub success: bool,
     #[serde(default)]
@@ -287,6 +294,8 @@ pub struct PdfInspectResponse {
     pub author: String,
     #[serde(default)]
     pub subject: String,
+    #[serde(default)]
+    pub toc: Vec<PdfTocEntry>,
     #[serde(default)]
     pub error: Option<String>,
 }
@@ -329,6 +338,152 @@ pub struct PdfOpResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfRenderPageResponse {
+    pub success: bool,
+    #[serde(default)]
+    pub page: usize,
+    #[serde(default)]
+    pub page_count: usize,
+    #[serde(default)]
+    pub width: f64,
+    #[serde(default)]
+    pub height: f64,
+    #[serde(default)]
+    pub image: String,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfThumbItem {
+    pub page: usize,
+    pub image: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfThumbnailsResponse {
+    pub success: bool,
+    #[serde(default)]
+    pub page_count: usize,
+    #[serde(default)]
+    pub thumbnails: Vec<PdfThumbItem>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfSearchMatch {
+    pub page: usize,
+    pub x_pct: f64,
+    pub y_pct: f64,
+    pub w_pct: f64,
+    pub h_pct: f64,
+    #[serde(default)]
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfSearchResponse {
+    pub success: bool,
+    #[serde(default)]
+    pub query: String,
+    #[serde(default)]
+    pub matches: Vec<PdfSearchMatch>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfCompressResponse {
+    pub success: bool,
+    #[serde(default)]
+    pub filename: Option<String>,
+    #[serde(default)]
+    pub pages: Option<usize>,
+    #[serde(default)]
+    pub original_bytes: Option<u64>,
+    #[serde(default)]
+    pub compressed_bytes: Option<u64>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfComparePageDiff {
+    pub page: usize,
+    pub identical: bool,
+    #[serde(default)]
+    pub added: usize,
+    #[serde(default)]
+    pub removed: usize,
+    #[serde(default)]
+    pub diff_lines: Vec<String>,
+    #[serde(default)]
+    pub left_image: String,
+    #[serde(default)]
+    pub right_image: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfCompareResponse {
+    pub success: bool,
+    #[serde(default)]
+    pub left_name: String,
+    #[serde(default)]
+    pub right_name: String,
+    #[serde(default)]
+    pub left_pages: usize,
+    #[serde(default)]
+    pub right_pages: usize,
+    #[serde(default)]
+    pub changed_pages: usize,
+    #[serde(default)]
+    pub identical_pages: usize,
+    #[serde(default)]
+    pub pages: Vec<PdfComparePageDiff>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfFormWidget {
+    pub name: String,
+    pub field_type: String,
+    #[serde(default)]
+    pub value: String,
+    pub page: usize,
+    pub x_pct: f64,
+    pub y_pct: f64,
+    pub w_pct: f64,
+    pub h_pct: f64,
+    #[serde(default)]
+    pub options: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfFormsInspectResponse {
+    pub success: bool,
+    #[serde(default)]
+    pub page_count: usize,
+    #[serde(default)]
+    pub fields: Vec<PdfFormWidget>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfNewFormField {
+    pub name: String,
+    pub kind: String,
+    pub page: usize,
+    pub x_pct: f64,
+    pub y_pct: f64,
+    pub w_pct: f64,
+    pub h_pct: f64,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KeepNote {
     pub id: String,
     #[serde(default)]
@@ -352,4 +507,170 @@ pub struct KeepSaveResponse {
     pub success: bool,
     #[serde(default)]
     pub notes: Vec<KeepNote>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConvertJobSubmitResponse {
+    pub success: bool,
+    #[serde(default)]
+    pub job_id: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConvertJobStatusResponse {
+    pub success: bool,
+    #[serde(default)]
+    pub job_id: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub progress: u8,
+    #[serde(default)]
+    pub stage: String,
+    #[serde(default)]
+    pub filename: Option<String>,
+    #[serde(default)]
+    pub direction: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MediaTrimResponse {
+    pub success: bool,
+    #[serde(default)]
+    pub filename: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub duration: Option<f64>,
+    #[serde(default)]
+    pub size: Option<u64>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfSignatureInfo {
+    pub field: String,
+    #[serde(default)]
+    pub signer: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub location: String,
+    #[serde(default)]
+    pub signed_at: String,
+    #[serde(default)]
+    pub intact: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfCertSignResponse {
+    pub success: bool,
+    #[serde(default)]
+    pub filename: Option<String>,
+    #[serde(default)]
+    pub signer: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub signed_at: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfCertInspectResponse {
+    pub success: bool,
+    #[serde(default)]
+    pub signatures: Vec<PdfSignatureInfo>,
+    #[serde(default)]
+    pub count: usize,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PdfStandardsAudit {
+    #[serde(default)]
+    pub encryption_free: bool,
+    #[serde(default)]
+    pub js_free: bool,
+    #[serde(default)]
+    pub js_count: usize,
+    #[serde(default)]
+    pub attachments_free: bool,
+    #[serde(default)]
+    pub embedded_files: usize,
+    #[serde(default)]
+    pub has_title: bool,
+    #[serde(default)]
+    pub has_xmp: bool,
+    #[serde(default)]
+    pub fonts_detected: usize,
+    #[serde(default)]
+    pub compliant: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfStandardsResponse {
+    pub success: bool,
+    #[serde(default)]
+    pub fixed: bool,
+    #[serde(default)]
+    pub filename: Option<String>,
+    #[serde(default)]
+    pub before: PdfStandardsAudit,
+    #[serde(default)]
+    pub after: PdfStandardsAudit,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfGuidedPipelineResponse {
+    pub success: bool,
+    #[serde(default)]
+    pub filename: Option<String>,
+    #[serde(default)]
+    pub steps_applied: Vec<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VaultSearchHit {
+    pub path: String,
+    pub name: String,
+    pub snippet: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VaultSearchResponse {
+    #[serde(default)]
+    pub results: Vec<VaultSearchHit>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VaultSnapshotItem {
+    pub id: String,
+    pub created_at: String,
+    pub size: u64,
+    pub preview: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VaultSnapshotsResponse {
+    #[serde(default)]
+    pub snapshots: Vec<VaultSnapshotItem>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VaultSnapshotRestoreResponse {
+    pub success: bool,
+    pub path: String,
+    pub content: String,
 }

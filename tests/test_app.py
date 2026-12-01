@@ -197,6 +197,27 @@ class FastMojoAppTests(unittest.TestCase):
         )
         self.assertEqual(write_resp.status_code, 200)
 
+        # Pre-overwrite snapshot created & content search finds updated note
+        search_resp = self.client.get("/api/vault/search", params={"q": "Updated"})
+        self.assertEqual(search_resp.status_code, 200)
+        hits = search_resp.json()["results"]
+        self.assertTrue(any(h["path"] == note for h in hits))
+
+        snaps_resp = self.client.get("/api/vault/snapshots", params={"path": note})
+        self.assertEqual(snaps_resp.status_code, 200)
+        snaps = snaps_resp.json()["snapshots"]
+        self.assertGreaterEqual(len(snaps), 1)
+
+        restore_resp = self.client.post(
+            "/api/vault/snapshots/restore",
+            data={"path": note, "snapId": snaps[0]["id"]},
+        )
+        self.assertEqual(restore_resp.status_code, 200)
+        self.assertIn("[[welcome]]", restore_resp.json()["content"])
+
+        # Re-write updated content before rename test proceeds
+        self.client.post("/api/vault/write", data={"path": note, "content": "# Updated\nBody"})
+
         rename_resp = self.client.post(
             "/api/vault/rename",
             data={"oldPath": note, "newPath": renamed_note},
@@ -334,6 +355,40 @@ class FastMojoAppTests(unittest.TestCase):
         )
         self.assertEqual(import_resp.status_code, 200)
         self.assertTrue(import_resp.json()["success"])
+
+    def test_async_convert_job_and_media_trim_validation(self) -> None:
+        import time
+
+        sub = self.client.post(
+            "/api/convert/jobs",
+            files={"file": ("job_test.csv", io.BytesIO(b"a,b\n1,2\n"), "text/csv")},
+            data={"target_format": "xlsx"},
+        )
+        self.assertEqual(sub.status_code, 200)
+        self.assertTrue(sub.json()["success"])
+        jid = sub.json()["job_id"]
+
+        final = {}
+        for _ in range(30):
+            st = self.client.get(f"/api/convert/jobs/{jid}").json()
+            final = st
+            if st.get("status") in ("completed", "failed", "cancelled"):
+                break
+            time.sleep(0.05)
+        self.assertEqual(final.get("status"), "completed")
+        self.assertEqual(final.get("progress"), 100)
+        self.assertTrue((final.get("filename") or "").endswith(".xlsx"))
+
+        cancel_missing = self.client.post("/api/convert/jobs/nonexistent/cancel")
+        self.assertFalse(cancel_missing.json()["success"])
+
+        # Media trim validation (missing file -> clean error payload)
+        trim_missing = self.client.post(
+            "/api/media/trim",
+            data={"filename": "does_not_exist.mp4", "source_area": "uploads", "start_sec": "1", "end_sec": "5"},
+        )
+        self.assertEqual(trim_missing.status_code, 200)
+        self.assertFalse(trim_missing.json()["success"])
 
 
 if __name__ == "__main__":

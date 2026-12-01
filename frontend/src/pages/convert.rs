@@ -2,7 +2,8 @@ use dioxus::html::{FileData, HasFileData};
 use dioxus::prelude::*;
 
 use crate::api::{use_api_client, ConvertedFile};
-use crate::app::BackendHealthState;
+use crate::app::{BackendHealthState, HandoffState, PendingHandoff, Route};
+use crate::components::blueprint::{BlueprintGraphic, BlueprintKind};
 use crate::components::icons::{Icon, IconKind};
 use crate::components::toast::use_toast;
 use crate::pages::pdf_tools::ScanToPdfPanel;
@@ -18,7 +19,11 @@ enum StudioTab {
 #[derive(Clone, PartialEq)]
 pub enum QueueItemStatus {
     Ready,
-    Converting,
+    Converting {
+        job_id: Option<String>,
+        progress: u8,
+        stage: String,
+    },
     Success { filename: String, direction: String },
     Error(String),
 }
@@ -234,11 +239,178 @@ fn enqueue_files(
     queue.with_mut(|q| q.extend(new_items));
 }
 
+async fn execute_convert_job(
+    api: crate::api::client::ApiClient,
+    mut queue: Signal<Vec<QueueItem>>,
+    mut history: Signal<Vec<ConvertedFile>>,
+    mut toast: crate::components::toast::ToastState,
+    item_id: usize,
+    fname: String,
+    file: FileData,
+    target_fmt: String,
+    quality: u32,
+    scale: u32,
+    bitrate: String,
+) -> bool {
+    queue.with_mut(|q_list| {
+        if let Some(t) = q_list.iter_mut().find(|i| i.id == item_id) {
+            t.status = QueueItemStatus::Converting {
+                job_id: None,
+                progress: 5,
+                stage: "Reading file…".to_string(),
+            };
+        }
+    });
+
+    let bytes = match file.read_bytes().await {
+        Ok(b) => b.to_vec(),
+        Err(err) => {
+            let msg = err.to_string();
+            queue.with_mut(|q_list| {
+                if let Some(t) = q_list.iter_mut().find(|i| i.id == item_id) {
+                    t.status = QueueItemStatus::Error(msg);
+                }
+            });
+            return false;
+        }
+    };
+
+    let submit = api
+        .convert_submit_job(
+            &fname,
+            bytes,
+            Some(target_fmt),
+            Some(quality),
+            Some(scale),
+            Some(bitrate),
+        )
+        .await;
+
+    let job_id = match submit {
+        Ok(res) if res.success && res.job_id.is_some() => res.job_id.unwrap(),
+        Ok(res) => {
+            let err = res.error.unwrap_or_else(|| "Failed to queue job".to_string());
+            toast.error(&err);
+            queue.with_mut(|q_list| {
+                if let Some(t) = q_list.iter_mut().find(|i| i.id == item_id) {
+                    t.status = QueueItemStatus::Error(err);
+                }
+            });
+            return false;
+        }
+        Err(err) => {
+            toast.error(&err);
+            queue.with_mut(|q_list| {
+                if let Some(t) = q_list.iter_mut().find(|i| i.id == item_id) {
+                    t.status = QueueItemStatus::Error(err);
+                }
+            });
+            return false;
+        }
+    };
+
+    queue.with_mut(|q_list| {
+        if let Some(t) = q_list.iter_mut().find(|i| i.id == item_id) {
+            t.status = QueueItemStatus::Converting {
+                job_id: Some(job_id.clone()),
+                progress: 15,
+                stage: "Queued…".to_string(),
+            };
+        }
+    });
+
+    for _ in 0..720 {
+        let _ = document::eval("new Promise(r => setTimeout(r, 250))").await;
+        match api.convert_job_status(&job_id).await {
+            Ok(st) if st.success => match st.status.as_str() {
+                "completed" => {
+                    let out = st.filename.unwrap_or_else(|| fname.clone());
+                    let dir = st.direction.unwrap_or_else(|| "Converted".to_string());
+                    toast.success(format!("Converted: {out}"));
+                    queue.with_mut(|q_list| {
+                        if let Some(t) = q_list.iter_mut().find(|i| i.id == item_id) {
+                            t.status = QueueItemStatus::Success {
+                                filename: out,
+                                direction: dir,
+                            };
+                        }
+                    });
+                    if let Ok(list) = api.list_converted().await {
+                        history.set(list.files);
+                    }
+                    return true;
+                }
+                "cancelled" => {
+                    queue.with_mut(|q_list| {
+                        if let Some(t) = q_list.iter_mut().find(|i| i.id == item_id) {
+                            t.status = QueueItemStatus::Error("Cancelled by user".to_string());
+                        }
+                    });
+                    return false;
+                }
+                "failed" => {
+                    let err = st.error.unwrap_or_else(|| "Conversion failed".to_string());
+                    toast.error(&err);
+                    queue.with_mut(|q_list| {
+                        if let Some(t) = q_list.iter_mut().find(|i| i.id == item_id) {
+                            t.status = QueueItemStatus::Error(err);
+                        }
+                    });
+                    return false;
+                }
+                _ => {
+                    let prog = st.progress.max(15).min(95);
+                    let stage_txt = if st.stage.is_empty() {
+                        "Converting locally…".to_string()
+                    } else {
+                        st.stage
+                    };
+                    queue.with_mut(|q_list| {
+                        if let Some(t) = q_list.iter_mut().find(|i| i.id == item_id) {
+                            t.status = QueueItemStatus::Converting {
+                                job_id: Some(job_id.clone()),
+                                progress: prog,
+                                stage: stage_txt,
+                            };
+                        }
+                    });
+                }
+            },
+            Ok(st) => {
+                let err = st.error.unwrap_or_else(|| "Job status error".to_string());
+                queue.with_mut(|q_list| {
+                    if let Some(t) = q_list.iter_mut().find(|i| i.id == item_id) {
+                        t.status = QueueItemStatus::Error(err);
+                    }
+                });
+                return false;
+            }
+            Err(err) => {
+                queue.with_mut(|q_list| {
+                    if let Some(t) = q_list.iter_mut().find(|i| i.id == item_id) {
+                        t.status = QueueItemStatus::Error(err);
+                    }
+                });
+                return false;
+            }
+        }
+    }
+
+    queue.with_mut(|q_list| {
+        if let Some(t) = q_list.iter_mut().find(|i| i.id == item_id) {
+            t.status = QueueItemStatus::Error("Conversion timed out".to_string());
+        }
+    });
+    false
+}
+
 #[component]
 pub fn Convert() -> Element {
     let api = use_api_client();
     let mut toast = use_toast();
     let health_state = use_context::<BackendHealthState>();
+    let mut handoff = use_context::<HandoffState>();
+    let nav = use_navigator();
 
     let mut studio_tab = use_signal(|| StudioTab::Convert);
     let mut queue = use_signal(Vec::<QueueItem>::new);
@@ -480,8 +652,8 @@ pub fn Convert() -> Element {
                                         enqueue_files(event.files(), next_id, queue, pref.as_deref());
                                     },
                                 }
-                                span { class: "file-drop-icon",
-                                    Icon { kind: IconKind::Upload, size: 34 }
+                                span { class: "file-drop-blueprint",
+                                    BlueprintGraphic { kind: BlueprintKind::DropStack }
                                 }
                                 strong { "Drag & Drop Files Here" }
                                 span { class: "file-drop-subtext",
@@ -672,7 +844,9 @@ pub fn Convert() -> Element {
                                                             }
                                                             match &it.status {
                                                                 QueueItemStatus::Ready => rsx! { span { class: "status-ready", "Ready to convert" } },
-                                                                QueueItemStatus::Converting => rsx! { span { class: "status-converting", "Converting locally…" } },
+                                                                QueueItemStatus::Converting { progress, stage, .. } => rsx! {
+                                                                    span { class: "status-converting", "{stage} ({progress}%)" }
+                                                                },
                                                                 QueueItemStatus::Success { direction, .. } => rsx! { span { class: "status-done", "✓ {direction}" } },
                                                                 QueueItemStatus::Error(err) => rsx! { span { class: "status-err", "⚠️ {err}" } },
                                                             }
@@ -681,6 +855,28 @@ pub fn Convert() -> Element {
                                                 }
 
                                                 div { class: "queue-item-actions",
+                                                    // Cancel active job
+                                                    if let QueueItemStatus::Converting { job_id: Some(jid), .. } = &it.status {
+                                                        {
+                                                            let api = api.clone();
+                                                            let cancel_id = jid.clone();
+                                                            rsx! {
+                                                                button {
+                                                                    class: "btn-secondary sm",
+                                                                    title: "Cancel job",
+                                                                    onclick: move |_| {
+                                                                        let api = api.clone();
+                                                                        let jid = cancel_id.clone();
+                                                                        spawn(async move {
+                                                                            let _ = api.convert_cancel_job(&jid).await;
+                                                                        });
+                                                                    },
+                                                                    Icon { kind: IconKind::Close, size: 13 }
+                                                                    span { "Cancel" }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
                                                     // Individual convert button
                                                     if matches!(it.status, QueueItemStatus::Ready | QueueItemStatus::Error(_)) {
                                                         button {
@@ -694,79 +890,18 @@ pub fn Convert() -> Element {
                                                                 let quality = quality_opt();
                                                                 let scale = scale_opt();
                                                                 let bitrate = bitrate_opt();
-                                                                let mut toast = toast.clone();
+                                                                let toast = toast.clone();
                                                                 move |_| {
                                                                     let api = api.clone();
                                                                     let fname = it_name.clone();
                                                                     let file = it_file.clone();
                                                                     let t_fmt = target_fmt.clone();
-                                                                    let q = quality;
-                                                                    let s = scale;
                                                                     let br = bitrate.clone();
-                                                                    let mut toast = toast.clone();
-
-                                                                    queue.with_mut(|q_list| {
-                                                                        if let Some(target) = q_list.iter_mut().find(|i| i.id == item_id) {
-                                                                            target.status = QueueItemStatus::Converting;
-                                                                        }
-                                                                    });
-
+                                                                    let toast = toast.clone();
                                                                     spawn(async move {
-                                                                        match file.read_bytes().await {
-                                                                            Ok(bytes) => {
-                                                                                let res = api.convert_file_with_options(
-                                                                                    &fname,
-                                                                                    bytes.to_vec(),
-                                                                                    Some(t_fmt),
-                                                                                    Some(q),
-                                                                                    Some(s),
-                                                                                    Some(br),
-                                                                                ).await;
-
-                                                                                match res {
-                                                                                    Ok(resp) if resp.success => {
-                                                                                        let out = resp.filename.unwrap_or_else(|| fname.clone());
-                                                                                        let dir = resp.direction.unwrap_or_else(|| "Converted".to_string());
-                                                                                        toast.success(format!("Converted: {out}"));
-                                                                                        queue.with_mut(|q_list| {
-                                                                                            if let Some(target) = q_list.iter_mut().find(|i| i.id == item_id) {
-                                                                                                target.status = QueueItemStatus::Success {
-                                                                                                    filename: out,
-                                                                                                    direction: dir,
-                                                                                                };
-                                                                                            }
-                                                                                        });
-                                                                                        if let Ok(list) = api.list_converted().await {
-                                                                                            history.set(list.files);
-                                                                                        }
-                                                                                    }
-                                                                                    Ok(resp) => {
-                                                                                        let err = resp.error.unwrap_or_else(|| "Failed".to_string());
-                                                                                        toast.error(&err);
-                                                                                        queue.with_mut(|q_list| {
-                                                                                            if let Some(target) = q_list.iter_mut().find(|i| i.id == item_id) {
-                                                                                                target.status = QueueItemStatus::Error(err);
-                                                                                            }
-                                                                                        });
-                                                                                    }
-                                                                                    Err(err) => {
-                                                                                        toast.error(&err);
-                                                                                        queue.with_mut(|q_list| {
-                                                                                            if let Some(target) = q_list.iter_mut().find(|i| i.id == item_id) {
-                                                                                                target.status = QueueItemStatus::Error(err);
-                                                                                            }
-                                                                                        });
-                                                                                    }
-                                                                                }
-                                                                            }
-                                                                            Err(err) => {
-                                                                                queue.with_mut(|q_list| {
-                                                                                    if let Some(target) = q_list.iter_mut().find(|i| i.id == item_id) {
-                                                                                        target.status = QueueItemStatus::Error(err.to_string());
-                                                                                    }
-                                                                                });
-                                                                            }
-                                                                        }
+                                                                        let _ = execute_convert_job(
+                                                                            api, queue, history, toast, item_id, fname, file, t_fmt, quality, scale, br,
+                                                                        ).await;
                                                                     });
                                                                 }
                                                             },
@@ -775,12 +910,63 @@ pub fn Convert() -> Element {
                                                         }
                                                     }
 
-                                                    // If success, provide direct download
+                                                    // If success, provide direct download & 3-in-1 workspace handoff
                                                     if let QueueItemStatus::Success { filename, .. } = &it.status {
                                                         {
                                                             let dl_url = api.convert_download_url(filename);
                                                             let fname_dl = filename.clone();
+                                                            let fname_play = filename.clone();
+                                                            let fname_vault = filename.clone();
+                                                            let is_media = is_playable_media_file(&fname_dl);
+                                                            let is_note = is_vault_note_file(&fname_dl);
                                                             rsx! {
+                                                                if is_media {
+                                                                    button {
+                                                                        class: "btn-secondary sm",
+                                                                        title: "Play or view in Media Theatre",
+                                                                        onclick: {
+                                                                            let nav = nav.clone();
+                                                                            move |_| {
+                                                                                handoff.pending.set(PendingHandoff {
+                                                                                    media_filename: Some(fname_play.clone()),
+                                                                                    ..Default::default()
+                                                                                });
+                                                                                nav.push(Route::Media {});
+                                                                            }
+                                                                        },
+                                                                        Icon { kind: IconKind::Play, size: 14 }
+                                                                        span { "Play" }
+                                                                    }
+                                                                }
+                                                                if is_note {
+                                                                    button {
+                                                                        class: "btn-secondary sm",
+                                                                        title: "Save text/Markdown output to Knowledge Vault",
+                                                                        onclick: {
+                                                                            let api = api.clone();
+                                                                            let nav = nav.clone();
+                                                                            move |_| {
+                                                                                let api = api.clone();
+                                                                                let nav = nav.clone();
+                                                                                let f = fname_vault.clone();
+                                                                                spawn(async move {
+                                                                                    if let Ok(bytes) = api.download_converted_bytes(&f).await {
+                                                                                        let body = String::from_utf8_lossy(&bytes).to_string();
+                                                                                        let stem = f.rsplit_once('.').map(|(s, _)| s).unwrap_or(&f).to_string();
+                                                                                        handoff.pending.set(PendingHandoff {
+                                                                                            vault_note_title: Some(stem),
+                                                                                            vault_note_body: Some(body),
+                                                                                            ..Default::default()
+                                                                                        });
+                                                                                        nav.push(Route::Vault {});
+                                                                                    }
+                                                                                });
+                                                                            }
+                                                                        },
+                                                                        Icon { kind: IconKind::Vault, size: 14 }
+                                                                        span { "Vault" }
+                                                                    }
+                                                                }
                                                                 a {
                                                                     class: "btn-primary sm dl-btn",
                                                                     href: "{dl_url}",
@@ -806,6 +992,14 @@ pub fn Convert() -> Element {
                                             }
 
                                             // Target format pills for this item
+                                            if let QueueItemStatus::Converting { progress, .. } = &it.status {
+                                                div { class: "queue-progress-track",
+                                                    div {
+                                                        class: "queue-progress-fill",
+                                                        style: "width: {progress}%;",
+                                                    }
+                                                }
+                                            }
                                             if !avail_targets.is_empty() {
                                                 div { class: "queue-target-row",
                                                     span { class: "target-kicker", "Target:" }
@@ -875,69 +1069,23 @@ pub fn Convert() -> Element {
                                                 if matches!(item.status, QueueItemStatus::Success { .. }) {
                                                     continue;
                                                 }
-
-                                                let target_id = item.id;
-                                                queue.with_mut(|q_list| {
-                                                    if let Some(t) = q_list.iter_mut().find(|i| i.id == target_id) {
-                                                        t.status = QueueItemStatus::Converting;
-                                                    }
-                                                });
-
-                                                let fname = item.name.clone();
-                                                let target_fmt = item.target_format.clone();
-
-                                                match item.file.read_bytes().await {
-                                                    Ok(bytes) => {
-                                                        let res = api.convert_file_with_options(
-                                                            &fname,
-                                                            bytes.to_vec(),
-                                                            Some(target_fmt),
-                                                            Some(q),
-                                                            Some(s),
-                                                            Some(br.clone()),
-                                                        ).await;
-
-                                                        match res {
-                                                            Ok(resp) if resp.success => {
-                                                                success_count += 1;
-                                                                let out_name = resp.filename.unwrap_or_else(|| fname.clone());
-                                                                let dir = resp.direction.unwrap_or_else(|| "Converted".to_string());
-                                                                queue.with_mut(|q_list| {
-                                                                    if let Some(t) = q_list.iter_mut().find(|i| i.id == target_id) {
-                                                                        t.status = QueueItemStatus::Success {
-                                                                            filename: out_name,
-                                                                            direction: dir,
-                                                                        };
-                                                                    }
-                                                                });
-                                                            }
-                                                            Ok(resp) => {
-                                                                fail_count += 1;
-                                                                let err_msg = resp.error.unwrap_or_else(|| "Failed".to_string());
-                                                                queue.with_mut(|q_list| {
-                                                                    if let Some(t) = q_list.iter_mut().find(|i| i.id == target_id) {
-                                                                        t.status = QueueItemStatus::Error(err_msg);
-                                                                    }
-                                                                });
-                                                            }
-                                                            Err(err) => {
-                                                                fail_count += 1;
-                                                                queue.with_mut(|q_list| {
-                                                                    if let Some(t) = q_list.iter_mut().find(|i| i.id == target_id) {
-                                                                        t.status = QueueItemStatus::Error(err);
-                                                                    }
-                                                                });
-                                                            }
-                                                        }
-                                                    }
-                                                    Err(err) => {
-                                                        fail_count += 1;
-                                                        queue.with_mut(|q_list| {
-                                                            if let Some(t) = q_list.iter_mut().find(|i| i.id == target_id) {
-                                                                t.status = QueueItemStatus::Error(err.to_string());
-                                                            }
-                                                        });
-                                                    }
+                                                let ok = execute_convert_job(
+                                                    api.clone(),
+                                                    queue,
+                                                    history,
+                                                    toast.clone(),
+                                                    item.id,
+                                                    item.name.clone(),
+                                                    item.file.clone(),
+                                                    item.target_format.clone(),
+                                                    q,
+                                                    s,
+                                                    br.clone(),
+                                                ).await;
+                                                if ok {
+                                                    success_count += 1;
+                                                } else {
+                                                    fail_count += 1;
                                                 }
                                             }
 
@@ -1068,6 +1216,53 @@ pub fn Convert() -> Element {
                                                 }
                                             }
                                             div { class: "history-actions",
+                                                if is_playable_media_file(&fname) {
+                                                    button {
+                                                        class: "icon-button sm",
+                                                        title: "Open in Media Theatre",
+                                                        onclick: {
+                                                            let fname_play = fname.clone();
+                                                            let nav = nav.clone();
+                                                            move |_| {
+                                                                handoff.pending.set(PendingHandoff {
+                                                                    media_filename: Some(fname_play.clone()),
+                                                                    ..Default::default()
+                                                                });
+                                                                nav.push(Route::Media {});
+                                                            }
+                                                        },
+                                                        Icon { kind: IconKind::Play, size: 14 }
+                                                    }
+                                                }
+                                                if is_vault_note_file(&fname) {
+                                                    button {
+                                                        class: "icon-button sm",
+                                                        title: "Save to Knowledge Vault",
+                                                        onclick: {
+                                                            let api = api.clone();
+                                                            let nav = nav.clone();
+                                                            let fname_v = fname.clone();
+                                                            move |_| {
+                                                                let api = api.clone();
+                                                                let nav = nav.clone();
+                                                                let f = fname_v.clone();
+                                                                spawn(async move {
+                                                                    if let Ok(bytes) = api.download_converted_bytes(&f).await {
+                                                                        let body = String::from_utf8_lossy(&bytes).to_string();
+                                                                        let stem = f.rsplit_once('.').map(|(s, _)| s).unwrap_or(&f).to_string();
+                                                                        handoff.pending.set(PendingHandoff {
+                                                                            vault_note_title: Some(stem),
+                                                                            vault_note_body: Some(body),
+                                                                            ..Default::default()
+                                                                        });
+                                                                        nav.push(Route::Vault {});
+                                                                    }
+                                                                });
+                                                            }
+                                                        },
+                                                        Icon { kind: IconKind::Vault, size: 14 }
+                                                    }
+                                                }
                                                 a {
                                                     class: "icon-button sm",
                                                     href: "{dl_url}",
@@ -1127,4 +1322,17 @@ fn format_size(bytes: u64) -> String {
     } else {
         format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
     }
+}
+
+fn is_playable_media_file(name: &str) -> bool {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "mp4" | "mkv" | "webm" | "mov" | "avi" | "mp3" | "wav" | "flac" | "m4a" | "aac" | "ogg" | "png" | "jpg" | "jpeg" | "webp" | "gif"
+    )
+}
+
+fn is_vault_note_file(name: &str) -> bool {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    matches!(ext.as_str(), "txt" | "md")
 }

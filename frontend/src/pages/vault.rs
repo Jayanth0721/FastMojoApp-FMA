@@ -4,8 +4,9 @@ use std::f64::consts::TAU;
 use dioxus::prelude::*;
 use pulldown_cmark::{html, Event, Options, Parser};
 
-use crate::api::types::KeepNote;
+use crate::api::types::{KeepNote, VaultSnapshotItem};
 use crate::api::{use_api_client, VaultItem};
+use crate::app::HandoffState;
 use crate::components::icons::{Icon, IconKind};
 use crate::components::toast::use_toast;
 
@@ -90,6 +91,9 @@ pub fn Vault() -> Element {
     let mut rename_input = use_signal(String::new);
     let mut delete_confirm = use_signal(|| false);
     let mut graph_open = use_signal(|| false);
+    let mut history_open = use_signal(|| false);
+    let mut snapshots = use_signal(Vec::<VaultSnapshotItem>::new);
+    let mut snapshots_loading = use_signal(|| false);
     let mut saving = use_signal(|| false);
 
     // Google Keep-style Quick Notes state
@@ -116,6 +120,71 @@ pub fn Vault() -> Element {
                 keep_notes.set(knotes);
             }
         });
+    });
+
+    let mut handoff = use_context::<HandoffState>();
+    let api_handoff = api.clone();
+    let api_open_handoff = api.clone();
+    let mut toast_handoff = toast.clone();
+    let mut toast_open_handoff = toast.clone();
+    use_effect(move || {
+        let pending = handoff.pending.read().clone();
+        if let Some(open_path) = pending.vault_open_path {
+            {
+                let mut pw = handoff.pending.write();
+                pw.vault_open_path = None;
+            }
+            let api = api_open_handoff.clone();
+            let mut ts = toast_open_handoff.clone();
+            active_tab.set(VaultTab::Files);
+            spawn(async move {
+                match api.read_vault(&open_path).await {
+                    Ok(note) => {
+                        content.set(note.content.clone());
+                        saved_content.set(note.content);
+                        selected_path.set(Some(open_path.clone()));
+                        rename_input.set(open_path);
+                    }
+                    Err(err) => ts.error(err),
+                }
+            });
+        }
+        if let (Some(raw_title), Some(body)) = (pending.vault_note_title, pending.vault_note_body) {
+            {
+                let mut pw = handoff.pending.write();
+                pw.vault_note_title = None;
+                pw.vault_note_body = None;
+            }
+            let api = api_handoff.clone();
+            let mut ts = toast_handoff.clone();
+            let safe_stem: String = raw_title
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+                .collect();
+            let note_path = format!("{}.md", if safe_stem.is_empty() { "Note".to_string() } else { safe_stem });
+            let note_text = format!("# {raw_title}\n\n{body}");
+            active_tab.set(VaultTab::Files);
+            spawn(async move {
+                let res = api.create_vault(&note_path, &note_text, "file").await;
+                let final_res = if res.is_err() {
+                    api.write_vault(&note_path, &note_text).await
+                } else {
+                    res
+                };
+                match final_res {
+                    Ok(_) => {
+                        if let Ok(notes) = api.list_vault().await {
+                            items.set(notes);
+                        }
+                        selected_path.set(Some(note_path.clone()));
+                        content.set(note_text.clone());
+                        saved_content.set(note_text);
+                        ts.success(format!("Saved note to Vault: {note_path}"));
+                    }
+                    Err(err) => ts.error(err),
+                }
+            });
+        }
     });
 
     use_effect(move || {
@@ -707,6 +776,28 @@ pub fn Vault() -> Element {
                                     }
 
                                     button {
+                                        class: "button secondary sm",
+                                        title: "Note revision snapshots",
+                                        onclick: {
+                                            let api = api.clone();
+                                            let path_snap = active_path.clone();
+                                            move |_| {
+                                                let api = api.clone();
+                                                let target = path_snap.clone();
+                                                history_open.set(true);
+                                                snapshots_loading.set(true);
+                                                spawn(async move {
+                                                    match api.list_vault_snapshots(&target).await {
+                                                        Ok(list) => snapshots.set(list),
+                                                        Err(err) => toast.error(err),
+                                                    }
+                                                    snapshots_loading.set(false);
+                                                });
+                                            }
+                                        },
+                                        "History"
+                                    }
+                                    button {
                                         class: "icon-button sm",
                                         title: "Rename note",
                                         onclick: move |_| {
@@ -1114,6 +1205,73 @@ pub fn Vault() -> Element {
                                         }
                                     },
                                     "Rename"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Note Snapshot History Modal
+            if history_open() {
+                if let Some(target_path) = selected_path.read().clone() {
+                    div {
+                        class: "modal-backdrop",
+                        onclick: move |_| history_open.set(false),
+                        div {
+                            class: "modal-dialog",
+                            onclick: move |e| e.stop_propagation(),
+                            div { class: "modal-header",
+                                h3 { "Snapshot History — {target_path}" }
+                                button { class: "icon-button sm", onclick: move |_| history_open.set(false),
+                                    Icon { kind: IconKind::Close, size: 16 }
+                                }
+                            }
+                            div { class: "modal-body",
+                                if snapshots_loading() {
+                                    p { class: "muted", "Loading snapshots…" }
+                                } else if snapshots.read().is_empty() {
+                                    p { class: "muted", "No backups yet. Saving edits automatically stores up to 10 snapshots." }
+                                } else {
+                                    div { class: "stack-gap-sm",
+                                        for snap in snapshots.read().iter().cloned() {
+                                            {
+                                                let snap_id = snap.id.clone();
+                                                let path_restore = target_path.clone();
+                                                let api = api.clone();
+                                                rsx! {
+                                                    div {
+                                                        key: "{snap.id}",
+                                                        class: "pdfcraft-markup-row",
+                                                        div {
+                                                            strong { "{snap.created_at}" }
+                                                            div { class: "muted", "{snap.preview}" }
+                                                        }
+                                                        button {
+                                                            class: "button primary sm",
+                                                            onclick: move |_| {
+                                                                let api = api.clone();
+                                                                let path_r = path_restore.clone();
+                                                                let sid = snap_id.clone();
+                                                                spawn(async move {
+                                                                    match api.restore_vault_snapshot(&path_r, &sid).await {
+                                                                        Ok(res) => {
+                                                                            content.set(res.content.clone());
+                                                                            saved_content.set(res.content);
+                                                                            history_open.set(false);
+                                                                            toast.success("Snapshot restored");
+                                                                        }
+                                                                        Err(err) => toast.error(err),
+                                                                    }
+                                                                });
+                                                            },
+                                                            "Restore"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

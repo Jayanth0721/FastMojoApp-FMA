@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 
 from backend.config import (
     AUDIO_EXTENSIONS,
+    CONVERT_DIR,
     IMAGE_EXTENSIONS,
     UPLOAD_DIR,
     VIDEO_EXTENSIONS,
@@ -313,3 +314,74 @@ def build_media_response(filename: str, request: Request) -> StreamingResponse |
         media_type=media_type,
         headers={"Accept-Ranges": "bytes"},
     )
+
+
+def trim_media_clip(
+    filename: str,
+    source_area: str = "uploads",
+    start_sec: float = 0.0,
+    end_sec: float = 10.0,
+    output_name: str = "",
+) -> dict[str, Any]:
+    """Losslessly trim a video/audio file using ``ffmpeg -c copy`` into ``CONVERT_DIR``."""
+    clean_name = safe_filename(filename)
+    base_dir = CONVERT_DIR if (source_area or "").strip().lower() == "converted" else UPLOAD_DIR
+    src_path = safe_resolve(base_dir, clean_name)
+    if not src_path.exists() or not src_path.is_file():
+        raise HTTPException(status_code=404, detail="Source media file not found")
+
+    s = max(0.0, float(start_sec))
+    e = float(end_sec)
+    if e <= s:
+        raise ValueError("End time must be greater than start time.")
+
+    CONVERT_DIR.mkdir(parents=True, exist_ok=True)
+    ext = src_path.suffix.lower() or ".mp4"
+    default_stem = f"{src_path.stem}_clip_{int(s)}s_{int(e)}s"
+    out_stem = Path(safe_filename(output_name or default_stem)).stem or default_stem
+    out_filename = f"{out_stem}{ext}"
+    out_path = safe_resolve(CONVERT_DIR, out_filename)
+
+    cmd_copy = [
+        "ffmpeg",
+        "-y",
+        "-ss",
+        f"{s:.3f}",
+        "-to",
+        f"{e:.3f}",
+        "-i",
+        str(src_path),
+        "-c",
+        "copy",
+        "-avoid_negative_ts",
+        "make_zero",
+        str(out_path),
+    ]
+    proc = subprocess.run(cmd_copy, capture_output=True, text=True, timeout=180, check=False)
+    mode = "lossless-copy"
+    if proc.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
+        # Clean fallback re-encode if container keyframe boundary rejects stream copy
+        cmd_reenc = [
+            "ffmpeg",
+            "-y",
+            "-ss",
+            f"{s:.3f}",
+            "-to",
+            f"{e:.3f}",
+            "-i",
+            str(src_path),
+            str(out_path),
+        ]
+        proc2 = subprocess.run(cmd_reenc, capture_output=True, text=True, timeout=300, check=False)
+        if proc2.returncode != 0 or not out_path.exists():
+            err = (proc2.stderr or proc.stderr or "FFmpeg trim failed").strip()[-240:]
+            raise RuntimeError(err)
+        mode = "re-encoded"
+
+    return {
+        "success": True,
+        "filename": out_filename,
+        "mode": mode,
+        "duration": round(e - s, 3),
+        "size": out_path.stat().st_size,
+    }

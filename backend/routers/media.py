@@ -8,6 +8,7 @@ from backend.services.media import (
     list_media_files,
     rename_media_file,
     save_uploaded_media,
+    trim_media_clip,
 )
 
 router = APIRouter()
@@ -39,3 +40,23 @@ def delete_media(filename: str) -> dict:
 def rename_media(old_name: str, new_name: str = Form(...)) -> dict:
     old_clean, new_clean = rename_media_file(old_name, new_name)
     return {"success": True, "old_name": old_clean, "new_name": new_clean}
+
+
+@router.post("/api/media/trim")
+def trim_media_endpoint(
+    filename: str = Form(...),
+    source_area: str = Form("uploads"),
+    start_sec: float = Form(0.0),
+    end_sec: float = Form(10.0),
+    output_name: str = Form(""),
+) -> dict:
+    try:
+        return trim_media_clip(
+            filename=filename,
+            source_area=source_area,
+            start_sec=start_sec,
+            end_sec=end_sec,
+            output_name=output_name,
+        )
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}

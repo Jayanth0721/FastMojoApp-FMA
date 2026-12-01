@@ -1,7 +1,27 @@
 # FastMojoApp – Feature Implementation Plan
 
-**Status:** Active development  
-**Last Updated:** 2026-11-27
+**Status:** Phases 1–4 Completed  
+**Last Updated:** 2026-12-01
+
+---
+
+## Prioritized Backlog & Execution Status (2026-12-01)
+
+> All 4 planned phases are now implemented and verified across the FastAPI backend and Dioxus WASM frontend.
+
+### Execution Phases Completed
+1. **[x] Phase 1 — Interactive Canvas Drag-to-Draw Selection Boxes (`pdf_workbench.rs`)**:
+   - Press, drag, and release directly on `#acrobat-page-sheet` / `#acrobat-form-sheet` to draw exact `(x_pct, y_pct, w_pct, h_pct)` boxes for **Redact**, **Highlight**, **Comments**, **Stamps**, and **Form Fields**.
+   - Unified **Convert ↔ Media / Vault Handoff** (`convert.rs`, `media.rs`, `vault.rs`): open converted media directly in the 1.43:1 Media Theatre and save exported OCR `.txt`/`.md` outputs straight into **Knowledge Vault**.
+2. **[x] Phase 2 — Async Conversion Queue & Lossless Media Trim (`backend/`, `convert.rs`, `media.rs`)**:
+   - Non-blocking background job queue (`/api/convert/jobs`) with live polling and cancel support.
+   - Lossless Media Trim Cut (`/api/media/trim`) with In/Out markers and `ffmpeg -c copy` export.
+3. **[x] Phase 3 — Digital Certificate Signing, PDF/A Standards & Guided Pipelines (`backend/services/pdf_studio.py`, `pdf_workbench.rs`)**:
+   - PKCS#12/X.509 certificate signing (`/api/pdf/cert/sign`), PDF/A standards validation & conversion (`/api/pdf/standards`), and one-click **Guided Pipelines** (`/api/pdf/guided-pipeline`).
+4. **[x] Phase 4 — Vault Content Search, Pre-Overwrite Snapshots & Repo Housekeeping (`backend/services/vault.py`, `shell.rs`, `vault.rs`)**:
+   - Global `Ctrl+K` Command Palette Vault content search (`/api/vault/search`) with direct note jump.
+   - Automatic pre-overwrite `.bak` backup snapshots (up to 10 revisions per note) with `/api/vault/snapshots` + `/api/vault/snapshots/restore` and a 1-click **History** modal in the Vault editor.
+   - Repaired `.venv` via `uv sync --python 3.12` and committed/pushed clean workspace changes.
 
 ---
 

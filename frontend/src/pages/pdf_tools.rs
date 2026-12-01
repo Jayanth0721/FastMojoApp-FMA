@@ -8,6 +8,7 @@ use dioxus::html::FileData;
 use dioxus::prelude::*;
 
 use crate::api::use_api_client;
+use crate::app::{HandoffState, PendingHandoff, Route};
 use crate::components::icons::{Icon, IconKind};
 use crate::components::toast::use_toast;
 
@@ -1038,6 +1039,8 @@ pub fn OcrPanel(
 ) -> Element {
     let api = use_api_client();
     let mut toast = use_toast();
+    let mut handoff = use_context::<HandoffState>();
+    let nav = use_navigator();
 
     let mut source_file = use_signal(|| None::<NamedBytes>);
     let mut output_fmt = use_signal(|| "txt".to_string());
@@ -1148,16 +1151,36 @@ pub fn OcrPanel(
                 div { class: "pdf-field",
                     div { class: "panel-header-row", style: "margin-bottom: 6px;",
                         label { class: "label", "Extracted OCR Text" }
-                        button {
-                            class: "button secondary sm",
-                            onclick: move |_| {
-                                let t = extracted_text.read().clone();
-                                spawn(async move {
-                                    let _ = document::eval(&format!("navigator.clipboard.writeText({t:?});"));
-                                });
-                                toast.success("Copied OCR text to clipboard");
-                            },
-                            "Copy Text"
+                        div { class: "pdf-inline-row",
+                            button {
+                                class: "button primary sm",
+                                onclick: move |_| {
+                                    let stem = source_file
+                                        .read()
+                                        .as_ref()
+                                        .map(|sf| sf.name.rsplit_once('.').map(|(s, _)| s).unwrap_or(&sf.name).to_string())
+                                        .unwrap_or_else(|| "OCR_Extract".to_string());
+                                    handoff.pending.set(PendingHandoff {
+                                        vault_note_title: Some(format!("OCR_{stem}")),
+                                        vault_note_body: Some(extracted_text.read().clone()),
+                                        ..Default::default()
+                                    });
+                                    nav.push(Route::Vault {});
+                                },
+                                Icon { kind: IconKind::Vault, size: 14 }
+                                span { "Save to Vault Note" }
+                            }
+                            button {
+                                class: "button secondary sm",
+                                onclick: move |_| {
+                                    let t = extracted_text.read().clone();
+                                    spawn(async move {
+                                        let _ = document::eval(&format!("navigator.clipboard.writeText({t:?});"));
+                                    });
+                                    toast.success("Copied OCR text to clipboard");
+                                },
+                                "Copy Text"
+                            }
                         }
                     }
                     textarea {

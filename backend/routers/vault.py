@@ -5,11 +5,14 @@ from fastapi import APIRouter, Body, Form
 from backend.services.vault import (
     create_vault_item,
     delete_vault_item,
+    list_note_snapshots,
     list_vault_tree,
     read_keep_notes,
     read_vault_note,
     rename_vault_item,
+    restore_note_snapshot,
     save_keep_notes,
+    search_vault_notes,
     write_vault_note,
 )
 
@@ -58,6 +61,21 @@ def vault_rename(
 def vault_delete(path: str = Form(...)) -> dict:
     delete_vault_item(path)
     return {"success": True}
+
+
+@router.get("/api/vault/search")
+def vault_search(q: str = "", limit: int = 25) -> dict:
+    return {"results": search_vault_notes(q, limit=limit)}
+
+
+@router.get("/api/vault/snapshots")
+def vault_snapshots(path: str) -> dict:
+    return {"snapshots": list_note_snapshots(path)}
+
+
+@router.post("/api/vault/snapshots/restore")
+def vault_snapshot_restore(path: str = Form(...), snapId: str = Form(...)) -> dict:
+    return {"success": True, **restore_note_snapshot(path, snapId)}
 
 
 @router.get("/api/vault/keep")

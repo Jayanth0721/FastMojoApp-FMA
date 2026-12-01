@@ -1,6 +1,7 @@
 use dioxus::prelude::*;
 
-use crate::app::{BackendHealthState, Route, ThemeState};
+use crate::api::{use_api_client, VaultSearchHit};
+use crate::app::{BackendHealthState, HandoffState, Route, ThemeState};
 use crate::components::icons::{Icon, IconKind};
 use crate::components::logo::Logo;
 use crate::components::setup_wizard::SetupWizardModal;
@@ -10,10 +11,13 @@ use crate::components::toast::ToastViewport;
 pub fn AppShell() -> Element {
     let mut theme = use_context::<ThemeState>();
     let health_state = use_context::<BackendHealthState>();
+    let api = use_api_client();
+    let handoff = use_context::<HandoffState>();
     let mut desktop_open = use_signal(|| true);
     let mut mobile_open = use_signal(|| false);
     let mut palette_open = use_signal(|| false);
     let mut palette_query = use_signal(String::new);
+    let mut vault_hits = use_signal(Vec::<VaultSearchHit>::new);
     let current_route = use_route::<Route>();
     let nav = use_navigator();
     let dark = *theme.dark.read();
@@ -39,6 +43,7 @@ pub fn AppShell() -> Element {
             while let Ok(cmd) = eval.recv::<String>().await {
                 if cmd == "toggle" {
                     palette_query.set(String::new());
+                    vault_hits.set(Vec::new());
                     palette_open.set(!palette_open());
                 } else if cmd == "close" {
                     palette_open.set(false);
@@ -313,10 +318,28 @@ pub fn AppShell() -> Element {
                             Icon { kind: IconKind::Search, size: 16 }
                             input {
                                 class: "cmd-input",
-                                placeholder: "Type a workspace or command…",
+                                placeholder: "Type a workspace, command, or vault note text…",
                                 autofocus: true,
                                 value: "{palette_query}",
-                                oninput: move |e| palette_query.set(e.value()),
+                                oninput: {
+                                    let api = api.clone();
+                                    move |e| {
+                                        let val = e.value();
+                                        palette_query.set(val.clone());
+                                        let trimmed = val.trim().to_string();
+                                        if trimmed.len() < 2 {
+                                            vault_hits.set(Vec::new());
+                                        } else {
+                                            let api = api.clone();
+                                            spawn(async move {
+                                                match api.search_vault(&trimmed).await {
+                                                    Ok(hits) => vault_hits.set(hits),
+                                                    Err(_) => vault_hits.set(Vec::new()),
+                                                }
+                                            });
+                                        }
+                                    }
+                                },
                             }
                             button {
                                 class: "icon-button xs",
@@ -353,6 +376,32 @@ pub fn AppShell() -> Element {
                                                 span { class: "cmd-item-label", "{cmd.label}" }
                                                 span { class: "cmd-item-hint", "{cmd.hint}" }
                                             }
+                                        }
+                                    }
+                                }
+                            }
+                            for hit in vault_hits.read().iter().cloned() {
+                                {
+                                    let target_path = hit.path.clone();
+                                    let nav = nav.clone();
+                                    let mut handoff = handoff.clone();
+                                    rsx! {
+                                        button {
+                                            key: "vault-{target_path}",
+                                            class: "cmd-item",
+                                            onclick: move |_| {
+                                                {
+                                                    let mut pw = handoff.pending.write();
+                                                    pw.vault_open_path = Some(target_path.clone());
+                                                }
+                                                nav.push(Route::Vault {});
+                                                palette_open.set(false);
+                                            },
+                                            span { class: "cmd-item-icon",
+                                                Icon { kind: IconKind::Vault, size: 16 }
+                                            }
+                                            span { class: "cmd-item-label", "{hit.path}" }
+                                            span { class: "cmd-item-hint", "{hit.snippet}" }
                                         }
                                     }
                                 }

@@ -1,6 +1,7 @@
 use dioxus::prelude::*;
 
 use crate::app::Route;
+use crate::components::blueprint::{BlueprintGraphic, BlueprintKind};
 use crate::components::icons::{Icon, IconKind};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -17,6 +18,13 @@ enum TutorialTab {
 #[component]
 pub fn Tutorial() -> Element {
     let mut active_tab = use_signal(|| TutorialTab::All);
+
+    use_effect(move || {
+        let tab = active_tab();
+        if matches!(tab, TutorialTab::All | TutorialTab::About) {
+            let _ = document::eval("if (window.__fastmojo_motion) window.__fastmojo_motion.drawBlueprint('.bp-arch-svg');");
+        }
+    });
 
     rsx! {
         section { class: "tutorial-workspace",
@@ -77,6 +85,20 @@ pub fn Tutorial() -> Element {
                     class: if active_tab() == TutorialTab::About { "tutorial-pill-link active" } else { "tutorial-pill-link" },
                     onclick: move |_| active_tab.set(TutorialTab::About),
                     "ℹ️ About FastMojoApp"
+                }
+            }
+
+            // Isometric System Architecture Blueprint
+            if active_tab() == TutorialTab::All || active_tab() == TutorialTab::About {
+                div { class: "blueprint-card",
+                    div { class: "blueprint-card-header",
+                        div {
+                            h2 { "System Architecture Schematic" }
+                            p { "Local-first pipeline connecting zero-copy 1.43:1 playback, FFmpeg/PDF studio engines, and Markdown + NAS sync." }
+                        }
+                        span { class: "blueprint-card-badge", "LOCAL ENGINE · REV 3.1" }
+                    }
+                    BlueprintGraphic { kind: BlueprintKind::Architecture }
                 }
             }
 

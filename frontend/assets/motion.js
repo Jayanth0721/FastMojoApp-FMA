@@ -268,5 +268,49 @@
         });
       });
     },
+
+    drawBlueprint: function (selector) {
+      afterRender(function () {
+        if (!hasAnime()) return;
+        const scope = selector
+          ? document.querySelectorAll(selector)
+          : document.querySelectorAll(".blueprint-svg");
+        if (!scope.length) return;
+
+        for (let i = 0; i < scope.length; i++) {
+          const root = scope[i];
+          const lines = root.querySelectorAll(".bp-flow-line");
+          const nodes = root.querySelectorAll(".bp-node");
+          if (lines.length) {
+            window.anime.remove(lines);
+            window.anime({
+              targets: lines,
+              strokeDashoffset: [window.anime.setDashoffset, 0],
+              opacity: [0, 1],
+              duration: 580,
+              delay: window.anime.stagger(80),
+              easing: "easeOutExpo",
+              complete: function () {
+                clearInlineStyles(lines);
+              },
+            });
+          }
+          if (nodes.length) {
+            window.anime.remove(nodes);
+            window.anime({
+              targets: nodes,
+              translateY: [8, 0],
+              opacity: [0, 1],
+              duration: 420,
+              delay: window.anime.stagger(70, { start: 60 }),
+              easing: "easeOutCubic",
+              complete: function () {
+                clearInlineStyles(nodes);
+              },
+            });
+          }
+        }
+      });
+    },
   };
 })();

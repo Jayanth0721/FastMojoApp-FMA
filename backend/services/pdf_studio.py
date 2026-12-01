@@ -5,8 +5,11 @@ Watermarks, Image & Signature Stamping, In-place Text Annotations, and Offline O
 """
 
 import base64
+import datetime
+import difflib
 import io
 import json
+import re
 import shutil
 import subprocess
 import uuid
@@ -22,6 +25,14 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas as rl_canvas
 
 from backend.config import CONVERT_DIR, safe_filename, safe_resolve
+
+try:
+    import pymupdf
+
+    PYMUPDF_AVAILABLE = True
+except ImportError:
+    pymupdf = None
+    PYMUPDF_AVAILABLE = False
 
 try:
     from docx import Document
@@ -145,8 +156,62 @@ def _open_pdf_reader(pdf_bytes: bytes, password: str = "") -> PdfReader:
     return reader
 
 
+def _open_pymupdf_doc(pdf_bytes: bytes, password: str = "") -> Any:
+    if not PYMUPDF_AVAILABLE:
+        raise RuntimeError("PyMuPDF (fitz) is required for raster page rendering and text search.")
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    if doc.needs_pass and not doc.authenticate(password or ""):
+        doc.close()
+        raise ValueError("PDF is password-protected or password is invalid.")
+    return doc
+
+
 def inspect_pdf(pdf_bytes: bytes, password: str = "") -> dict[str, Any]:
-    """Inspect a PDF and return page count, dimensions, metadata, encryption state, and text previews."""
+    """Inspect a PDF and return page count, dimensions, metadata, ToC bookmarks, encryption state, and previews."""
+    if PYMUPDF_AVAILABLE:
+        with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+            is_enc = bool(doc.is_encrypted or doc.needs_pass)
+            if doc.needs_pass and not doc.authenticate(password or ""):
+                return {
+                    "success": True,
+                    "page_count": 0,
+                    "pages": [],
+                    "encrypted": True,
+                    "title": "",
+                    "author": "",
+                    "subject": "",
+                    "toc": [],
+                    "error": "Password required to inspect encrypted pages.",
+                }
+            meta = doc.metadata or {}
+            pages = []
+            for i in range(len(doc)):
+                page = doc.load_page(i)
+                text = " ".join((page.get_text("text") or "").split())[:140]
+                pages.append(
+                    {
+                        "page": i + 1,
+                        "width": round(float(page.rect.width), 1),
+                        "height": round(float(page.rect.height), 1),
+                        "rotation": int(page.rotation or 0),
+                        "preview": text,
+                    }
+                )
+            toc = [
+                {"level": int(lvl), "title": str(title_txt), "page": max(1, int(pg))}
+                for lvl, title_txt, pg in doc.get_toc(simple=True)
+            ]
+            return {
+                "success": True,
+                "page_count": len(pages),
+                "pages": pages,
+                "encrypted": is_enc,
+                "title": str(meta.get("title", "") or ""),
+                "author": str(meta.get("author", "") or ""),
+                "subject": str(meta.get("subject", "") or ""),
+                "toc": toc,
+            }
+
     reader = PdfReader(io.BytesIO(pdf_bytes))
     is_enc = bool(reader.is_encrypted)
     if is_enc:
@@ -160,6 +225,7 @@ def inspect_pdf(pdf_bytes: bytes, password: str = "") -> dict[str, Any]:
                 "title": "",
                 "author": "",
                 "subject": "",
+                "toc": [],
                 "error": "Password required to inspect encrypted pages.",
             }
 
@@ -178,6 +244,7 @@ def inspect_pdf(pdf_bytes: bytes, password: str = "") -> dict[str, Any]:
                 "preview": preview,
             }
         )
+
     return {
         "success": True,
         "page_count": len(pages),
@@ -186,7 +253,790 @@ def inspect_pdf(pdf_bytes: bytes, password: str = "") -> dict[str, Any]:
         "title": str(meta.get("/Title", "") or ""),
         "author": str(meta.get("/Author", "") or ""),
         "subject": str(meta.get("/Subject", "") or ""),
+        "toc": [],
     }
+
+
+def render_pdf_page(
+    pdf_bytes: bytes,
+    page_num: int = 1,
+    zoom: float = 1.4,
+    password: str = "",
+) -> dict[str, Any]:
+    """Render a single PDF page to a high-DPI PNG data URL using PyMuPDF."""
+    with _open_pymupdf_doc(pdf_bytes, password=password) as doc:
+        total = len(doc)
+        if total == 0:
+            raise ValueError("PDF contains zero pages.")
+        idx = max(0, min(total - 1, int(page_num) - 1))
+        scale = max(0.25, min(3.0, float(zoom)))
+        page = doc.load_page(idx)
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+        b64 = base64.b64encode(pix.tobytes("png")).decode("ascii")
+        return {
+            "success": True,
+            "page": idx + 1,
+            "page_count": total,
+            "width": round(float(page.rect.width), 1),
+            "height": round(float(page.rect.height), 1),
+            "image": f"data:image/png;base64,{b64}",
+        }
+
+
+def render_pdf_thumbnails(
+    pdf_bytes: bytes,
+    max_pages: int = 40,
+    password: str = "",
+) -> dict[str, Any]:
+    """Render lightweight PNG thumbnails for the PDF page cards and outline drawer."""
+    with _open_pymupdf_doc(pdf_bytes, password=password) as doc:
+        total = len(doc)
+        limit = min(total, max(1, int(max_pages)))
+        thumbs = []
+        mat = pymupdf.Matrix(0.28, 0.28)
+        for idx in range(limit):
+            page = doc.load_page(idx)
+            pix = page.get_pixmap(matrix=mat, alpha=False)
+            b64 = base64.b64encode(pix.tobytes("png")).decode("ascii")
+            thumbs.append({"page": idx + 1, "image": f"data:image/png;base64,{b64}"})
+        return {"success": True, "page_count": total, "thumbnails": thumbs}
+
+
+def search_pdf_text(
+    pdf_bytes: bytes,
+    query: str,
+    password: str = "",
+    max_hits: int = 60,
+) -> dict[str, Any]:
+    """Search PDF text across pages returning page numbers, snippets, and normalized % bounding boxes."""
+    cleaned = (query or "").strip()
+    if not cleaned:
+        return {"success": True, "query": "", "matches": []}
+
+    with _open_pymupdf_doc(pdf_bytes, password=password) as doc:
+        matches: list[dict[str, Any]] = []
+        q_lower = cleaned.lower()
+        for idx in range(len(doc)):
+            if len(matches) >= max_hits:
+                break
+            page = doc.load_page(idx)
+            pw = max(float(page.rect.width), 1.0)
+            ph = max(float(page.rect.height), 1.0)
+            rects = page.search_for(cleaned)
+            page_text = " ".join((page.get_text("text") or "").split())
+            pos = page_text.lower().find(q_lower)
+            if pos >= 0:
+                lo = max(0, pos - 24)
+                hi = min(len(page_text), pos + len(cleaned) + 36)
+                snippet = page_text[lo:hi]
+            else:
+                snippet = page_text[:64]
+
+            for r in rects:
+                if len(matches) >= max_hits:
+                    break
+                matches.append(
+                    {
+                        "page": idx + 1,
+                        "x_pct": round((r.x0 / pw) * 100.0, 2),
+                        "y_pct": round((r.y0 / ph) * 100.0, 2),
+                        "w_pct": round(((r.x1 - r.x0) / pw) * 100.0, 2),
+                        "h_pct": round(((r.y1 - r.y0) / ph) * 100.0, 2),
+                        "snippet": snippet,
+                    }
+                )
+        return {"success": True, "query": cleaned, "matches": matches}
+
+
+def compress_pdf(
+    pdf_bytes: bytes,
+    source_name: str,
+    password: str = "",
+    output_name: str = "",
+) -> dict[str, Any]:
+    """Optimize and compress PDF via full garbage-collected stream rewrite using PyMuPDF."""
+    CONVERT_DIR.mkdir(parents=True, exist_ok=True)
+    default_stem = f"{Path(safe_filename(source_name)).stem}_compressed"
+    stem = Path(safe_filename(output_name or default_stem)).stem or default_stem
+    filename = f"{stem}.pdf"
+    dest = safe_resolve(CONVERT_DIR, filename)
+
+    with _open_pymupdf_doc(pdf_bytes, password=password) as doc:
+        page_count = len(doc)
+        out_bytes = doc.tobytes(garbage=4, deflate=True, clean=True)
+
+    dest.write_bytes(out_bytes)
+    return {
+        "success": True,
+        "filename": filename,
+        "pages": page_count,
+        "original_bytes": len(pdf_bytes),
+        "compressed_bytes": len(out_bytes),
+    }
+
+
+def _widget_kind_name(widget: Any) -> str:
+    ft = int(getattr(widget, "field_type", 0) or 0)
+    if ft == pymupdf.PDF_WIDGET_TYPE_CHECKBOX:
+        return "checkbox"
+    if ft == pymupdf.PDF_WIDGET_TYPE_RADIOBUTTON:
+        return "radio"
+    if ft in (pymupdf.PDF_WIDGET_TYPE_COMBOBOX, pymupdf.PDF_WIDGET_TYPE_LISTBOX):
+        return "choice"
+    if ft == pymupdf.PDF_WIDGET_TYPE_SIGNATURE:
+        return "signature"
+    return "text"
+
+
+def compare_pdfs(
+    left_bytes: bytes,
+    right_bytes: bytes,
+    left_name: str = "Document_A.pdf",
+    right_name: str = "Document_B.pdf",
+    password_left: str = "",
+    password_right: str = "",
+    max_pages: int = 20,
+) -> dict[str, Any]:
+    """Compare two PDFs page-by-page (unified text diff + side-by-side PNG previews)."""
+    with _open_pymupdf_doc(left_bytes, password=password_left) as doc_a, _open_pymupdf_doc(
+        right_bytes, password=password_right
+    ) as doc_b:
+        left_count = len(doc_a)
+        right_count = len(doc_b)
+        total = min(max(left_count, right_count), max(1, int(max_pages)))
+        mat = pymupdf.Matrix(0.72, 0.72)
+
+        pages_out: list[dict[str, Any]] = []
+        changed_pages = 0
+        identical_pages = 0
+
+        for idx in range(total):
+            has_a = idx < left_count
+            has_b = idx < right_count
+            lines_a: list[str] = []
+            lines_b: list[str] = []
+            img_a_b64 = ""
+            img_b_b64 = ""
+            raw_png_a = b""
+            raw_png_b = b""
+
+            if has_a:
+                pg_a = doc_a.load_page(idx)
+                lines_a = [ln.strip() for ln in (pg_a.get_text("text") or "").splitlines() if ln.strip()]
+                raw_png_a = pg_a.get_pixmap(matrix=mat, alpha=False).tobytes("png")
+                img_a_b64 = f"data:image/png;base64,{base64.b64encode(raw_png_a).decode('ascii')}"
+            if has_b:
+                pg_b = doc_b.load_page(idx)
+                lines_b = [ln.strip() for ln in (pg_b.get_text("text") or "").splitlines() if ln.strip()]
+                raw_png_b = pg_b.get_pixmap(matrix=mat, alpha=False).tobytes("png")
+                img_b_b64 = f"data:image/png;base64,{base64.b64encode(raw_png_b).decode('ascii')}"
+
+            diff_raw = list(
+                difflib.unified_diff(
+                    lines_a,
+                    lines_b,
+                    fromfile=left_name,
+                    tofile=right_name,
+                    lineterm="",
+                    n=1,
+                )
+            )
+            diff_lines = [d for d in diff_raw if not d.startswith(("---", "+++", "@@"))][:60]
+            added_cnt = sum(1 for d in diff_lines if d.startswith("+"))
+            removed_cnt = sum(1 for d in diff_lines if d.startswith("-"))
+            visual_diff = raw_png_a != raw_png_b
+            identical = has_a and has_b and added_cnt == 0 and removed_cnt == 0 and not visual_diff
+            if identical:
+                identical_pages += 1
+            else:
+                changed_pages += 1
+
+            pages_out.append(
+                {
+                    "page": idx + 1,
+                    "identical": identical,
+                    "added": added_cnt,
+                    "removed": removed_cnt,
+                    "diff_lines": diff_lines,
+                    "left_image": img_a_b64,
+                    "right_image": img_b_b64,
+                }
+            )
+
+        return {
+            "success": True,
+            "left_name": left_name,
+            "right_name": right_name,
+            "left_pages": left_count,
+            "right_pages": right_count,
+            "changed_pages": changed_pages,
+            "identical_pages": identical_pages,
+            "pages": pages_out,
+        }
+
+
+def inspect_pdf_forms(pdf_bytes: bytes, password: str = "") -> dict[str, Any]:
+    """Inspect all AcroForm widgets (text, checkbox, radio, choice, signature) across pages."""
+    with _open_pymupdf_doc(pdf_bytes, password=password) as doc:
+        fields: list[dict[str, Any]] = []
+        for idx in range(len(doc)):
+            page = doc.load_page(idx)
+            pw = max(float(page.rect.width), 1.0)
+            ph = max(float(page.rect.height), 1.0)
+            for w in page.widgets() or []:
+                r = w.rect
+                kind_name = _widget_kind_name(w)
+                raw_val = w.field_value
+                if kind_name == "checkbox":
+                    val_str = (
+                        "true"
+                        if (raw_val is True or str(raw_val or "").strip().lower() in ("true", "yes", "on", "1"))
+                        else "false"
+                    )
+                elif isinstance(raw_val, bool):
+                    val_str = "true" if raw_val else "false"
+                else:
+                    val_str = str(raw_val or "")
+                choices = [str(c) for c in (getattr(w, "choice_values", None) or [])]
+                fields.append(
+                    {
+                        "name": str(w.field_name or f"field_{idx + 1}_{len(fields) + 1}"),
+                        "field_type": kind_name,
+                        "value": val_str,
+                        "page": idx + 1,
+                        "x_pct": round((r.x0 / pw) * 100.0, 2),
+                        "y_pct": round((r.y0 / ph) * 100.0, 2),
+                        "w_pct": round(((r.x1 - r.x0) / pw) * 100.0, 2),
+                        "h_pct": round(((r.y1 - r.y0) / ph) * 100.0, 2),
+                        "options": choices,
+                    }
+                )
+        return {"success": True, "page_count": len(doc), "fields": fields}
+
+
+def apply_pdf_form_ops(
+    pdf_bytes: bytes,
+    source_name: str,
+    fill_values_json: str = "{}",
+    new_fields_json: str = "[]",
+    flatten: bool = False,
+    password: str = "",
+    output_name: str = "",
+) -> dict[str, Any]:
+    """Fill existing AcroForm widgets, author new interactive fields, and optionally flatten."""
+    fill_values = json.loads(fill_values_json or "{}")
+    if not isinstance(fill_values, dict):
+        fill_values = {}
+    new_fields = json.loads(new_fields_json or "[]")
+    if not isinstance(new_fields, list):
+        new_fields = []
+    if not fill_values and not new_fields and not flatten:
+        raise ValueError("Provide field values to fill or add at least one new form field.")
+
+    CONVERT_DIR.mkdir(parents=True, exist_ok=True)
+    default_stem = f"{Path(safe_filename(source_name)).stem}_form"
+    stem = Path(safe_filename(output_name or default_stem)).stem or default_stem
+    filename = f"{stem}.pdf"
+    dest = safe_resolve(CONVERT_DIR, filename)
+
+    updated = 0
+    added = 0
+    with _open_pymupdf_doc(pdf_bytes, password=password) as doc:
+        total = len(doc)
+        if fill_values:
+            for idx in range(total):
+                page = doc.load_page(idx)
+                for w in page.widgets() or []:
+                    fname = str(w.field_name or "")
+                    if fname in fill_values:
+                        raw_v = fill_values[fname]
+                        if _widget_kind_name(w) == "checkbox":
+                            checked = str(raw_v).strip().lower() in ("true", "1", "yes", "on")
+                            w.field_value = checked
+                        else:
+                            w.field_value = str(raw_v if raw_v is not None else "")
+                        w.update()
+                        updated += 1
+
+        for nf in new_fields:
+            pg = max(1, min(total, int(nf.get("page", 1))))
+            page = doc.load_page(pg - 1)
+            pw = float(page.rect.width)
+            ph = float(page.rect.height)
+            kind = str(nf.get("kind", "text")).strip().lower()
+            name = str(nf.get("name", "") or f"field_{pg}_{added + 1}").strip()
+            x_pct = max(0.0, min(94.0, float(nf.get("x_pct", 12.0))))
+            y_pct = max(0.0, min(94.0, float(nf.get("y_pct", 20.0))))
+            default_w = 4.0 if kind == "checkbox" else 28.0
+            default_h = 3.2 if kind == "checkbox" else 4.5
+            w_pct = max(2.0, min(90.0, float(nf.get("w_pct", default_w))))
+            h_pct = max(2.0, min(40.0, float(nf.get("h_pct", default_h))))
+            val = str(nf.get("value", "") or "")
+
+            widget = pymupdf.Widget()
+            widget.field_name = name
+            widget.rect = pymupdf.Rect(
+                (x_pct / 100.0) * pw,
+                (y_pct / 100.0) * ph,
+                ((x_pct + w_pct) / 100.0) * pw,
+                ((y_pct + h_pct) / 100.0) * ph,
+            )
+            widget.border_color = (0.18, 0.42, 0.88)
+            widget.border_width = 1.0
+            widget.fill_color = (0.95, 0.97, 1.0)
+            if kind == "checkbox":
+                widget.field_type = pymupdf.PDF_WIDGET_TYPE_CHECKBOX
+                widget.field_value = val.strip().lower() in ("true", "1", "yes", "on")
+            else:
+                widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+                widget.text_fontsize = 11
+                widget.field_value = val
+            page.add_widget(widget)
+            added += 1
+
+        if flatten:
+            doc.bake()
+
+        out_bytes = doc.tobytes(garbage=3, deflate=True)
+
+    dest.write_bytes(out_bytes)
+    return {
+        "success": True,
+        "filename": filename,
+        "pages": total,
+        "fields_updated": updated,
+        "fields_added": added,
+    }
+
+
+def _generate_local_signer_identity(common_name: str) -> tuple[Any, Any]:
+    """Generate an in-memory RSA-2048 X.509 self-signed certificate for local signing."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cn = (common_name or "FastMojo Local Signer").strip()[:64]
+    subject = issuer = x509.Name(
+        [
+            x509.NameAttribute(NameOID.COMMON_NAME, cn),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "FastMojoApp Local Studio"),
+        ]
+    )
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(days=3650))
+        .sign(key, hashes.SHA256())
+    )
+    return key, cert
+
+
+def _pdf_escape_str(value: str) -> str:
+    cleaned = (value or "").encode("latin-1", "replace").decode("latin-1")
+    return cleaned.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+
+def sign_pdf_with_certificate(
+    pdf_bytes: bytes,
+    source_name: str,
+    pfx_bytes: Optional[bytes] = None,
+    pfx_password: str = "",
+    signer_name: str = "FastMojo Signer",
+    reason: str = "Approved",
+    location: str = "Local Device",
+    page_num: int = 1,
+    x_pct: float = 60.0,
+    y_pct: float = 80.0,
+    password: str = "",
+    output_name: str = "",
+) -> dict[str, Any]:
+    """Digitally sign a PDF using PKCS#12 (.pfx/.p12) or generated local X.509 cert via ISO 32000 ByteRange."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.serialization import Encoding, pkcs12
+    from cryptography.hazmat.primitives.serialization.pkcs7 import (
+        PKCS7Options,
+        PKCS7SignatureBuilder,
+    )
+    from cryptography.x509.oid import NameOID
+
+    if pfx_bytes:
+        pwd_bytes = pfx_password.encode("utf-8") if pfx_password else None
+        private_key, cert, _extra = pkcs12.load_key_and_certificates(pfx_bytes, pwd_bytes)
+        if private_key is None or cert is None:
+            raise ValueError("PKCS#12 file does not contain both a private key and certificate.")
+        cn_attrs = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+        resolved_cn = str(cn_attrs[0].value) if cn_attrs else (signer_name or "Certificate Signer")
+    else:
+        resolved_cn = (signer_name or "FastMojo Local Signer").strip()
+        private_key, cert = _generate_local_signer_identity(resolved_cn)
+
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    pdf_date = now_utc.strftime("D:%Y%m%d%H%M%S+00'00'")
+    display_date = now_utc.strftime("%Y-%m-%d %H:%M UTC")
+
+    # 1. Stamp visible certificate seal on target page via PyMuPDF
+    with _open_pymupdf_doc(pdf_bytes, password=password) as doc:
+        total = len(doc)
+        pg = max(1, min(total, int(page_num)))
+        page = doc.load_page(pg - 1)
+        pw = float(page.rect.width)
+        ph = float(page.rect.height)
+        rx = max(12.0, min(pw - 180.0, (float(x_pct) / 100.0) * pw))
+        ry = max(12.0, min(ph - 58.0, (float(y_pct) / 100.0) * ph))
+        seal_rect = pymupdf.Rect(rx, ry, rx + 172.0, ry + 50.0)
+        page.draw_rect(seal_rect, color=(0.15, 0.39, 0.92), fill=(0.95, 0.97, 1.0), width=1.1)
+        page.insert_text(
+            pymupdf.Point(rx + 7, ry + 14),
+            f"Digitally signed: {resolved_cn[:24]}",
+            fontsize=8.2,
+            color=(0.07, 0.14, 0.34),
+        )
+        page.insert_text(
+            pymupdf.Point(rx + 7, ry + 27),
+            f"Reason: {(reason or 'Approved')[:28]}",
+            fontsize=7.3,
+            color=(0.24, 0.30, 0.42),
+        )
+        page.insert_text(
+            pymupdf.Point(rx + 7, ry + 39),
+            f"Date: {display_date}",
+            fontsize=7.0,
+            color=(0.35, 0.41, 0.52),
+        )
+        base_bytes = doc.tobytes(garbage=2, deflate=True)
+        root_xref = doc.pdf_catalog()
+        next_obj = doc.xref_length()
+
+    # 2. Append ISO 32000 /Type /Sig incremental update with fixed-width /ByteRange + /Contents
+    m_xref = re.search(rb"startxref\s+(\d+)\s+%%EOF", base_bytes[-128:])
+    prev_xref = int(m_xref.group(1)) if m_xref else 0
+
+    sig_obj = next_obj
+    field_obj = next_obj + 1
+    root_obj = root_xref
+
+    hex_len = 16384
+    contents_placeholder = "0" * hex_len
+    br_placeholder = "0 0000000000 0000000000 0000000000"
+
+    sig_dict_bytes = (
+        f"\n{sig_obj} 0 obj\n"
+        f"<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached "
+        f"/ByteRange [{br_placeholder}] "
+        f"/Contents <{contents_placeholder}> "
+        f"/Name ({_pdf_escape_str(resolved_cn)}) "
+        f"/Reason ({_pdf_escape_str(reason)}) "
+        f"/Location ({_pdf_escape_str(location)}) "
+        f"/M ({pdf_date}) >>\nendobj\n"
+    ).encode("ascii")
+
+    field_dict_bytes = (
+        f"{field_obj} 0 obj\n"
+        f"<< /Type /Annot /Subtype /Widget /FT /Sig "
+        f"/T (FastMojoCertSig_{sig_obj}) "
+        f"/F 132 /Rect [0 0 0 0] /V {sig_obj} 0 R >>\nendobj\n"
+    ).encode("ascii")
+
+    # Preserve existing Root keys cleanly by reading Pages ref from base_bytes via PyMuPDF/pypdf
+    reader = PdfReader(io.BytesIO(base_bytes))
+    pages_ref = reader.trailer["/Root"].raw_get("/Pages")
+    pages_id = getattr(pages_ref, "idnum", 2)
+    root_dict_bytes = (
+        f"{root_obj} 0 obj\n"
+        f"<< /Type /Catalog /Pages {pages_id} 0 R "
+        f"/AcroForm << /Fields [{field_obj} 0 R] /SigFlags 3 >> >>\nendobj\n"
+    ).encode("ascii")
+
+    body_start = len(base_bytes)
+    sig_offset = body_start + 1  # skip leading \n
+    field_offset = body_start + len(sig_dict_bytes)
+    root_offset = field_offset + len(field_dict_bytes)
+
+    incr_body = sig_dict_bytes + field_dict_bytes + root_dict_bytes
+    xref_offset = body_start + len(incr_body)
+    total_size = max(root_obj + 1, field_obj + 1)
+
+    xref_section = (
+        f"xref\n"
+        f"{root_obj} 1\n{root_offset:010d} 00000 n \n"
+        f"{sig_obj} 2\n{sig_offset:010d} 00000 n \n{field_offset:010d} 00000 n \n"
+        f"trailer\n<< /Size {total_size} /Root {root_obj} 0 R /Prev {prev_xref} >>\n"
+        f"startxref\n{xref_offset}\n%%EOF\n"
+    ).encode("ascii")
+
+    draft = bytearray(base_bytes + incr_body + xref_section)
+
+    contents_key = b"/Contents <"
+    c_key_idx = draft.find(contents_key, body_start)
+    contents_start = c_key_idx + len(b"/Contents ")
+    contents_end = contents_start + 1 + hex_len + 1  # includes '<' and '>'
+
+    br_values = f"0 {contents_start:010d} {contents_end:010d} {len(draft) - contents_end:010d}".encode("ascii")
+    br_key = b"/ByteRange [" + br_placeholder.encode("ascii") + b"]"
+    br_pos = draft.find(br_key, body_start)
+    draft[br_pos : br_pos + len(br_key)] = b"/ByteRange [" + br_values + b"]"
+
+    signed_data = bytes(draft[:contents_start]) + bytes(draft[contents_end:])
+    pkcs7_der = (
+        PKCS7SignatureBuilder()
+        .set_data(signed_data)
+        .add_signer(cert, private_key, hashes.SHA256())
+        .sign(Encoding.DER, [PKCS7Options.DetachedSignature])
+    )
+    sig_hex = pkcs7_der.hex().upper()
+    if len(sig_hex) > hex_len:
+        raise ValueError("PKCS#7 signature exceeded reserved PDF buffer.")
+    padded_hex = sig_hex.ljust(hex_len, "0").encode("ascii")
+    draft[contents_start + 1 : contents_end - 1] = padded_hex
+
+    CONVERT_DIR.mkdir(parents=True, exist_ok=True)
+    default_stem = f"{Path(safe_filename(source_name)).stem}_cert_signed"
+    stem = Path(safe_filename(output_name or default_stem)).stem or default_stem
+    filename = f"{stem}.pdf"
+    dest = safe_resolve(CONVERT_DIR, filename)
+    dest.write_bytes(bytes(draft))
+
+    return {
+        "success": True,
+        "filename": filename,
+        "signer": resolved_cn,
+        "reason": reason,
+        "signed_at": display_date,
+        "pages": total,
+    }
+
+
+def inspect_pdf_signatures(pdf_bytes: bytes, password: str = "") -> dict[str, Any]:
+    """Inspect digital signature fields (/FT /Sig) and validate ByteRange integrity."""
+    from cryptography.hazmat.primitives.serialization import pkcs7
+    from cryptography.x509.oid import NameOID
+
+    reader = _open_pdf_reader(pdf_bytes, password=password)
+    root = reader.trailer.get("/Root")
+    acro = root.get("/AcroForm") if root else None
+    fields = acro.get("/Fields", []) if acro else []
+
+    sigs: list[dict[str, Any]] = []
+    for f_ref in fields:
+        f_obj = f_ref.get_object()
+        if str(f_obj.get("/FT", "")) != "/Sig":
+            continue
+        v_ref = f_obj.get("/V")
+        if not v_ref:
+            continue
+        v = v_ref.get_object()
+        br = [int(x) for x in v.get("/ByteRange", [])]
+        raw_contents = v.get("/Contents", b"")
+        if isinstance(raw_contents, str):
+            der = raw_contents.encode("latin-1")
+        else:
+            der = bytes(raw_contents)
+        der_trimmed = der.rstrip(b"\x00")
+        cert_cn = str(v.get("/Name", "") or "")
+        intact = len(br) == 4 and (br[2] + br[3] == len(pdf_bytes))
+        valid_pkcs7 = False
+        if der_trimmed:
+            try:
+                certs = pkcs7.load_der_pkcs7_certificates(der_trimmed)
+                if certs:
+                    valid_pkcs7 = True
+                    attrs = certs[0].subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+                    if attrs:
+                        cert_cn = str(attrs[0].value)
+            except Exception:
+                valid_pkcs7 = False
+        sigs.append(
+            {
+                "field": str(f_obj.get("/T", "Signature")),
+                "signer": cert_cn,
+                "reason": str(v.get("/Reason", "") or ""),
+                "location": str(v.get("/Location", "") or ""),
+                "signed_at": str(v.get("/M", "") or ""),
+                "intact": intact and valid_pkcs7,
+            }
+        )
+    return {"success": True, "signatures": sigs, "count": len(sigs)}
+
+
+def _audit_pymupdf_standards(doc: Any) -> dict[str, Any]:
+    js_count = 0
+    for idx in range(len(doc)):
+        page = doc.load_page(idx)
+        for w in page.widgets() or []:
+            if any(
+                getattr(w, attr, None)
+                for attr in ("script", "script_stroke", "script_calc", "script_format", "script_change")
+            ):
+                js_count += 1
+    embedded_files = doc.embfile_count()
+    fonts_total = 0
+    for idx in range(len(doc)):
+        fonts_total += len(doc.get_page_fonts(idx))
+    meta = doc.metadata or {}
+    has_title = bool(str(meta.get("title", "") or "").strip())
+    has_xmp = bool((doc.get_xml_metadata() or "").strip())
+    is_enc = bool(doc.is_encrypted)
+    compliant = (not is_enc) and js_count == 0 and embedded_files == 0 and has_title and has_xmp
+    return {
+        "encryption_free": not is_enc,
+        "js_free": js_count == 0,
+        "js_count": js_count,
+        "attachments_free": embedded_files == 0,
+        "embedded_files": embedded_files,
+        "has_title": has_title,
+        "has_xmp": has_xmp,
+        "fonts_detected": fonts_total,
+        "compliant": compliant,
+    }
+
+
+def apply_pdf_standards(
+    pdf_bytes: bytes,
+    source_name: str,
+    fix_issues: bool = True,
+    password: str = "",
+    output_name: str = "",
+) -> dict[str, Any]:
+    """Audit PDF/A archival readiness and optionally strip JS/attachments + inject PDF/A XMP metadata."""
+    with _open_pymupdf_doc(pdf_bytes, password=password) as doc:
+        before = _audit_pymupdf_standards(doc)
+        if not fix_issues:
+            return {"success": True, "fixed": False, "before": before, "after": before, "filename": None}
+
+        # Strip widget scripts and embedded files for archival compliance
+        for idx in range(len(doc)):
+            page = doc.load_page(idx)
+            for w in page.widgets() or []:
+                for attr in ("script", "script_stroke", "script_calc", "script_format", "script_change"):
+                    if getattr(w, attr, None):
+                        setattr(w, attr, None)
+                w.update()
+        for ename in list(doc.embfile_names()):
+            doc.embfile_del(ename)
+
+        meta = doc.metadata or {}
+        title_val = str(meta.get("title", "") or "").strip() or Path(safe_filename(source_name)).stem
+        doc.set_metadata(
+            {
+                "title": title_val,
+                "author": str(meta.get("author", "") or "FastMojo Studio"),
+                "subject": str(meta.get("subject", "") or "PDF/A Archival"),
+                "producer": "FastMojo PDF/A Sanitizer",
+            }
+        )
+        xmp_xml = (
+            '<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+            '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            '<rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/">'
+            "<pdfaid:part>1</pdfaid:part><pdfaid:conformance>B</pdfaid:conformance>"
+            "</rdf:Description>"
+            "</rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>"
+        )
+        doc.set_xml_metadata(xmp_xml)
+        out_bytes = doc.tobytes(garbage=4, deflate=True, clean=True)
+
+    with _open_pymupdf_doc(out_bytes) as check_doc:
+        after = _audit_pymupdf_standards(check_doc)
+
+    CONVERT_DIR.mkdir(parents=True, exist_ok=True)
+    default_stem = f"{Path(safe_filename(source_name)).stem}_pdfa"
+    stem = Path(safe_filename(output_name or default_stem)).stem or default_stem
+    filename = f"{stem}.pdf"
+    dest = safe_resolve(CONVERT_DIR, filename)
+    dest.write_bytes(out_bytes)
+
+    return {"success": True, "fixed": True, "filename": filename, "before": before, "after": after}
+
+
+def run_guided_pdf_pipeline(
+    pdf_bytes: bytes,
+    source_name: str,
+    steps_json: str,
+    password: str = "",
+    output_name: str = "",
+) -> dict[str, Any]:
+    """Run an ordered multi-step guided PDF action pipeline (stamp, page_numbers, standards, compress, encrypt)."""
+    steps = json.loads(steps_json or "[]")
+    if not isinstance(steps, list) or not steps:
+        raise ValueError("Select at least one guided action step.")
+
+    working = pdf_bytes
+    cur_pwd = password
+    log: list[str] = []
+
+    for step in steps:
+        op = str(step.get("op", "")).strip().lower()
+        if op == "stamp":
+            lbl = str(step.get("text", "CONFIDENTIAL") or "CONFIDENTIAL")
+            col = str(step.get("color", "#dc2626") or "#dc2626")
+            item = [{"kind": "stamp", "page": 1, "x_pct": 64, "y_pct": 6, "w_pct": 28, "h_pct": 7, "color": col, "text": lbl}]
+            res = apply_pdf_markup(working, source_name, json.dumps(item), password=cur_pwd, output_name="_tmp_pipe_stamp")
+            tmp_path = safe_resolve(CONVERT_DIR, res["filename"])
+            working = tmp_path.read_bytes()
+            tmp_path.unlink(missing_ok=True)
+            cur_pwd = ""
+            log.append(f"Stamped '{lbl}'")
+        elif op == "page_numbers":
+            res = add_page_numbers_and_watermark(
+                working,
+                source_name=source_name,
+                position=str(step.get("position", "bottom-center")),
+                template=str(step.get("template", "Page {n} of {total}")),
+                watermark=str(step.get("watermark", "")),
+                output_name="_tmp_pipe_num",
+            )
+            tmp_path = safe_resolve(CONVERT_DIR, res["filename"])
+            working = tmp_path.read_bytes()
+            tmp_path.unlink(missing_ok=True)
+            log.append("Added page numbers")
+        elif op == "standards":
+            res = apply_pdf_standards(working, source_name, fix_issues=True, password=cur_pwd, output_name="_tmp_pipe_pdfa")
+            tmp_path = safe_resolve(CONVERT_DIR, res["filename"])
+            working = tmp_path.read_bytes()
+            tmp_path.unlink(missing_ok=True)
+            cur_pwd = ""
+            log.append("Applied PDF/A archival cleanup")
+        elif op == "compress":
+            res = compress_pdf(working, source_name, password=cur_pwd, output_name="_tmp_pipe_comp")
+            tmp_path = safe_resolve(CONVERT_DIR, res["filename"])
+            working = tmp_path.read_bytes()
+            tmp_path.unlink(missing_ok=True)
+            log.append("Compressed & garbage-collected")
+        elif op == "encrypt":
+            new_pwd = str(step.get("password", "") or "").strip()
+            if new_pwd:
+                res = update_pdf_security_and_meta(
+                    working,
+                    source_name,
+                    current_password=cur_pwd,
+                    new_password=new_pwd,
+                    clean_rewrite=True,
+                    output_name="_tmp_pipe_enc",
+                )
+                tmp_path = safe_resolve(CONVERT_DIR, res["filename"])
+                working = tmp_path.read_bytes()
+                tmp_path.unlink(missing_ok=True)
+                cur_pwd = new_pwd
+                log.append("Encrypted with AES-256")
+
+    if not log:
+        raise ValueError("No valid pipeline operations were executed.")
+
+    CONVERT_DIR.mkdir(parents=True, exist_ok=True)
+    default_stem = f"{Path(safe_filename(source_name)).stem}_guided"
+    stem = Path(safe_filename(output_name or default_stem)).stem or default_stem
+    filename = f"{stem}.pdf"
+    dest = safe_resolve(CONVERT_DIR, filename)
+    dest.write_bytes(working)
+    return {"success": True, "filename": filename, "steps_applied": log}
 
 
 def images_to_pdf(
@@ -677,19 +1527,65 @@ def apply_pdf_markup(
     password: str = "",
     output_name: str = "",
 ) -> dict[str, Any]:
-    """Render highlights, redactions, sticky comments, and stamp boxes onto target PDF pages."""
-    reader = _open_pdf_reader(pdf_bytes, password=password)
+    """Render highlights, structural PyMuPDF redactions, sticky comments, and stamps onto PDF pages."""
     items = json.loads(items_json or "[]")
     if not isinstance(items, list) or not items:
         raise ValueError("Add at least one highlight, redaction, comment, or stamp first.")
 
+    redactions = [it for it in items if str(it.get("kind", "")).strip().lower() == "redact"]
+    non_redactions = [it for it in items if str(it.get("kind", "")).strip().lower() != "redact"]
+
+    working_bytes = pdf_bytes
+    redacted_pages: set[int] = set()
+    if redactions and PYMUPDF_AVAILABLE:
+        with _open_pymupdf_doc(working_bytes, password=password) as doc:
+            total = len(doc)
+            by_redact_pg: dict[int, list[dict[str, Any]]] = {}
+            for item in redactions:
+                pg = max(1, min(total, int(item.get("page", 1))))
+                by_redact_pg.setdefault(pg, []).append(item)
+            for pg, r_items in by_redact_pg.items():
+                page = doc.load_page(pg - 1)
+                pw = float(page.rect.width)
+                ph = float(page.rect.height)
+                for item in r_items:
+                    x_pct = max(0.0, min(95.0, float(item.get("x_pct", 10.0))))
+                    y_pct = max(0.0, min(95.0, float(item.get("y_pct", 15.0))))
+                    w_pct = max(2.0, min(98.0, float(item.get("w_pct", 35.0))))
+                    h_pct = max(1.5, min(80.0, float(item.get("h_pct", 6.0))))
+                    r = pymupdf.Rect(
+                        (x_pct / 100.0) * pw,
+                        (y_pct / 100.0) * ph,
+                        ((x_pct + w_pct) / 100.0) * pw,
+                        ((y_pct + h_pct) / 100.0) * ph,
+                    )
+                    page.add_redact_annot(r, fill=(0, 0, 0))
+                page.apply_redactions()
+                redacted_pages.add(pg)
+            working_bytes = doc.tobytes(garbage=3, deflate=True)
+
+        if not non_redactions:
+            CONVERT_DIR.mkdir(parents=True, exist_ok=True)
+            default_stem = f"{Path(safe_filename(source_name)).stem}_markup"
+            stem = Path(safe_filename(output_name or default_stem)).stem or default_stem
+            filename = f"{stem}.pdf"
+            dest = safe_resolve(CONVERT_DIR, filename)
+            dest.write_bytes(working_bytes)
+            return {"success": True, "filename": filename, "pages_stamped": len(redacted_pages)}
+
+    # After structural redactions are saved into working_bytes (unlocked if encrypted),
+    # if password had decrypted working_bytes in PyMuPDF above, don't fail if unencrypted now.
+    active_pwd = "" if (redactions and PYMUPDF_AVAILABLE) else password
+    reader = _open_pdf_reader(working_bytes, password=active_pwd)
+    overlay_source = items if not (redactions and PYMUPDF_AVAILABLE) else non_redactions
+
     by_page: dict[int, list[dict[str, Any]]] = {}
-    for item in items:
+    for item in overlay_source:
         pg = max(1, min(len(reader.pages), int(item.get("page", 1))))
         by_page.setdefault(pg, []).append(item)
 
     writer = PdfWriter()
-    pages_marked = 0
+    pages_marked = len(redacted_pages)
     for idx, page in enumerate(reader.pages, start=1):
         page_items = by_page.get(idx)
         if not page_items:
@@ -763,7 +1659,8 @@ def apply_pdf_markup(
         c.showPage()
         c.save()
         _merge_overlay_page(writer, page, overlay_buf.getvalue())
-        pages_marked += 1
+        if idx not in redacted_pages:
+            pages_marked += 1
 
     default_stem = f"{Path(safe_filename(source_name)).stem}_markup"
     filename = _save_pdf_writer(writer, output_name, default_stem)
@@ -783,6 +1680,38 @@ def update_pdf_security_and_meta(
     output_name: str = "",
 ) -> dict[str, Any]:
     """Update PDF metadata, unlock or AES-256 encrypt with password, or clean-rewrite."""
+    CONVERT_DIR.mkdir(parents=True, exist_ok=True)
+    default_stem = f"{Path(safe_filename(source_name)).stem}_secured"
+    stem = Path(safe_filename(output_name or default_stem)).stem or default_stem
+    filename = f"{stem}.pdf"
+    dest = safe_resolve(CONVERT_DIR, filename)
+    pwd = (new_password or "").strip()
+
+    if PYMUPDF_AVAILABLE:
+        with _open_pymupdf_doc(pdf_bytes, password=current_password) as doc:
+            existing = doc.metadata or {}
+            doc.set_metadata(
+                {
+                    "title": title if title.strip() else str(existing.get("title", "") or ""),
+                    "author": author if author.strip() else str(existing.get("author", "") or ""),
+                    "subject": subject if subject.strip() else str(existing.get("subject", "") or ""),
+                    "producer": "FastMojo File & PDF Studio",
+                }
+            )
+            save_kwargs: dict[str, Any] = {
+                "garbage": 4 if clean_rewrite else 0,
+                "deflate": True,
+                "clean": bool(clean_rewrite),
+            }
+            if pwd and not remove_password:
+                save_kwargs["encryption"] = pymupdf.PDF_ENCRYPT_AES_256
+                save_kwargs["user_pw"] = pwd
+                save_kwargs["owner_pw"] = pwd
+            out_bytes = doc.tobytes(**save_kwargs)
+            page_count = len(doc)
+        dest.write_bytes(out_bytes)
+        return {"success": True, "filename": filename, "pages": page_count}
+
     reader = _open_pdf_reader(pdf_bytes, password=current_password)
     writer = PdfWriter()
     for page in reader.pages:
@@ -800,13 +1729,11 @@ def update_pdf_security_and_meta(
     if clean_rewrite:
         writer.compress_identical_objects(remove_duplicates=True, remove_unreferenced=True)
 
-    pwd = (new_password or "").strip()
     if pwd and not remove_password:
         writer.encrypt(pwd, algorithm="AES-256")
 
-    default_stem = f"{Path(safe_filename(source_name)).stem}_secured"
-    filename = _save_pdf_writer(writer, output_name, default_stem)
-    return {"success": True, "filename": filename, "pages": len(reader.pages)}
+    saved_name = _save_pdf_writer(writer, output_name, default_stem)
+    return {"success": True, "filename": saved_name, "pages": len(reader.pages)}
 
 
 def split_pdf_to_zip(

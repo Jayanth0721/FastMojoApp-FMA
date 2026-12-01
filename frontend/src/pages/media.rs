@@ -1,7 +1,8 @@
 use dioxus::prelude::*;
 
 use crate::api::{use_api_client, MediaFile, MediaListResponse};
-use crate::app::Route;
+use crate::app::{HandoffState, Route};
+use crate::components::blueprint::{BlueprintGraphic, BlueprintKind};
 use crate::components::icons::{Icon, IconKind};
 use crate::components::toast::use_toast;
 
@@ -121,6 +122,30 @@ pub fn Media() -> Element {
             }
             loading.set(false);
         });
+    });
+
+    let mut handoff = use_context::<HandoffState>();
+    let api_handoff = api.clone();
+    let mut toast_handoff = toast.clone();
+    use_effect(move || {
+        let target_opt = handoff.pending.read().media_filename.clone();
+        if let Some(fname) = target_opt {
+            handoff.pending.write().media_filename = None;
+            let url = api_handoff.convert_download_url(&fname);
+            active_player_item.set(Some(ActivePlayItem {
+                name: fname.clone(),
+                url,
+                is_local: false,
+                size: None,
+                modified: None,
+                width: None,
+                height: None,
+                dpi: None,
+                bit_depth: None,
+                path: None,
+            }));
+            toast_handoff.success(format!("Opened converted media: {fname}"));
+        }
     });
 
     use_effect(move || {
@@ -582,8 +607,8 @@ pub fn Media() -> Element {
                 }
             } else if all_entries.is_empty() {
                 div { class: "empty-panel",
-                    div { class: "empty-panel-icon",
-                        Icon { kind: IconKind::Media, size: 40 }
+                    div { class: "empty-panel-blueprint",
+                        BlueprintGraphic { kind: BlueprintKind::MediaStream }
                     }
                     h3 { "Library is Empty" }
                     p { "Click \"Play Movie / Video\" above to play any local movie directly without uploading, or click \"Add to Local Library\" to organize your playlist." }
@@ -1292,6 +1317,7 @@ fn MediaPlayerModal(
     on_rename: EventHandler<(String, String)>,
     on_close: EventHandler<()>,
 ) -> Element {
+    let api = use_api_client();
     let mut toast = use_toast();
     let nav = use_navigator();
     let filename = item.name.clone();
@@ -1337,8 +1363,15 @@ fn MediaPlayerModal(
     let mut sub_outline = use_signal(|| "shadow".to_string()); // "shadow", "outline", "glow", "none"
     let mut sub_weight = use_signal(|| "bold".to_string()); // "normal", "bold"
 
-    // Drawers / Panels: "subtitles", "audio_eq", "shortcuts", "info", "share", "queue", "details"
+    // Drawers / Panels: "subtitles", "audio_eq", "shortcuts", "info", "share", "queue", "details", "trim"
     let mut drawer = use_signal(|| None::<&'static str>);
+
+    // Lossless Clip Trim State
+    let mut trim_start = use_signal(|| 0.0_f64);
+    let mut trim_end = use_signal(|| 10.0_f64);
+    let mut trim_name = use_signal(String::new);
+    let mut trim_busy = use_signal(|| false);
+    let mut trim_result = use_signal(|| None::<String>);
 
     // Image Viewer & Inspector State
     let mut zoom = use_signal(|| 1.0_f64);
@@ -2460,7 +2493,159 @@ fn MediaPlayerModal(
                                         Icon { kind: IconKind::Shuffle, size: 14 }
                                         span { if is_shuffle() { "Shuffle: ON" } else { "Shuffle: OFF" } }
                                     }
-                                    // Keyboard Shortcuts Modal Toggle
+                                    // Lossless Clip Trim Toggle
+                                    button {
+                                        class: if drawer() == Some("trim") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                        title: "Lossless Clip Trim (FFmpeg)",
+                                        onclick: move |_| {
+                                            if drawer() == Some("trim") { drawer.set(None); } else { drawer.set(Some("trim")); }
+                                        },
+                                        Icon { kind: IconKind::Split, size: 14 }
+                                        span { "Trim" }
+                                    }
+                                    // Lossless FFmpeg Clip Trim Modal
+            if drawer() == Some("trim") {
+                div {
+                    class: "player-drawer-backdrop",
+                    onclick: move |_| drawer.set(None),
+                    div {
+                        class: "player-drawer-modal",
+                        onclick: move |e| e.stop_propagation(),
+                        div { class: "player-drawer-header",
+                            h4 {
+                                span { "✂️ Lossless Clip Trim (FFmpeg)" }
+                            }
+                            button {
+                                class: "icon-button sm",
+                                onclick: move |_| drawer.set(None),
+                                Icon { kind: IconKind::Close, size: 16 }
+                            }
+                        }
+                        div { class: "player-drawer-body",
+                            if item.is_local {
+                                p { class: "status-text",
+                                    "Zero-upload local streams live in browser memory only. Upload the file to the server library first to trim with FFmpeg."
+                                }
+                            } else {
+                                div { class: "trim-grid",
+                                    div { class: "pdf-field",
+                                        label { class: "label", "In Point (sec)" }
+                                        div { class: "pdf-inline-row",
+                                            input {
+                                                class: "input xs",
+                                                r#type: "number",
+                                                step: "0.1",
+                                                min: "0",
+                                                value: "{trim_start():.1}",
+                                                oninput: move |e| if let Ok(v) = e.value().parse::<f64>() { trim_start.set(v.max(0.0)); },
+                                            }
+                                            button {
+                                                class: "button secondary sm",
+                                                onclick: move |_| {
+                                                    spawn(async move {
+                                                        let mut ev = document::eval(
+                                                            "const el = document.querySelector('.player-video, .player-audio-bar');
+                                                             dioxus.send(el ? el.currentTime : null);"
+                                                        );
+                                                        if let Ok(Some(t)) = ev.recv::<Option<f64>>().await {
+                                                            trim_start.set((t * 10.0).round() / 10.0);
+                                                        }
+                                                    });
+                                                },
+                                                "Set In (Now)"
+                                            }
+                                        }
+                                    }
+                                    div { class: "pdf-field",
+                                        label { class: "label", "Out Point (sec)" }
+                                        div { class: "pdf-inline-row",
+                                            input {
+                                                class: "input xs",
+                                                r#type: "number",
+                                                step: "0.1",
+                                                min: "0.1",
+                                                value: "{trim_end():.1}",
+                                                oninput: move |e| if let Ok(v) = e.value().parse::<f64>() { trim_end.set(v.max(0.1)); },
+                                            }
+                                            button {
+                                                class: "button secondary sm",
+                                                onclick: move |_| {
+                                                    spawn(async move {
+                                                        let mut ev = document::eval(
+                                                            "const el = document.querySelector('.player-video, .player-audio-bar');
+                                                             dioxus.send(el ? el.currentTime : null);"
+                                                        );
+                                                        if let Ok(Some(t)) = ev.recv::<Option<f64>>().await {
+                                                            trim_end.set((t * 10.0).round() / 10.0);
+                                                        }
+                                                    });
+                                                },
+                                                "Set Out (Now)"
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "pdf-field", style: "margin-top: 10px;",
+                                    label { class: "label", "Clip Filename (Optional)" }
+                                    input {
+                                        class: "input xs",
+                                        placeholder: "Auto-named from timestamps",
+                                        value: "{trim_name}",
+                                        oninput: move |e| trim_name.set(e.value()),
+                                    }
+                                }
+                                div { class: "pdf-inline-row", style: "margin-top: 12px;",
+                                    button {
+                                        class: "button primary sm",
+                                        disabled: trim_busy(),
+                                        onclick: {
+                                            let api = api.clone();
+                                            let fname = filename.clone();
+                                            let src_url = url.clone();
+                                            let mut ts = toast.clone();
+                                            move |_| {
+                                                let api = api.clone();
+                                                let fname = fname.clone();
+                                                let area = if src_url.contains("/api/convert/download/") { "converted" } else { "uploads" };
+                                                let s = trim_start();
+                                                let e = trim_end();
+                                                let outn = trim_name();
+                                                let mut ts = ts.clone();
+                                                trim_busy.set(true);
+                                                spawn(async move {
+                                                    match api.trim_media(&fname, area, s, e, &outn).await {
+                                                        Ok(res) if res.success => {
+                                                            let out = res.filename.unwrap_or_default();
+                                                            trim_result.set(Some(out.clone()));
+                                                            ts.success(format!("Exported clip: {out}"));
+                                                        }
+                                                        Ok(res) => ts.error(res.error.unwrap_or_else(|| "Trim failed".to_string())),
+                                                        Err(err) => ts.error(err),
+                                                    }
+                                                    trim_busy.set(false);
+                                                });
+                                            }
+                                        },
+                                        Icon { kind: IconKind::Split, size: 14 }
+                                        span { if trim_busy() { "Trimming…" } else { "Export Lossless Clip" } }
+                                    }
+                                    if let Some(ref clip_name) = *trim_result.read() {
+                                        a {
+                                            class: "dl-btn button sm",
+                                            href: "{api.convert_download_url(clip_name)}",
+                                            download: "{clip_name}",
+                                            Icon { kind: IconKind::Download, size: 14 }
+                                            span { "Download {clip_name}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Keyboard Shortcuts Modal Toggle
                                     button {
                                         class: if drawer() == Some("shortcuts") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
                                         title: "Keyboard Shortcuts Guide (?)",
@@ -3343,6 +3528,148 @@ fn MediaPlayerModal(
                                     EqBandSlider { label: "1 kHz", min: -12.0, max: 12.0, band_idx: 2, val: eq_band_mid }
                                     EqBandSlider { label: "4 kHz", min: -12.0, max: 12.0, band_idx: 3, val: eq_band_high_mid }
                                     EqBandSlider { label: "12 kHz", min: -12.0, max: 12.0, band_idx: 4, val: eq_band_treble }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Lossless FFmpeg Clip Trim Modal
+            if drawer() == Some("trim") {
+                div {
+                    class: "player-drawer-backdrop",
+                    onclick: move |_| drawer.set(None),
+                    div {
+                        class: "player-drawer-modal",
+                        onclick: move |e| e.stop_propagation(),
+                        div { class: "player-drawer-header",
+                            h4 {
+                                span { "✂️ Lossless Clip Trim (FFmpeg)" }
+                            }
+                            button {
+                                class: "icon-button sm",
+                                onclick: move |_| drawer.set(None),
+                                Icon { kind: IconKind::Close, size: 16 }
+                            }
+                        }
+                        div { class: "player-drawer-body",
+                            if item.is_local {
+                                p { class: "status-text",
+                                    "Zero-upload local streams live in browser memory only. Upload the file to the server library first to trim with FFmpeg."
+                                }
+                            } else {
+                                div { class: "trim-grid",
+                                    div { class: "pdf-field",
+                                        label { class: "label", "In Point (sec)" }
+                                        div { class: "pdf-inline-row",
+                                            input {
+                                                class: "input xs",
+                                                r#type: "number",
+                                                step: "0.1",
+                                                min: "0",
+                                                value: "{trim_start():.1}",
+                                                oninput: move |e| if let Ok(v) = e.value().parse::<f64>() { trim_start.set(v.max(0.0)); },
+                                            }
+                                            button {
+                                                class: "button secondary sm",
+                                                onclick: move |_| {
+                                                    spawn(async move {
+                                                        let mut ev = document::eval(
+                                                            "const el = document.querySelector('.player-video, .player-audio-bar');
+                                                             dioxus.send(el ? el.currentTime : null);"
+                                                        );
+                                                        if let Ok(Some(t)) = ev.recv::<Option<f64>>().await {
+                                                            trim_start.set((t * 10.0).round() / 10.0);
+                                                        }
+                                                    });
+                                                },
+                                                "Set In (Now)"
+                                            }
+                                        }
+                                    }
+                                    div { class: "pdf-field",
+                                        label { class: "label", "Out Point (sec)" }
+                                        div { class: "pdf-inline-row",
+                                            input {
+                                                class: "input xs",
+                                                r#type: "number",
+                                                step: "0.1",
+                                                min: "0.1",
+                                                value: "{trim_end():.1}",
+                                                oninput: move |e| if let Ok(v) = e.value().parse::<f64>() { trim_end.set(v.max(0.1)); },
+                                            }
+                                            button {
+                                                class: "button secondary sm",
+                                                onclick: move |_| {
+                                                    spawn(async move {
+                                                        let mut ev = document::eval(
+                                                            "const el = document.querySelector('.player-video, .player-audio-bar');
+                                                             dioxus.send(el ? el.currentTime : null);"
+                                                        );
+                                                        if let Ok(Some(t)) = ev.recv::<Option<f64>>().await {
+                                                            trim_end.set((t * 10.0).round() / 10.0);
+                                                        }
+                                                    });
+                                                },
+                                                "Set Out (Now)"
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "pdf-field", style: "margin-top: 10px;",
+                                    label { class: "label", "Clip Filename (Optional)" }
+                                    input {
+                                        class: "input xs",
+                                        placeholder: "Auto-named from timestamps",
+                                        value: "{trim_name}",
+                                        oninput: move |e| trim_name.set(e.value()),
+                                    }
+                                }
+                                div { class: "pdf-inline-row", style: "margin-top: 12px;",
+                                    button {
+                                        class: "button primary sm",
+                                        disabled: trim_busy(),
+                                        onclick: {
+                                            let api = api.clone();
+                                            let fname = filename.clone();
+                                            let src_url = url.clone();
+                                            let mut ts = toast.clone();
+                                            move |_| {
+                                                let api = api.clone();
+                                                let fname = fname.clone();
+                                                let area = if src_url.contains("/api/convert/download/") { "converted" } else { "uploads" };
+                                                let s = trim_start();
+                                                let e = trim_end();
+                                                let outn = trim_name();
+                                                let mut ts = ts.clone();
+                                                trim_busy.set(true);
+                                                spawn(async move {
+                                                    match api.trim_media(&fname, area, s, e, &outn).await {
+                                                        Ok(res) if res.success => {
+                                                            let out = res.filename.unwrap_or_default();
+                                                            trim_result.set(Some(out.clone()));
+                                                            ts.success(format!("Exported clip: {out}"));
+                                                        }
+                                                        Ok(res) => ts.error(res.error.unwrap_or_else(|| "Trim failed".to_string())),
+                                                        Err(err) => ts.error(err),
+                                                    }
+                                                    trim_busy.set(false);
+                                                });
+                                            }
+                                        },
+                                        Icon { kind: IconKind::Split, size: 14 }
+                                        span { if trim_busy() { "Trimming…" } else { "Export Lossless Clip" } }
+                                    }
+                                    if let Some(ref clip_name) = *trim_result.read() {
+                                        a {
+                                            class: "dl-btn button sm",
+                                            href: "{api.convert_download_url(clip_name)}",
+                                            download: "{clip_name}",
+                                            Icon { kind: IconKind::Download, size: 14 }
+                                            span { "Download {clip_name}" }
+                                        }
+                                    }
                                 }
                             }
                         }
