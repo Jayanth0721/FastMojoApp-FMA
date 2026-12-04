@@ -153,7 +153,10 @@ pub fn Tutorial() -> Element {
                             div { class: "tutorial-card", style: "background: var(--bg-surface); border: 1.5px solid var(--primary);",
                                 div { class: "tutorial-card-header",
                                     span { class: "server-file-tag", "FOR LAN SHARING & BACKEND ACCESS" }
-                                    h4 { "☁️ Server Sync (Shared Backend Storage)" }
+                                    h4 {
+                                        Icon { kind: IconKind::Server, size: 18 }
+                                        span { " Server Sync (Shared Backend Storage)" }
+                                    }
                                 }
                                 p { "Uploads and saves a persistent copy of your file inside the backend's " code { "uploads/" } " folder." }
                                 div { class: "tutorial-feature-list",
@@ -184,7 +187,10 @@ pub fn Tutorial() -> Element {
                                     tr {
                                         th { "Feature / Attribute" }
                                         th { "⚡ Direct Local Play" }
-                                        th { "☁️ Server Sync" }
+                                        th {
+                                            Icon { kind: IconKind::Server, size: 15 }
+                                            span { " Server Sync" }
+                                        }
                                     }
                                 }
                                 tbody {

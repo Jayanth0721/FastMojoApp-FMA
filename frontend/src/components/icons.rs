@@ -73,12 +73,99 @@ pub enum IconKind {
     Share,
 }
 
+fn isometric_asset(kind: IconKind) -> Option<Asset> {
+    match kind {
+        IconKind::Home => Some(asset!("/assets/icons/home.png")),
+        IconKind::Media => Some(asset!("/assets/icons/media.png")),
+        IconKind::Convert => Some(asset!("/assets/icons/convert.png")),
+        IconKind::Vault => Some(asset!("/assets/icons/vault.png")),
+        IconKind::Settings => Some(asset!("/assets/icons/settings.png")),
+        IconKind::Sun => Some(asset!("/assets/icons/sun.png")),
+        IconKind::Moon => Some(asset!("/assets/icons/moon.png")),
+        IconKind::Upload => Some(asset!("/assets/icons/upload.png")),
+        IconKind::Download => Some(asset!("/assets/icons/download.png")),
+        IconKind::Trash => Some(asset!("/assets/icons/trash.png")),
+        IconKind::Edit => Some(asset!("/assets/icons/edit.png")),
+        IconKind::Folder => Some(asset!("/assets/icons/folder.png")),
+        IconKind::File => Some(asset!("/assets/icons/file.png")),
+        IconKind::Search => Some(asset!("/assets/icons/search.png")),
+        IconKind::Play => Some(asset!("/assets/icons/play.png")),
+        IconKind::Music => Some(asset!("/assets/icons/music.png")),
+        IconKind::Image => Some(asset!("/assets/icons/image.png")),
+        IconKind::Grid => Some(asset!("/assets/icons/grid.png")),
+        IconKind::List => Some(asset!("/assets/icons/list.png")),
+        IconKind::Check => Some(asset!("/assets/icons/check.png")),
+        IconKind::Alert => Some(asset!("/assets/icons/alert.png")),
+        IconKind::Close => Some(asset!("/assets/icons/close.png")),
+        IconKind::Plus => Some(asset!("/assets/icons/plus.png")),
+        IconKind::Refresh => Some(asset!("/assets/icons/refresh.png")),
+        IconKind::Graph => Some(asset!("/assets/icons/graph.png")),
+        IconKind::Link => Some(asset!("/assets/icons/link.png")),
+        IconKind::ZoomIn => Some(asset!("/assets/icons/zoom_in.png")),
+        IconKind::ZoomOut => Some(asset!("/assets/icons/zoom_out.png")),
+        IconKind::Rotate => Some(asset!("/assets/icons/rotate.png")),
+        IconKind::ChevronLeft => Some(asset!("/assets/icons/chevron_left.png")),
+        IconKind::ChevronRight => Some(asset!("/assets/icons/chevron_right.png")),
+        IconKind::Save => Some(asset!("/assets/icons/save.png")),
+        IconKind::Menu => Some(asset!("/assets/icons/menu.png")),
+        IconKind::ArrowUpRight => Some(asset!("/assets/icons/arrow_up_right.png")),
+        IconKind::Eye => Some(asset!("/assets/icons/eye.png")),
+        IconKind::Split => Some(asset!("/assets/icons/split.png")),
+        IconKind::Lock => Some(asset!("/assets/icons/lock.png")),
+        IconKind::Unlock => Some(asset!("/assets/icons/unlock.png")),
+        IconKind::Volume => Some(asset!("/assets/icons/volume.png")),
+        IconKind::VolumeMute => Some(asset!("/assets/icons/volume_mute.png")),
+        IconKind::Subtitles => Some(asset!("/assets/icons/subtitles.png")),
+        IconKind::Camera => Some(asset!("/assets/icons/camera.png")),
+        IconKind::Sliders => Some(asset!("/assets/icons/sliders.png")),
+        IconKind::Pause => Some(asset!("/assets/icons/pause.png")),
+        IconKind::Maximize => Some(asset!("/assets/icons/maximize.png")),
+        IconKind::Minimize => Some(asset!("/assets/icons/minimize.png")),
+        IconKind::AspectRatio => Some(asset!("/assets/icons/aspect_ratio.png")),
+        IconKind::FlipHorizontal => Some(asset!("/assets/icons/flip_horizontal.png")),
+        IconKind::Repeat => Some(asset!("/assets/icons/repeat.png")),
+        IconKind::Keyboard => Some(asset!("/assets/icons/keyboard.png")),
+        IconKind::InfoCircle => Some(asset!("/assets/icons/info_circle.png")),
+        IconKind::Speedometer => Some(asset!("/assets/icons/speedometer.png")),
+        IconKind::Server => Some(asset!("/assets/icons/server.png")),
+        IconKind::Cloud => Some(asset!("/assets/icons/server.png")),
+        IconKind::Shuffle => Some(asset!("/assets/icons/shuffle.png")),
+        IconKind::Playlist => Some(asset!("/assets/icons/playlist.png")),
+        IconKind::Grip => Some(asset!("/assets/icons/grip.png")),
+        IconKind::ArrowUp => Some(asset!("/assets/icons/arrow_up.png")),
+        IconKind::ArrowDown => Some(asset!("/assets/icons/arrow_down.png")),
+        IconKind::Video => Some(asset!("/assets/icons/video.png")),
+        IconKind::Archive => Some(asset!("/assets/icons/archive.png")),
+        IconKind::Layers => Some(asset!("/assets/icons/layers.png")),
+        IconKind::Share => Some(asset!("/assets/icons/share.png")),
+        _ => None,
+    }
+}
+
 #[component]
 pub fn Icon(
     kind: IconKind,
     #[props(default = 18)] size: u32,
     #[props(default = String::new())] class: String,
 ) -> Element {
+    if let Some(img_asset) = isometric_asset(kind) {
+        let img_class = if class.is_empty() {
+            "ui-icon ui-icon-img".to_string()
+        } else {
+            format!("ui-icon ui-icon-img {class}")
+        };
+        return rsx! {
+            img {
+                class: "{img_class}",
+                src: "{img_asset}",
+                width: "{size}",
+                height: "{size}",
+                alt: "",
+                "aria-hidden": "true",
+            }
+        };
+    }
+
     let svg_class = if class.is_empty() {
         "ui-icon".to_string()
     } else {

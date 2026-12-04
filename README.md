@@ -6,6 +6,16 @@ A fast, offline-first desktop and web productivity suite uniting a **File & All-
 
 ---
 
+## ⬇️ Quick Download
+
+| Platform | Package / Mode | How to Launch |
+| :--- | :--- | :--- |
+| **Windows (Standalone App)** | `FastMojoApp.exe` *(zero-terminal desktop bundle)* | Build locally via `build_windows_exe.ps1` → run `dist\FastMojoApp\FastMojoApp.exe` (or grab from [GitHub Releases](https://github.com/Jayanth0721/FastMojoApp-FMA/releases)) |
+| **Web / Home LAN Server** | FastAPI + Dioxus WASM | Run `launch_web.bat` (or `uv run uvicorn app:app --host 0.0.0.0 --port 8000`) |
+| **Android / iOS (Mobile)** | Responsive Web / LAN App | Open `http://<your-PC-IP>:8000` in mobile browser → **Add to Home Screen** |
+
+---
+
 ## 📖 Project Evolution: From `3in1.py` to `FastMojoApp (FMA)`
 
 FastMojoApp grew out of a simple goal: replace three separate everyday desktop tools with one clean, private local app.
@@ -154,6 +164,62 @@ FastMojoApp-FMA/
 ├── converted/                   # Converted documents & PDF exports
 └── vault/                       # Markdown, plain-text & quick notes storage
 ```
+
+---
+
+## 💻 Platform Software & Downloads
+
+### Desktop & Mobile Targets
+- **Windows (`.exe` Standalone — No Terminal)**:
+  - Run `powershell -ExecutionPolicy Bypass -File build_windows_exe.ps1` to generate `dist\FastMojoApp\FastMojoApp.exe` with custom icon, bundled `ffmpeg.exe`/`ffprobe.exe`, and embedded Dioxus WASM UI.
+  - Alternatively, use `launch_desktop.bat` (`uv run python desktop.py`).
+- **Linux / macOS (Source / `.sh`)**:
+  - Install Python 3.12+ & `uv` (`https://docs.astral.sh/uv/`), then run:
+    ```bash
+    uv sync && uv run uvicorn app:app --host 127.0.0.1 --port 8000
+    ```
+- **Android / iOS**:
+  - Connects cleanly as a **Web / LAN Companion** to your PC server (`--host 0.0.0.0 --port 8000`) so heavy FFmpeg, PyMuPDF, and OCR jobs run on your PC without draining phone battery or storage.
+
+### Optional Companion Software (For Extra Formats & AI)
+| Tool | Purpose | Download |
+| :--- | :--- | :--- |
+| **FFmpeg & FFprobe** | Video/audio conversion, lossless clip trim, multi-audio track switching | [ffmpeg.org/download](https://ffmpeg.org/download.html) |
+| **LibreOffice** | High-fidelity `DOCX / PPTX → PDF` conversion (optional on Windows if MS Office is absent) | [libreoffice.org](https://www.libreoffice.org/download/download-libreoffice/) |
+| **Tesseract OCR** | Cross-platform OCR fallback (Windows already uses built-in WinRT OCR) | [github.com/tesseract-ocr](https://github.com/tesseract-ocr/tesseract) |
+| **Ollama** | Optional local AI RAG chat inside Knowledge Vault | [ollama.com/download](https://ollama.com/download) |
+
+---
+
+## 📺 Android TV Connection, Installation & Screen Casting Guide
+
+### Option A — Connect Android TV Directly via Home Wi-Fi (Recommended)
+1. **Start FastMojoApp on your PC** listening on your local network:
+   ```bash
+   uv run uvicorn app:app --host 0.0.0.0 --port 8000
+   ```
+   *(If Windows Defender Firewall prompts, allow access on **Private Networks**.)*
+2. **Find your PC's local IP address** (run `ipconfig` in PowerShell → look for `IPv4 Address`, e.g. `192.168.1.25`).
+3. **On your Android TV**, install a TV web browser from the Google Play Store (**TV Bro** or **BrowseHere**).
+4. Open `http://192.168.1.25:8000` in the TV browser and bookmark it — you can now stream your movies, photos, and PDFs directly on your TV!
+
+### Option B — Screen Casting from Laptop or Mobile to TV
+- **From Windows Laptop**:
+  - Press **`Win + K`** to cast your screen wirelessly to any Miracast-enabled TV, **or**
+  - Open FastMojoApp in **Chrome / Edge** → click **`⋮` → Cast, save, and share → Cast…** → select your Chromecast / Android TV.
+- **From Android Mobile**:
+  - Swipe down Quick Settings → tap **Cast / Smart View / Screen Cast** → choose your Android TV (or open FastMojoApp in Chrome and cast the tab).
+
+---
+
+## ⭐ Like FastMojoApp? Give It a Star!
+
+If you find FastMojoApp useful:
+- **In-App Rating**: Open **Settings → Rate & Support FastMojoApp** to leave a local `1–5 ★` rating anytime.
+- **Star on GitHub**: Click **⭐ Star** at the top-right of [github.com/Jayanth0721/FastMojoApp-FMA](https://github.com/Jayanth0721/FastMojoApp-FMA).
+- **Don't have a GitHub account yet?**
+  1. Create a free account in ~1 minute at [github.com/signup](https://github.com/signup).
+  2. Visit [FastMojoApp-FMA](https://github.com/Jayanth0721/FastMojoApp-FMA) and click **⭐ Star**.
 
 ---
 

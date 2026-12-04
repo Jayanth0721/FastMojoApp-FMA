@@ -689,6 +689,8 @@ pub struct AppSettings {
     pub ollama_model: String,
     #[serde(default)]
     pub media_language: String,
+    #[serde(default)]
+    pub app_rating: u8,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

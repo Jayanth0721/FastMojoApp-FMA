@@ -28,6 +28,7 @@ pub fn Settings() -> Element {
     let mut ollama_url = use_signal(|| "http://127.0.0.1:11434".to_string());
     let mut ollama_model = use_signal(|| "llama3.2".to_string());
     let mut media_language = use_signal(String::new);
+    let mut app_rating = use_signal(|| 0u8);
     let mut saving_prefs = use_signal(|| false);
     let backup_url = api.backup_export_url();
     let api_prefs = api.clone();
@@ -50,6 +51,7 @@ pub fn Settings() -> Element {
                         ollama_model.set(s.ollama_model);
                     }
                     media_language.set(s.media_language);
+                    app_rating.set(s.app_rating);
                 }
             });
         }
@@ -518,6 +520,67 @@ pub fn Settings() -> Element {
                                 },
                                 if saving_prefs() { "Saving…" } else { "Save Preferences" }
                             }
+                        }
+                    }
+                }
+
+                section { class: "settings-card",
+                    div { class: "setting-header-row",
+                        div {
+                            h2 { "Rate & Support FastMojoApp" }
+                            p { "Enjoying FastMojoApp? Save a quick star rating locally or star the repository on GitHub." }
+                        }
+                        if app_rating() > 0 {
+                            span { class: "badge badge-success", "Your Rating: {app_rating()}/5 ★" }
+                        }
+                    }
+
+                    div { class: "stack-gap-sm", style: "margin-top: 12px;",
+                        div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap;",
+                            for star in 1u8..=5u8 {
+                                {
+                                    let is_lit = app_rating() >= star;
+                                    let api_rate = api_prefs.clone();
+                                    rsx! {
+                                        button {
+                                            key: "rate-{star}",
+                                            class: if is_lit { "button primary sm" } else { "button secondary sm" },
+                                            title: "Rate {star} out of 5 stars",
+                                            onclick: move |_| {
+                                                app_rating.set(star);
+                                                let api = api_rate.clone();
+                                                spawn(async move {
+                                                    let patch = serde_json::json!({ "app_rating": star });
+                                                    match api.patch_settings(&patch).await {
+                                                        Ok(_) => toast.success(format!("Thanks for rating FastMojoApp {star}/5 ★!")),
+                                                        Err(err) => toast.error(err),
+                                                    }
+                                                });
+                                            },
+                                            "{star} ★"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        div { style: "display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 6px;",
+                            a {
+                                class: "button primary sm",
+                                href: "https://github.com/Jayanth0721/FastMojoApp-FMA",
+                                target: "_blank",
+                                rel: "noopener noreferrer",
+                                "⭐ Star on GitHub"
+                            }
+                            a {
+                                class: "button secondary sm",
+                                href: "https://github.com/signup",
+                                target: "_blank",
+                                rel: "noopener noreferrer",
+                                "No GitHub Account? Sign Up Free"
+                            }
+                        }
+                        p { class: "muted",
+                            "New to GitHub? 1) Click 'Sign Up Free' (takes ~1 minute with email), then 2) open the repo link and click the ⭐ Star button at the top right."
                         }
                     }
                 }

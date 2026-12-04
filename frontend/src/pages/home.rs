@@ -297,7 +297,7 @@ pub fn Home() -> Element {
                                     },
                                 }
                                 div { class: "quick-drop-content",
-                                    Icon { kind: IconKind::Upload, size: 30 }
+                                    Icon { kind: IconKind::Download, size: 30 }
                                     div { class: "quick-drop-prompt",
                                         strong { "Drop a file or click to convert" }
                                         span { "PDF, DOCX, PNG, MP4, MKV, MP3, XLSX" }
