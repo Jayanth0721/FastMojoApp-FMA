@@ -50,6 +50,32 @@ impl ApiClient {
         self.url(&format!("/uploads/{}", encode_uri_component(filename)))
     }
 
+    pub fn media_url_with_track(&self, filename: &str, audio_track: Option<usize>) -> String {
+        match audio_track {
+            Some(idx) if idx > 0 => self.url(&format!(
+                "/uploads/{}?audio_track={idx}",
+                encode_uri_component(filename)
+            )),
+            _ => self.media_url(filename),
+        }
+    }
+
+    pub async fn get_media_tracks(&self, filename: &str) -> Result<Vec<MediaAudioTrack>, String> {
+        let url = self.url(&format!("/api/media/tracks/{}", encode_uri_component(filename)));
+        let resp = self
+            .client
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        let parsed: MediaTracksResponse =
+            resp.json().await.map_err(|e| format!("JSON parse error: {e}"))?;
+        Ok(parsed.tracks)
+    }
+
     pub fn convert_download_url(&self, filename: &str) -> String {
         self.url(&format!(
             "/api/convert/download/{}",

@@ -20,6 +20,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "default_export_fmt": "html",
     "ollama_url": "http://127.0.0.1:11434",
     "ollama_model": "llama3.2",
+    "media_language": "",
 }
 
 _DB_LOCK = threading.Lock()

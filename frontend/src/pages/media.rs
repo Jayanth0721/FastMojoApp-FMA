@@ -1,5 +1,6 @@
 use dioxus::prelude::*;
 
+use crate::api::types::MediaAudioTrack;
 use crate::api::{use_api_client, MediaFile, MediaListResponse};
 use crate::app::{HandoffState, Route};
 use crate::components::blueprint::{BlueprintGraphic, BlueprintKind};
@@ -1308,6 +1309,39 @@ fn FilterTab(label: &'static str, count: usize, active: bool, onclick: EventHand
     }
 }
 
+fn match_preferred_audio_track(tracks: &[MediaAudioTrack], pref: &str) -> Option<usize> {
+    let p = pref.trim().to_lowercase();
+    if p.is_empty() || tracks.is_empty() {
+        return None;
+    }
+    let aliases: &[&str] = match p.as_str() {
+        "en" | "eng" | "english" => &["en", "eng", "english"],
+        "hi" | "hin" | "hindi" => &["hi", "hin", "hindi"],
+        "te" | "tel" | "telugu" => &["te", "tel", "telugu"],
+        "ta" | "tam" | "tamil" => &["ta", "tam", "tamil"],
+        "ml" | "mal" | "malayalam" => &["ml", "mal", "malayalam"],
+        "kn" | "kan" | "kannada" => &["kn", "kan", "kannada"],
+        "ja" | "jpn" | "japanese" => &["ja", "jpn", "japanese"],
+        "ko" | "kor" | "korean" => &["ko", "kor", "korean"],
+        "es" | "spa" | "spanish" => &["es", "spa", "spanish"],
+        "fr" | "fre" | "fra" | "french" => &["fr", "fre", "fra", "french"],
+        "de" | "deu" | "ger" | "german" => &["de", "deu", "ger", "german"],
+        "zh" | "zho" | "chi" | "chinese" => &["zh", "zho", "chi", "chinese"],
+        _ => &[],
+    };
+    for tr in tracks {
+        let lang = tr.language.trim().to_lowercase();
+        let title = tr.title.trim().to_lowercase();
+        if lang == p || title.contains(&p) {
+            return Some(tr.audio_index);
+        }
+        if !aliases.is_empty() && aliases.iter().any(|a| lang == *a || title.contains(a)) {
+            return Some(tr.audio_index);
+        }
+    }
+    None
+}
+
 #[component]
 fn MediaPlayerModal(
     item: ActivePlayItem,
@@ -1373,6 +1407,12 @@ fn MediaPlayerModal(
     let mut trim_busy = use_signal(|| false);
     let mut trim_result = use_signal(|| None::<String>);
 
+    // Multi-Audio Language Track State
+    let mut audio_tracks = use_signal(Vec::<MediaAudioTrack>::new);
+    let mut selected_audio_track = use_signal(|| None::<usize>);
+    let mut preferred_language = use_signal(String::new);
+    let mut resume_time_after_switch = use_signal(|| None::<f64>);
+
     // Image Viewer & Inspector State
     let mut zoom = use_signal(|| 1.0_f64);
     let mut photo_edit_open = use_signal(|| false);
@@ -1400,11 +1440,36 @@ fn MediaPlayerModal(
         None
     };
     let item_name_sync = filename.clone();
+    let api_tracks = api.clone();
     use_effect(use_reactive((&item_name_sync, &mod_stamp_sec), move |(cur_name, mod_sec)| {
-        rename_draft.set(cur_name);
+        rename_draft.set(cur_name.clone());
         renaming_info.set(false);
         confirm_delete.set(false);
         share_feedback.set(None);
+        audio_tracks.set(Vec::new());
+        selected_audio_track.set(None);
+        if is_local && is_video {
+            let api = api_tracks.clone();
+            let track_file = cur_name.clone();
+            spawn(async move {
+                let pref = match api.get_settings().await {
+                    Ok(s) => {
+                        preferred_language.set(s.media_language.clone());
+                        s.media_language
+                    }
+                    Err(_) => preferred_language.read().clone(),
+                };
+                if let Ok(tracks) = api.get_media_tracks(&track_file).await {
+                    let matched = match_preferred_audio_track(&tracks, &pref);
+                    if let Some(idx) = matched {
+                        selected_audio_track.set(Some(idx));
+                    } else if !tracks.is_empty() {
+                        selected_audio_track.set(Some(0));
+                    }
+                    audio_tracks.set(tracks);
+                }
+            });
+        }
         if let Some(d) = init_dims.clone() {
             photo_dims.set(d);
         }
@@ -2015,18 +2080,34 @@ fn MediaPlayerModal(
                             }
                         },
 
-                        video {
-                            key: "{url}",
-                            src: "{url}",
-                            autoplay: true,
-                            loop: loop_mode() || repeat_mode() == "one",
-                            class: "player-video",
-                            style: "object-fit: {video_object_fit}; {video_aspect_style} filter: {filter_style}; transform: {transform_style}; transition: transform 200ms ease, aspect-ratio 200ms ease;",
-                            onloadedmetadata: move |_| {
-                                spawn(async move {
-                                    let _ = document::eval("if (window.__fastmojo_player && window.__fastmojo_player.bindVideo) window.__fastmojo_player.bindVideo();");
-                                });
-                            },
+                        {
+                            let stream_url = if is_local && is_video {
+                                api.media_url_with_track(&filename, selected_audio_track())
+                            } else {
+                                url.clone()
+                            };
+                            rsx! {
+                                video {
+                                    key: "{stream_url}",
+                                    src: "{stream_url}",
+                                    autoplay: true,
+                                    loop: loop_mode() || repeat_mode() == "one",
+                                    class: "player-video",
+                                    style: "object-fit: {video_object_fit}; {video_aspect_style} filter: {filter_style}; transform: {transform_style}; transition: transform 200ms ease, aspect-ratio 200ms ease;",
+                                    onloadedmetadata: move |_| {
+                                        let seek_back = resume_time_after_switch();
+                                        if seek_back.is_some() {
+                                            resume_time_after_switch.set(None);
+                                        }
+                                        spawn(async move {
+                                            if let Some(t) = seek_back {
+                                                let _ = document::eval(&format!(
+                                                    "let v = document.querySelector('.player-video'); if (v && {t} > 0) v.currentTime = {t};"
+                                                ));
+                                            }
+                                            let _ = document::eval("if (window.__fastmojo_player && window.__fastmojo_player.bindVideo) window.__fastmojo_player.bindVideo();");
+                                        });
+                                    },
                             oncanplay: move |_| {
                                 spawn(async move {
                                     let _ = document::eval("if (window.__fastmojo_player && window.__fastmojo_player.bindScrubber) window.__fastmojo_player.bindScrubber();");
@@ -2057,6 +2138,8 @@ fn MediaPlayerModal(
                                     }
                                 }
                             },
+                        }
+                            }
                         }
 
                         // Screen Lock Shield (100% transparent, 0 quality loss, unlock at bottom)
@@ -2415,6 +2498,78 @@ fn MediaPlayerModal(
                                 }
 
                                 div { class: "theatre-pill-row",
+                                    // Audio Language Track Switcher
+                                    if !audio_tracks.read().is_empty() {
+                                        div { class: "speed-selector-group",
+                                            title: "Audio Language Track",
+                                            Icon { kind: IconKind::Volume, size: 14 }
+                                            select {
+                                                class: "speed-select-native",
+                                                value: "{selected_audio_track().unwrap_or(0)}",
+                                                onchange: move |e| {
+                                                    if let Ok(idx) = e.value().parse::<usize>() {
+                                                        spawn(async move {
+                                                            let mut ev = document::eval("let v = document.querySelector('.player-video'); dioxus.send(v ? v.currentTime : 0);");
+                                                            if let Ok(t) = ev.recv::<f64>().await {
+                                                                resume_time_after_switch.set(Some(t));
+                                                            }
+                                                            selected_audio_track.set(Some(idx));
+                                                        });
+                                                    }
+                                                },
+                                                for tr in audio_tracks.read().iter() {
+                                                    {
+                                                        let label = if tr.title.is_empty() {
+                                                            format!("{} ({})", tr.language.to_uppercase(), tr.codec)
+                                                        } else {
+                                                            format!("{} • {}", tr.language.to_uppercase(), tr.title)
+                                                        };
+                                                        rsx! {
+                                                            option { key: "aud-{tr.audio_index}", value: "{tr.audio_index}", "{label}" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        {
+                                            let active_idx = selected_audio_track().unwrap_or(0);
+                                            let active_lang = audio_tracks
+                                                .read()
+                                                .iter()
+                                                .find(|t| t.audio_index == active_idx)
+                                                .map(|t| t.language.clone())
+                                                .unwrap_or_default();
+                                            let show_set_default = !active_lang.is_empty() && active_lang != "und";
+                                            let is_already_pref = !preferred_language.read().is_empty()
+                                                && preferred_language.read().eq_ignore_ascii_case(&active_lang);
+                                            let api_pref = api.clone();
+                                            rsx! {
+                                                if show_set_default {
+                                                    button {
+                                                        class: if is_already_pref { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                        title: "Set this language as your default media audio preference",
+                                                        onclick: move |_| {
+                                                            let api = api_pref.clone();
+                                                            let lang_save = active_lang.clone();
+                                                            spawn(async move {
+                                                                let patch = serde_json::json!({ "media_language": lang_save });
+                                                                match api.patch_settings(&patch).await {
+                                                                    Ok(_) => {
+                                                                        preferred_language.set(lang_save.clone());
+                                                                        toast.success(format!("Default media language set to {}", lang_save.to_uppercase()));
+                                                                    }
+                                                                    Err(err) => toast.error(err),
+                                                                }
+                                                            });
+                                                        },
+                                                        span {
+                                                            if is_already_pref { "Default: {active_lang.to_uppercase()}" } else { "Set Default" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                     // Speed Selector
                                     div { class: "speed-selector-group",
                                         Icon { kind: IconKind::Speedometer, size: 14 }

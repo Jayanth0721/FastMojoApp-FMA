@@ -320,6 +320,47 @@ class FastMojoAppTests(unittest.TestCase):
         self.assertEqual(ai.status_code, 200)
         self.assertIn("answer", ai.json())
 
+    def test_media_audio_tracks_and_language_pref(self) -> None:
+        import shutil
+        import subprocess
+
+        # Persist media_language preference via /api/settings
+        res = self.client.patch("/api/settings", json={"media_language": "hin"})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(self.client.get("/api/settings").json()["media_language"], "hin")
+
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if not ffmpeg_bin:
+            return
+        multi_mp4 = self.upload_dir / "dual_audio.mp4"
+        subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-f", "lavfi", "-i", "color=c=black:s=64x64:d=0.5",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=0.5",
+                "-f", "lavfi", "-i", "sine=frequency=880:duration=0.5",
+                "-map", "0:v:0", "-map", "1:a:0", "-map", "2:a:0",
+                "-metadata:s:a:0", "language=eng",
+                "-metadata:s:a:1", "language=hin",
+                "-c:v", "libx264", "-c:a", "aac", "-shortest",
+                str(multi_mp4),
+            ],
+            capture_output=True,
+            check=True,
+        )
+        tracks_res = self.client.get("/api/media/tracks/dual_audio.mp4")
+        self.assertEqual(tracks_res.status_code, 200)
+        tracks = tracks_res.json()["tracks"]
+        self.assertEqual(len(tracks), 2)
+        self.assertEqual(tracks[0]["language"], "eng")
+        self.assertEqual(tracks[1]["language"], "hin")
+
+        # Streaming track 1 remuxes & serves valid MP4 bytes
+        stream_res = self.client.get("/uploads/dual_audio.mp4", params={"audio_track": 1})
+        self.assertEqual(stream_res.status_code, 200)
+        self.assertGreater(len(stream_res.content), 100)
+
     def test_convert_validation_and_traversal_guard(self) -> None:
         bad = self.client.post(
             "/api/convert",

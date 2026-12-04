@@ -6,6 +6,7 @@ from backend.services.media import (
     build_media_response,
     delete_media_file,
     list_media_files,
+    probe_audio_tracks,
     rename_media_file,
     save_uploaded_media,
     trim_media_clip,
@@ -25,9 +26,14 @@ def list_media() -> dict:
     return list_media_files()
 
 
+@router.get("/api/media/tracks/{filename}")
+def get_media_tracks(filename: str) -> dict:
+    return {"filename": filename, "tracks": probe_audio_tracks(filename)}
+
+
 @router.get("/uploads/{filename}")
-def serve_media(filename: str, request: Request):
-    return build_media_response(filename, request)
+def serve_media(filename: str, request: Request, audio_track: int | None = None):
+    return build_media_response(filename, request, audio_track=audio_track)
 
 
 @router.delete("/api/media/delete/{filename}")

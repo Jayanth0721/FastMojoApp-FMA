@@ -2,6 +2,7 @@
 
 import mimetypes
 import re
+import shutil
 import subprocess
 from functools import lru_cache
 from pathlib import Path
@@ -264,17 +265,98 @@ def rename_media_file(old_name: str, new_name: str) -> tuple[str, str]:
     return clean_old, clean_new
 
 
-def build_media_response(filename: str, request: Request) -> StreamingResponse | FileResponse:
-    """Serve a media file with HTTP byte-range support and accurate MIME type."""
+def probe_audio_tracks(filename: str) -> list[dict[str, Any]]:
+    """Return audio stream metadata (index, language, title, codec, channels) via ffprobe."""
     clean_name = safe_filename(filename)
     file_path = safe_resolve(UPLOAD_DIR, clean_name)
     if not file_path.exists() or not file_path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
+    if not has_ffprobe():
+        return []
+    try:
+        import json
 
-    media_type, _ = mimetypes.guess_type(str(file_path))
-    media_type = media_type or "application/octet-stream"
+        probe = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "a",
+                "-show_entries",
+                "stream=index,codec_name,channels:stream_tags=language,title",
+                "-of",
+                "json",
+                str(file_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            check=False,
+        )
+        data = json.loads(probe.stdout or "{}")
+        tracks: list[dict[str, Any]] = []
+        for audio_idx, st in enumerate(data.get("streams") or []):
+            tags = st.get("tags") or {}
+            lang = str(tags.get("language") or tags.get("LANGUAGE") or "").strip()
+            title = str(tags.get("title") or tags.get("TITLE") or "").strip()
+            codec = str(st.get("codec_name") or "").upper()
+            channels = int(st.get("channels") or 0)
+            tracks.append({
+                "audio_index": audio_idx,
+                "stream_index": int(st.get("index") or audio_idx),
+                "language": lang or "und",
+                "title": title,
+                "codec": codec,
+                "channels": channels,
+            })
+        return tracks
+    except Exception:
+        return []
+
+
+def _ensure_audio_track_mp4(file_path: Path, audio_track: int) -> Path:
+    """Remux a specific audio stream index into a cached fast-start MP4 for browser playback."""
+    cache_dir = UPLOAD_DIR / ".track_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cached = cache_dir / f"{file_path.stem}.a{audio_track}.mp4"
+    if cached.exists() and cached.stat().st_mtime >= file_path.stat().st_mtime and cached.stat().st_size > 0:
+        return cached
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        raise HTTPException(status_code=503, detail="ffmpeg is required to switch audio tracks")
+
+    cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-i",
+        str(file_path),
+        "-map",
+        "0:v:0?",
+        "-map",
+        f"0:a:{audio_track}",
+        "-c:v",
+        "copy",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        "-movflags",
+        "+faststart",
+        str(cached),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
+    if proc.returncode != 0 or not cached.exists() or cached.stat().st_size == 0:
+        cached.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=f"Unable to select audio track {audio_track}")
+    return cached
+
+
+def _serve_file_with_ranges(
+    file_path: Path, media_type: str, request: Request
+) -> StreamingResponse | FileResponse:
     file_size = file_path.stat().st_size
-
     range_header = request.headers.get("range")
     if range_header:
         match = re.match(r"bytes=(\d+)-(\d*)", range_header)
@@ -314,6 +396,24 @@ def build_media_response(filename: str, request: Request) -> StreamingResponse |
         media_type=media_type,
         headers={"Accept-Ranges": "bytes"},
     )
+
+
+def build_media_response(
+    filename: str, request: Request, audio_track: int | None = None
+) -> StreamingResponse | FileResponse:
+    """Serve a media file (or selected audio track) with HTTP byte-range support."""
+    clean_name = safe_filename(filename)
+    file_path = safe_resolve(UPLOAD_DIR, clean_name)
+    if not file_path.exists() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+
+    if audio_track is not None and audio_track > 0:
+        cached = _ensure_audio_track_mp4(file_path, audio_track)
+        return _serve_file_with_ranges(cached, "video/mp4", request)
+
+    media_type, _ = mimetypes.guess_type(str(file_path))
+    media_type = media_type or "application/octet-stream"
+    return _serve_file_with_ranges(file_path, media_type, request)
 
 
 def trim_media_clip(

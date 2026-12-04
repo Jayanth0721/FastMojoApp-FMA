@@ -27,6 +27,7 @@ pub fn Settings() -> Element {
     let mut vault_autosave = use_signal(|| true);
     let mut ollama_url = use_signal(|| "http://127.0.0.1:11434".to_string());
     let mut ollama_model = use_signal(|| "llama3.2".to_string());
+    let mut media_language = use_signal(String::new);
     let mut saving_prefs = use_signal(|| false);
     let backup_url = api.backup_export_url();
     let api_prefs = api.clone();
@@ -48,6 +49,7 @@ pub fn Settings() -> Element {
                     if !s.ollama_model.is_empty() {
                         ollama_model.set(s.ollama_model);
                     }
+                    media_language.set(s.media_language);
                 }
             });
         }
@@ -469,6 +471,27 @@ pub fn Settings() -> Element {
                                 oninput: move |e| ollama_model.set(e.value()),
                             }
                         }
+                        div { class: "setting-row",
+                            label { class: "field-label", "Preferred Media Audio Language" }
+                            select {
+                                class: "field-input",
+                                value: "{media_language}",
+                                onchange: move |e| media_language.set(e.value()),
+                                option { value: "", "Auto (Default Track)" }
+                                option { value: "eng", "English (eng)" }
+                                option { value: "hin", "Hindi (hin)" }
+                                option { value: "tel", "Telugu (tel)" }
+                                option { value: "tam", "Tamil (tam)" }
+                                option { value: "mal", "Malayalam (mal)" }
+                                option { value: "kan", "Kannada (kan)" }
+                                option { value: "jpn", "Japanese (jpn)" }
+                                option { value: "kor", "Korean (kor)" }
+                                option { value: "spa", "Spanish (spa)" }
+                                option { value: "fre", "French (fre)" }
+                                option { value: "deu", "German (deu)" }
+                                option { value: "zho", "Chinese (zho)" }
+                            }
+                        }
                         div { style: "display: flex; justify-content: flex-end;",
                             button {
                                 class: "button secondary sm",
@@ -481,6 +504,7 @@ pub fn Settings() -> Element {
                                             "vault_autosave": vault_autosave(),
                                             "ollama_url": ollama_url(),
                                             "ollama_model": ollama_model(),
+                                            "media_language": media_language(),
                                         });
                                         saving_prefs.set(true);
                                         spawn(async move {

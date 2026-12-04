@@ -687,6 +687,29 @@ pub struct AppSettings {
     pub ollama_url: String,
     #[serde(default)]
     pub ollama_model: String,
+    #[serde(default)]
+    pub media_language: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MediaAudioTrack {
+    pub audio_index: usize,
+    pub stream_index: usize,
+    #[serde(default)]
+    pub language: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub codec: String,
+    #[serde(default)]
+    pub channels: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MediaTracksResponse {
+    pub filename: String,
+    #[serde(default)]
+    pub tracks: Vec<MediaAudioTrack>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
