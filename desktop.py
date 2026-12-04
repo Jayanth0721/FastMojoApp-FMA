@@ -4,12 +4,15 @@ Launches the FastAPI backend in a background thread and opens a native PyWebView
 """
 
 import os
+import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
 import urllib.error
 import urllib.request
+import webbrowser
 from pathlib import Path
 
 import uvicorn
@@ -75,19 +78,47 @@ def main() -> None:
         print("ERROR: FastAPI server failed to start within timeout.", file=sys.stderr)
         sys.exit(1)
 
-    print(f"FastMojoApp local backend ready on http://127.0.0.1:{port}/")
+    url = f"http://127.0.0.1:{port}/"
+    print(f"FastMojoApp local backend ready on {url}")
     print("Launching native desktop application window...")
 
-    window = webview.create_window(
-        "FastMojoApp - 3-in-1 Media, Converter & Vault",
-        f"http://127.0.0.1:{port}/",
-        width=1440,
-        height=900,
-        min_size=(960, 640),
-        resizable=True,
-        text_select=True,
-    )
-    webview.start(debug=False)
+    try:
+        webview.create_window(
+            "FastMojoApp - 3-in-1 Media, Converter & Vault",
+            url,
+            width=1440,
+            height=900,
+            min_size=(960, 640),
+            resizable=True,
+            text_select=True,
+        )
+        webview.start(debug=False)
+    except Exception as exc:
+        print(f"PyWebView unavailable ({exc}); launching browser app window...", file=sys.stderr)
+        _launch_app_window(url)
+
+
+def _launch_app_window(url: str) -> None:
+    """Fallback to Edge/Chrome --app mode (or default browser) if PyWebView cannot start."""
+    candidates = [
+        shutil.which("msedge"),
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        shutil.which("chrome"),
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    ]
+    for browser in candidates:
+        if browser and Path(browser).exists():
+            proc = subprocess.Popen([browser, f"--app={url}"])
+            proc.wait()
+            return
+    webbrowser.open(url)
+    try:
+        while True:
+            time.sleep(1.0)
+    except KeyboardInterrupt:
+        pass
 
 
 if __name__ == "__main__":
