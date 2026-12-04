@@ -1448,7 +1448,7 @@ fn MediaPlayerModal(
         share_feedback.set(None);
         audio_tracks.set(Vec::new());
         selected_audio_track.set(None);
-        if is_local && is_video {
+        if !is_local && is_video {
             let api = api_tracks.clone();
             let track_file = cur_name.clone();
             spawn(async move {
@@ -1462,7 +1462,11 @@ fn MediaPlayerModal(
                 if let Ok(tracks) = api.get_media_tracks(&track_file).await {
                     let matched = match_preferred_audio_track(&tracks, &pref);
                     if let Some(idx) = matched {
-                        selected_audio_track.set(Some(idx));
+                        if idx > 0 {
+                            selected_audio_track.set(Some(idx));
+                        } else {
+                            selected_audio_track.set(Some(0));
+                        }
                     } else if !tracks.is_empty() {
                         selected_audio_track.set(Some(0));
                     }
@@ -1762,6 +1766,7 @@ fn MediaPlayerModal(
                             self.syncScrubberUi(v.currentTime || 0, v.duration || 0);
                         };
                         v.onloadedmetadata = updateMeta;
+                        if (v.readyState >= 1) updateMeta();
                         v.ontimeupdate = function() {
                             self.syncScrubberUi(v.currentTime || 0, v.duration || 0);
                             if (v.videoWidth && v.videoHeight) updateMeta();
@@ -2081,7 +2086,7 @@ fn MediaPlayerModal(
                         },
 
                         {
-                            let stream_url = if is_local && is_video {
+                            let stream_url = if !is_local && is_video {
                                 api.media_url_with_track(&filename, selected_audio_track())
                             } else {
                                 url.clone()
@@ -2094,6 +2099,12 @@ fn MediaPlayerModal(
                                     loop: loop_mode() || repeat_mode() == "one",
                                     class: "player-video",
                                     style: "object-fit: {video_object_fit}; {video_aspect_style} filter: {filter_style}; transform: {transform_style}; transition: transform 200ms ease, aspect-ratio 200ms ease;",
+                                    onerror: move |_| {
+                                        if selected_audio_track().unwrap_or(0) > 0 {
+                                            selected_audio_track.set(Some(0));
+                                            toast.info("Selected audio track unavailable — playing default video audio");
+                                        }
+                                    },
                                     onloadedmetadata: move |_| {
                                         let seek_back = resume_time_after_switch();
                                         if seek_back.is_some() {
@@ -2440,229 +2451,244 @@ fn MediaPlayerModal(
                                 }
                             }
 
-                            // Tier 3: TV/Cinema Quick Pill Control Bar (Vanish completely when expanded!)
+                            // Tier 3: TV/Cinema Categorized Quick Pill Control Bar (Vanish completely when expanded!)
                             if !is_expanded() {
                                 div {
                                     id: "theatre-status-meta-bar",
                                     class: "theatre-status-meta-bar",
-                                div { class: "theatre-pill-row",
-                                    // Info Pill [ ℹ Info ]
-                                    button {
-                                        class: if drawer() == Some("details") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                        title: "Stream & File Info Inspector",
-                                        onclick: move |_| {
-                                            if drawer() == Some("details") { drawer.set(None); } else { drawer.set(Some("details")); }
-                                        },
-                                        Icon { kind: IconKind::InfoCircle, size: 15 }
-                                        span { "Info" }
-                                    }
-                                    // Audio & EQ Pill [ 🔊 Audio & EQ ]
-                                    button {
-                                        class: if drawer() == Some("audio_eq") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                        title: "5-Band Audio Equalizer & Audio Track Sync",
-                                        onclick: move |_| {
-                                            if drawer() == Some("audio_eq") { drawer.set(None); } else { drawer.set(Some("audio_eq")); }
-                                        },
-                                        Icon { kind: IconKind::Sliders, size: 15 }
-                                        span { "Audio & EQ" }
-                                    }
-                                    // Subtitles Pill [ 🗩 Subtitles ]
-                                    button {
-                                        class: if drawer() == Some("subtitles") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                        title: "Load Subtitles & Adjust Delay Slider",
-                                        onclick: move |_| {
-                                            if drawer() == Some("subtitles") { drawer.set(None); } else { drawer.set(Some("subtitles")); }
-                                        },
-                                        Icon { kind: IconKind::Subtitles, size: 15 }
-                                        span {
-                                            if let Some(sub) = sub_filename.read().as_ref() {
-                                                "Subtitles: {sub}"
-                                            } else {
-                                                "Subtitles"
+                                    div { class: "theatre-pill-row",
+                                        // Category 1: Audio & Subtitles
+                                        div { class: "theatre-pill-group",
+                                            span { class: "theatre-pill-group-label", "Audio & Subs" }
+                                            button {
+                                                class: if drawer() == Some("audio_eq") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                title: "5-Band Audio Equalizer & Audio Track Sync",
+                                                onclick: move |_| {
+                                                    if drawer() == Some("audio_eq") { drawer.set(None); } else { drawer.set(Some("audio_eq")); }
+                                                },
+                                                Icon { kind: IconKind::Sliders, size: 15 }
+                                                span { "Audio & EQ" }
+                                            }
+                                            button {
+                                                class: if drawer() == Some("subtitles") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                title: "Load Subtitles & Adjust Delay Slider",
+                                                onclick: move |_| {
+                                                    if drawer() == Some("subtitles") { drawer.set(None); } else { drawer.set(Some("subtitles")); }
+                                                },
+                                                Icon { kind: IconKind::Subtitles, size: 15 }
+                                                span {
+                                                    if let Some(sub) = sub_filename.read().as_ref() {
+                                                        "Subtitles: {sub}"
+                                                    } else {
+                                                        "Subtitles"
+                                                    }
+                                                }
+                                            }
+                                            if !audio_tracks.read().is_empty() {
+                                                div { class: "speed-selector-group",
+                                                    title: "Audio Language Track",
+                                                    Icon { kind: IconKind::Volume, size: 14 }
+                                                    select {
+                                                        class: "speed-select-native",
+                                                        value: "{selected_audio_track().unwrap_or(0)}",
+                                                        onchange: move |e| {
+                                                            if let Ok(idx) = e.value().parse::<usize>() {
+                                                                spawn(async move {
+                                                                    let mut ev = document::eval("let v = document.querySelector('.player-video'); dioxus.send(v ? v.currentTime : 0);");
+                                                                    if let Ok(t) = ev.recv::<f64>().await {
+                                                                        resume_time_after_switch.set(Some(t));
+                                                                    }
+                                                                    selected_audio_track.set(Some(idx));
+                                                                });
+                                                            }
+                                                        },
+                                                        for tr in audio_tracks.read().iter() {
+                                                            {
+                                                                let label = if tr.title.is_empty() {
+                                                                    format!("{} ({})", tr.language.to_uppercase(), tr.codec)
+                                                                } else {
+                                                                    format!("{} • {}", tr.language.to_uppercase(), tr.title)
+                                                                };
+                                                                rsx! {
+                                                                    option { key: "aud-{tr.audio_index}", value: "{tr.audio_index}", "{label}" }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                {
+                                                    let active_idx = selected_audio_track().unwrap_or(0);
+                                                    let active_lang = audio_tracks
+                                                        .read()
+                                                        .iter()
+                                                        .find(|t| t.audio_index == active_idx)
+                                                        .map(|t| t.language.clone())
+                                                        .unwrap_or_default();
+                                                    let show_set_default = !active_lang.is_empty() && active_lang != "und";
+                                                    let is_already_pref = !preferred_language.read().is_empty()
+                                                        && preferred_language.read().eq_ignore_ascii_case(&active_lang);
+                                                    let api_pref = api.clone();
+                                                    rsx! {
+                                                        if show_set_default {
+                                                            button {
+                                                                class: if is_already_pref { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                                title: "Set this language as your default media audio preference",
+                                                                onclick: move |_| {
+                                                                    let api = api_pref.clone();
+                                                                    let lang_save = active_lang.clone();
+                                                                    spawn(async move {
+                                                                        let patch = serde_json::json!({ "media_language": lang_save });
+                                                                        match api.patch_settings(&patch).await {
+                                                                            Ok(_) => {
+                                                                                preferred_language.set(lang_save.clone());
+                                                                                toast.success(format!("Default media language set to {}", lang_save.to_uppercase()));
+                                                                            }
+                                                                            Err(err) => toast.error(err),
+                                                                        }
+                                                                    });
+                                                                },
+                                                                span {
+                                                                    if is_already_pref { "Default: {active_lang.to_uppercase()}" } else { "Set Default" }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
-                                    }
-                                    // Queue Pill [ 📑 Queue ]
-                                    button {
-                                        class: if drawer() == Some("queue") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                        title: "Playback Queue & Playlist Reorder",
-                                        onclick: move |_| {
-                                            if drawer() == Some("queue") { drawer.set(None); } else { drawer.set(Some("queue")); }
-                                        },
-                                        Icon { kind: IconKind::Playlist, size: 15 }
-                                        span { "Queue ({queue.read().len()})" }
-                                    }
-                                    // Video Format & Specs Badge [ 🎦 Video: MP4 • 1080p ]
-                                    div { class: "theatre-pill-badge",
-                                        Icon { kind: IconKind::Media, size: 14 }
-                                        span { "Video: {ext_badge_text}" }
-                                        span { id: "theatre-live-resolution", style: "display: none;", "1080p" }
-                                        span { "• {size_badge_text}" }
+
+                                        // Category 2: Playback & Queue
+                                        div { class: "theatre-pill-group",
+                                            span { class: "theatre-pill-group-label", "Playback" }
+                                            div { class: "speed-selector-group",
+                                                Icon { kind: IconKind::Speedometer, size: 14 }
+                                                select {
+                                                    class: "speed-select-native",
+                                                    title: "Playback Speed",
+                                                    value: "{playback_rate()}",
+                                                    onchange: move |e| {
+                                                        if let Ok(rate) = e.value().parse::<f64>() {
+                                                            playback_rate.set(rate);
+                                                            spawn(async move {
+                                                                let _ = document::eval(&format!(
+                                                                    "let v = document.querySelector('.player-video'); if (v) v.playbackRate = {rate};"
+                                                                ));
+                                                            });
+                                                        }
+                                                    },
+                                                    option { value: "0.5", "0.5x" }
+                                                    option { value: "0.75", "0.75x" }
+                                                    option { value: "1.0", "1.0x" }
+                                                    option { value: "1.25", "1.25x" }
+                                                    option { value: "1.5", "1.5x" }
+                                                    option { value: "2.0", "2.0x" }
+                                                }
+                                            }
+                                            button {
+                                                class: if repeat_mode() != "off" { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                title: "Repeat Mode (Off / All / One)",
+                                                onclick: move |_| {
+                                                    let nxt = match repeat_mode().as_str() {
+                                                        "off" => "all",
+                                                        "all" => "one",
+                                                        _ => "off",
+                                                    };
+                                                    repeat_mode.set(nxt.to_string());
+                                                },
+                                                Icon { kind: IconKind::Repeat, size: 14 }
+                                                span {
+                                                    match repeat_mode().as_str() {
+                                                        "all" => "Repeat: All",
+                                                        "one" => "Repeat: 1",
+                                                        _ => "Repeat: Off",
+                                                    }
+                                                }
+                                            }
+                                            button {
+                                                class: if is_shuffle() { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                title: "Toggle Playlist Shuffle",
+                                                onclick: move |_| is_shuffle.set(!is_shuffle()),
+                                                Icon { kind: IconKind::Shuffle, size: 14 }
+                                                span { if is_shuffle() { "Shuffle: ON" } else { "Shuffle: OFF" } }
+                                            }
+                                            button {
+                                                class: if drawer() == Some("queue") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                title: "Playback Queue & Playlist Reorder",
+                                                onclick: move |_| {
+                                                    if drawer() == Some("queue") { drawer.set(None); } else { drawer.set(Some("queue")); }
+                                                },
+                                                Icon { kind: IconKind::Playlist, size: 15 }
+                                                span { "Queue ({queue.read().len()})" }
+                                            }
+                                        }
+
+                                        // Category 3: View & Screen
+                                        div { class: "theatre-pill-group",
+                                            span { class: "theatre-pill-group-label", "View" }
+                                            button {
+                                                class: "theatre-pill-btn",
+                                                title: "Rotate Screen 90° (R)",
+                                                onclick: move |_| rotation.set((rotation() + 90) % 360),
+                                                Icon { kind: IconKind::Rotate, size: 14 }
+                                                span { "{rotation()}°" }
+                                            }
+                                            button {
+                                                class: if mirror_mode() { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                title: "Mirror Video Horizontally",
+                                                onclick: move |_| mirror_mode.set(!mirror_mode()),
+                                                Icon { kind: IconKind::FlipHorizontal, size: 14 }
+                                                span { "Mirror" }
+                                            }
+                                            button {
+                                                class: if night_mode() { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                title: "Night Mode Eye Comfort",
+                                                onclick: move |_| night_mode.set(!night_mode()),
+                                                Icon { kind: IconKind::Moon, size: 14 }
+                                                span { "Night" }
+                                            }
+                                        }
+
+                                        // Category 4: Tools & File Info
+                                        div { class: "theatre-pill-group",
+                                            span { class: "theatre-pill-group-label", "Tools" }
+                                            button {
+                                                class: if drawer() == Some("trim") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                title: "Lossless Clip Trim (FFmpeg)",
+                                                onclick: move |_| {
+                                                    if drawer() == Some("trim") { drawer.set(None); } else { drawer.set(Some("trim")); }
+                                                },
+                                                Icon { kind: IconKind::Split, size: 14 }
+                                                span { "Trim" }
+                                            }
+                                            button {
+                                                class: if drawer() == Some("details") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                title: "Stream & File Info Inspector",
+                                                onclick: move |_| {
+                                                    if drawer() == Some("details") { drawer.set(None); } else { drawer.set(Some("details")); }
+                                                },
+                                                Icon { kind: IconKind::InfoCircle, size: 15 }
+                                                span { "Info" }
+                                            }
+                                            button {
+                                                class: if drawer() == Some("shortcuts") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                title: "Keyboard Shortcuts Guide (?)",
+                                                onclick: move |_| {
+                                                    if drawer() == Some("shortcuts") { drawer.set(None); } else { drawer.set(Some("shortcuts")); }
+                                                },
+                                                Icon { kind: IconKind::Keyboard, size: 14 }
+                                                span { "Keys" }
+                                            }
+                                            div { class: "theatre-pill-badge",
+                                                Icon { kind: IconKind::Media, size: 14 }
+                                                span { "Video: {ext_badge_text}" }
+                                                span { id: "theatre-live-resolution", style: "display: none;", "1080p" }
+                                                span { "• {size_badge_text}" }
+                                            }
+                                        }
                                     }
                                 }
-
-                                div { class: "theatre-pill-row",
-                                    // Audio Language Track Switcher
-                                    if !audio_tracks.read().is_empty() {
-                                        div { class: "speed-selector-group",
-                                            title: "Audio Language Track",
-                                            Icon { kind: IconKind::Volume, size: 14 }
-                                            select {
-                                                class: "speed-select-native",
-                                                value: "{selected_audio_track().unwrap_or(0)}",
-                                                onchange: move |e| {
-                                                    if let Ok(idx) = e.value().parse::<usize>() {
-                                                        spawn(async move {
-                                                            let mut ev = document::eval("let v = document.querySelector('.player-video'); dioxus.send(v ? v.currentTime : 0);");
-                                                            if let Ok(t) = ev.recv::<f64>().await {
-                                                                resume_time_after_switch.set(Some(t));
-                                                            }
-                                                            selected_audio_track.set(Some(idx));
-                                                        });
-                                                    }
-                                                },
-                                                for tr in audio_tracks.read().iter() {
-                                                    {
-                                                        let label = if tr.title.is_empty() {
-                                                            format!("{} ({})", tr.language.to_uppercase(), tr.codec)
-                                                        } else {
-                                                            format!("{} • {}", tr.language.to_uppercase(), tr.title)
-                                                        };
-                                                        rsx! {
-                                                            option { key: "aud-{tr.audio_index}", value: "{tr.audio_index}", "{label}" }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        {
-                                            let active_idx = selected_audio_track().unwrap_or(0);
-                                            let active_lang = audio_tracks
-                                                .read()
-                                                .iter()
-                                                .find(|t| t.audio_index == active_idx)
-                                                .map(|t| t.language.clone())
-                                                .unwrap_or_default();
-                                            let show_set_default = !active_lang.is_empty() && active_lang != "und";
-                                            let is_already_pref = !preferred_language.read().is_empty()
-                                                && preferred_language.read().eq_ignore_ascii_case(&active_lang);
-                                            let api_pref = api.clone();
-                                            rsx! {
-                                                if show_set_default {
-                                                    button {
-                                                        class: if is_already_pref { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                        title: "Set this language as your default media audio preference",
-                                                        onclick: move |_| {
-                                                            let api = api_pref.clone();
-                                                            let lang_save = active_lang.clone();
-                                                            spawn(async move {
-                                                                let patch = serde_json::json!({ "media_language": lang_save });
-                                                                match api.patch_settings(&patch).await {
-                                                                    Ok(_) => {
-                                                                        preferred_language.set(lang_save.clone());
-                                                                        toast.success(format!("Default media language set to {}", lang_save.to_uppercase()));
-                                                                    }
-                                                                    Err(err) => toast.error(err),
-                                                                }
-                                                            });
-                                                        },
-                                                        span {
-                                                            if is_already_pref { "Default: {active_lang.to_uppercase()}" } else { "Set Default" }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    // Speed Selector
-                                    div { class: "speed-selector-group",
-                                        Icon { kind: IconKind::Speedometer, size: 14 }
-                                        select {
-                                            class: "speed-select-native",
-                                            title: "Playback Speed",
-                                            value: "{playback_rate()}",
-                                            onchange: move |e| {
-                                                if let Ok(rate) = e.value().parse::<f64>() {
-                                                    playback_rate.set(rate);
-                                                    spawn(async move {
-                                                        let _ = document::eval(&format!(
-                                                            "let v = document.querySelector('.player-video'); if (v) v.playbackRate = {rate};"
-                                                        ));
-                                                    });
-                                                }
-                                            },
-                                            option { value: "0.5", "0.5x" }
-                                            option { value: "0.75", "0.75x" }
-                                            option { value: "1.0", "1.0x" }
-                                            option { value: "1.25", "1.25x" }
-                                            option { value: "1.5", "1.5x" }
-                                            option { value: "2.0", "2.0x" }
-                                        }
-                                    }
-                                    // Rotate 90°
-                                    button {
-                                        class: "theatre-pill-btn",
-                                        title: "Rotate Screen 90° (R)",
-                                        onclick: move |_| rotation.set((rotation() + 90) % 360),
-                                        Icon { kind: IconKind::Rotate, size: 14 }
-                                        span { "{rotation()}°" }
-                                    }
-                                    // Mirror Video
-                                    button {
-                                        class: if mirror_mode() { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                        title: "Mirror Video Horizontally",
-                                        onclick: move |_| mirror_mode.set(!mirror_mode()),
-                                        Icon { kind: IconKind::FlipHorizontal, size: 14 }
-                                        span { "Mirror" }
-                                    }
-                                    // Eye Comfort Night Mode
-                                    button {
-                                        class: if night_mode() { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                        title: "Night Mode Eye Comfort",
-                                        onclick: move |_| night_mode.set(!night_mode()),
-                                        Icon { kind: IconKind::Moon, size: 14 }
-                                        span { "Night" }
-                                    }
-                                    // Repeat Mode (Off, All, 1)
-                                    button {
-                                        class: if repeat_mode() != "off" { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                        title: "Repeat Mode (Off / All / One)",
-                                        onclick: move |_| {
-                                            let nxt = match repeat_mode().as_str() {
-                                                "off" => "all",
-                                                "all" => "one",
-                                                _ => "off",
-                                            };
-                                            repeat_mode.set(nxt.to_string());
-                                        },
-                                        Icon { kind: IconKind::Repeat, size: 14 }
-                                        span {
-                                            match repeat_mode().as_str() {
-                                                "all" => "Repeat: All",
-                                                "one" => "Repeat: 1",
-                                                _ => "Repeat: Off",
-                                            }
-                                        }
-                                    }
-                                    // Shuffle Mode
-                                    button {
-                                        class: if is_shuffle() { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                        title: "Toggle Playlist Shuffle",
-                                        onclick: move |_| is_shuffle.set(!is_shuffle()),
-                                        Icon { kind: IconKind::Shuffle, size: 14 }
-                                        span { if is_shuffle() { "Shuffle: ON" } else { "Shuffle: OFF" } }
-                                    }
-                                    // Lossless Clip Trim Toggle
-                                    button {
-                                        class: if drawer() == Some("trim") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                        title: "Lossless Clip Trim (FFmpeg)",
-                                        onclick: move |_| {
-                                            if drawer() == Some("trim") { drawer.set(None); } else { drawer.set(Some("trim")); }
-                                        },
-                                        Icon { kind: IconKind::Split, size: 14 }
-                                        span { "Trim" }
-                                    }
-                                    // Lossless FFmpeg Clip Trim Modal
+                            }
+            // Lossless FFmpeg Clip Trim Modal
             if drawer() == Some("trim") {
                 div {
                     class: "player-drawer-backdrop",
@@ -2803,21 +2829,7 @@ fn MediaPlayerModal(
                     }
                 }
             }
-
-            // Keyboard Shortcuts Modal Toggle
-                                    button {
-                                        class: if drawer() == Some("shortcuts") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                        title: "Keyboard Shortcuts Guide (?)",
-                                        onclick: move |_| {
-                                            if drawer() == Some("shortcuts") { drawer.set(None); } else { drawer.set(Some("shortcuts")); }
-                                        },
-                                        Icon { kind: IconKind::Keyboard, size: 14 }
-                                        span { "Keys" }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                }
                 }
             } else if is_audio {
                         div { class: "player-audio-stage",
