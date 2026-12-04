@@ -15,7 +15,13 @@ from pathlib import Path
 import uvicorn
 import webview
 
-BASE_DIR = Path(__file__).resolve().parent
+from app import app as fastapi_app
+
+BASE_DIR = (
+    Path(sys.executable).resolve().parent
+    if getattr(sys, "frozen", False)
+    else Path(__file__).resolve().parent
+)
 
 
 def find_free_port() -> int:
@@ -39,7 +45,11 @@ def get_preferred_port(preferred: int = 8000) -> int:
 
 def start_server(port: int) -> None:
     """Run the FastAPI uvicorn server in a daemon thread."""
-    uvicorn.run("app:app", host="127.0.0.1", port=port, log_level="warning")
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+    uvicorn.run(fastapi_app, host="127.0.0.1", port=port, log_level="warning", log_config=None)
 
 
 def wait_for_server(port: int, timeout: float = 30.0) -> bool:

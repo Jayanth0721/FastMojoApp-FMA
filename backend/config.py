@@ -6,9 +6,18 @@ from pathlib import Path
 from typing import Any
 from fastapi import HTTPException
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+BASE_DIR = (
+    Path(sys.executable).resolve().parent
+    if getattr(sys, "frozen", False)
+    else Path(__file__).resolve().parent.parent
+)
+BUNDLE_DIR = (
+    Path(getattr(sys, "_MEIPASS", BASE_DIR))
+    if getattr(sys, "frozen", False)
+    else BASE_DIR
+)
 WORKSPACE_CONFIG_PATH = BASE_DIR / "workspace_config.json"
-STATIC_DIR = BASE_DIR / "static"
+STATIC_DIR = BUNDLE_DIR / "static"
 UPLOAD_DIR = BASE_DIR / "uploads"
 CONVERT_DIR = BASE_DIR / "converted"
 VAULT_DIR = BASE_DIR / "vault"
@@ -21,9 +30,9 @@ WORKSPACE_PERMISSIONS: dict[str, bool] = {
     "knowledge_vault": True,
 }
 TARGET_WEB_DIR = (
-    BASE_DIR / "frontend" / "target" / "dx" / "fastmojo-ui" / "release" / "web" / "public"
+    BUNDLE_DIR / "frontend" / "target" / "dx" / "fastmojo-ui" / "release" / "web" / "public"
 )
-DIST_WEB_DIR = BASE_DIR / "frontend" / "dist" / "public"
+DIST_WEB_DIR = BUNDLE_DIR / "frontend" / "dist" / "public"
 
 
 def _apply_saved_storage_config() -> None:
