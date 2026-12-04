@@ -20,7 +20,7 @@ pub fn AppShell() -> Element {
     let mut vault_hits = use_signal(Vec::<VaultSearchHit>::new);
     let current_route = use_route::<Route>();
     let nav = use_navigator();
-    let dark = *theme.dark.read();
+    let theme_mode = theme.mode.read().clone();
 
     // Global Ctrl+K / Cmd+K shortcut & Escape close
     use_effect(move || {
@@ -86,9 +86,17 @@ pub fn AppShell() -> Element {
         CmdEntry { label: "Studio Guide", hint: "Help & Keyboard Shortcuts", icon: IconKind::File, route: Some(Route::Tutorial {}), is_theme: false, is_refresh: false },
         CmdEntry { label: "Refresh Workspace", hint: "Reload current view", icon: IconKind::Refresh, route: None, is_theme: false, is_refresh: true },
         CmdEntry {
-            label: if dark { "Switch to Light Professional" } else { "Switch to Dark Professional" },
+            label: match theme_mode.as_str() {
+                "light" => "Switch to Dark Professional",
+                "dark" => "Switch to Flux Modern Glass",
+                _ => "Switch to Light Professional",
+            },
             hint: "Appearance Theme",
-            icon: if dark { IconKind::Sun } else { IconKind::Moon },
+            icon: match theme_mode.as_str() {
+                "light" => IconKind::Moon,
+                "dark" => IconKind::Layers,
+                _ => IconKind::Sun,
+            },
             route: None,
             is_theme: true,
             is_refresh: false,
@@ -108,8 +116,10 @@ pub fn AppShell() -> Element {
 
     let shell_class = {
         let mut cls = String::from("app app-shell");
-        if dark {
+        if theme_mode == "dark" {
             cls.push_str(" dark");
+        } else if theme_mode == "flux" {
+            cls.push_str(" flux");
         }
         if !desktop_open() {
             cls.push_str(" is-sidebar-collapsed");
@@ -120,7 +130,7 @@ pub fn AppShell() -> Element {
     rsx! {
         div {
             class: "{shell_class}",
-            "data-theme": if dark { "dark" } else { "light" },
+            "data-theme": "{theme_mode}",
 
             if mobile_open() {
                 div {
@@ -283,20 +293,28 @@ pub fn AppShell() -> Element {
                             role: "group",
                             aria_label: "Color theme",
                             button {
-                                class: if !dark { "theme-opt active-light" } else { "theme-opt" },
-                                aria_pressed: !dark,
+                                class: if theme_mode == "light" { "theme-opt active-light" } else { "theme-opt" },
+                                aria_pressed: theme_mode == "light",
                                 title: "Switch to Light Professional theme",
-                                onclick: move |_| theme.dark.set(false),
+                                onclick: move |_| theme.mode.set("light".to_string()),
                                 Icon { kind: IconKind::Sun, size: 14 }
                                 span { "Light" }
                             }
                             button {
-                                class: if dark { "theme-opt active-dark" } else { "theme-opt" },
-                                aria_pressed: dark,
+                                class: if theme_mode == "dark" { "theme-opt active-dark" } else { "theme-opt" },
+                                aria_pressed: theme_mode == "dark",
                                 title: "Switch to Dark Professional theme",
-                                onclick: move |_| theme.dark.set(true),
+                                onclick: move |_| theme.mode.set("dark".to_string()),
                                 Icon { kind: IconKind::Moon, size: 14 }
                                 span { "Dark" }
+                            }
+                            button {
+                                class: if theme_mode == "flux" { "theme-opt active-flux" } else { "theme-opt" },
+                                aria_pressed: theme_mode == "flux",
+                                title: "Switch to Flux Modern Glass theme",
+                                onclick: move |_| theme.mode.set("flux".to_string()),
+                                Icon { kind: IconKind::Layers, size: 14 }
+                                span { "Flux" }
                             }
                         }
                     }
@@ -360,7 +378,12 @@ pub fn AppShell() -> Element {
                                                 class: "cmd-item",
                                                 onclick: move |_| {
                                                     if is_theme {
-                                                        theme.dark.set(!dark);
+                                                        let next_t = match theme.mode.read().as_str() {
+                                                            "light" => "dark",
+                                                            "dark" => "flux",
+                                                            _ => "light",
+                                                        };
+                                                        theme.mode.set(next_t.to_string());
                                                     } else if is_refresh {
                                                         spawn(async move {
                                                             let _ = document::eval("window.location.reload();");

@@ -112,6 +112,50 @@
   --glass-blur: none;
 }
 
+/* Flux Modern Glass Theme (Obsidian Slate + Cobalt Glass) */
+[data-theme="flux"],
+.app.flux {
+  --bg-canvas: #0b0f17;
+  --bg-surface: rgba(18, 24, 36, 0.8);
+  --bg-surface-elevated: rgba(25, 33, 48, 0.9);
+  --bg-surface-hover: rgba(34, 44, 64, 0.9);
+  --bg-surface-active: rgba(44, 57, 82, 0.94);
+
+  --border-subtle: rgba(148, 163, 184, 0.18);
+  --border-strong: rgba(148, 163, 184, 0.34);
+  --border-accent: rgba(59, 130, 246, 0.5);
+
+  --text-primary: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #64748b;
+  --text-inverse: #0b0f17;
+
+  --primary: #3b82f6;
+  --primary-hover: #60a5fa;
+  --primary-light: rgba(59, 130, 246, 0.2);
+  --primary-glow: rgba(59, 130, 246, 0.24);
+
+  --accent-cyan: #38bdf8;
+  --accent-cyan-light: rgba(56, 189, 248, 0.14);
+  --accent-emerald: #10b981;
+  --accent-emerald-light: rgba(16, 185, 129, 0.14);
+  --accent-amber: #f59e0b;
+  --accent-amber-light: rgba(245, 158, 11, 0.14);
+  --accent-rose: #fb7185;
+  --accent-rose-light: rgba(251, 113, 133, 0.14);
+  --accent-violet: #60a5fa;
+  --accent-violet-light: rgba(96, 165, 250, 0.14);
+
+  --shadow-sm: 0 2px 8px rgba(2, 6, 18, 0.45);
+  --shadow-md: 0 10px 26px rgba(2, 6, 18, 0.58), 0 0 0 1px rgba(148, 163, 184, 0.1);
+  --shadow-lg: 0 20px 44px rgba(2, 6, 18, 0.72);
+  --shadow-glow: 0 0 18px rgba(59, 130, 246, 0.24);
+
+  --glass-bg: rgba(18, 24, 36, 0.76);
+  --glass-border: rgba(148, 163, 184, 0.22);
+  --glass-blur: blur(16px) saturate(145%);
+}
+
 ::selection {
   background: var(--primary);
   color: #ffffff;
@@ -8547,6 +8591,42 @@ select.input option {
   flex-shrink: 0;
   object-fit: contain;
   vertical-align: middle;
+}
+
+/* Flux Modern Glass Active Switcher & Surfaces */
+.theme-opt.active-flux {
+  background: #2563eb;
+  color: #ffffff;
+  border-color: rgba(96, 165, 250, 0.65);
+  box-shadow: 0 2px 10px rgba(37, 99, 235, 0.35);
+}
+
+.theme-opt.active-flux .ui-icon {
+  color: #ffffff;
+}
+
+[data-theme="flux"] .app-shell {
+  background:
+    radial-gradient(900px 520px at 14% -8%, rgba(59, 130, 246, 0.14), transparent 60%),
+    #0b0f17;
+}
+
+[data-theme="flux"] .sidebar,
+[data-theme="flux"] .topbar,
+[data-theme="flux"] .settings-card,
+[data-theme="flux"] .media-card,
+[data-theme="flux"] .vault-card,
+[data-theme="flux"] .tutorial-card,
+[data-theme="flux"] .cmd-modal {
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border-color: var(--glass-border);
+}
+
+[data-theme="flux"] .sidebar-link.active {
+  background: rgba(59, 130, 246, 0.2);
+  border-color: rgba(96, 165, 250, 0.4);
+  color: #ffffff;
 }
 
 .player-drawer-modal .format-chip {

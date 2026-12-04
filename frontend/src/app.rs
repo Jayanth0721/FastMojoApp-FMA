@@ -19,7 +19,7 @@ const API_BASE_URL: &str = "http://127.0.0.1:8000";
 
 #[derive(Clone, Copy)]
 pub struct ThemeState {
-    pub dark: Signal<bool>,
+    pub mode: Signal<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -62,52 +62,55 @@ pub enum Route {
     Settings {},
 }
 
-fn get_initial_theme() -> bool {
+fn get_initial_theme() -> String {
     #[cfg(target_arch = "wasm32")]
     {
         if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
             if let Ok(Some(val)) = storage.get_item("theme") {
-                return val == "dark";
+                if val == "dark" || val == "flux" || val == "light" {
+                    return val;
+                }
             }
         }
-        return web_sys::window()
+        let is_dark = web_sys::window()
             .and_then(|w| w.match_media("(prefers-color-scheme: dark)").ok())
             .flatten()
             .map(|m| m.matches())
             .unwrap_or(false);
+        return if is_dark { "dark" } else { "light" }.to_string();
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        false
+        "light".to_string()
     }
 }
 
-fn apply_theme_to_dom(dark_val: bool) {
+fn apply_theme_to_dom(theme_val: &str) {
+    let val = match theme_val {
+        "dark" | "flux" => theme_val,
+        _ => "light",
+    };
     #[cfg(target_arch = "wasm32")]
     {
         if let Some(document) = web_sys::window().and_then(|w| w.document()) {
             if let Some(doc_element) = document.document_element() {
-                doc_element
-                    .set_attribute("data-theme", if dark_val { "dark" } else { "light" })
-                    .ok();
+                doc_element.set_attribute("data-theme", val).ok();
             }
         }
         if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-            storage
-                .set_item("theme", if dark_val { "dark" } else { "light" })
-                .ok();
+            storage.set_item("theme", val).ok();
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = dark_val;
+        let _ = val;
     }
 }
 
 #[component]
 pub fn App() -> Element {
-    let dark = use_signal(get_initial_theme);
-    use_context_provider(|| ThemeState { dark });
+    let mode = use_signal(get_initial_theme);
+    use_context_provider(|| ThemeState { mode });
     provide_api_client(API_BASE_URL.to_string());
     provide_toast_state();
 
@@ -155,7 +158,7 @@ pub fn App() -> Element {
     });
 
     use_effect(move || {
-        apply_theme_to_dom(*dark.read());
+        apply_theme_to_dom(&mode.read());
     });
 
     let font_face_css = format!(

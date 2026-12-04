@@ -1,0 +1,82 @@
+name: Build & Publish Windows Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (used when triggered manually)"
+        required: true
+        default: "v3.2.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows x64 Standalone App
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv & Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python dependencies
+        run: |
+          uv python install 3.12
+          uv sync --frozen
+
+      - name: Install FFmpeg
+        run: choco install ffmpeg -y
+
+      - name: Set up Rust (with wasm32-unknown-unknown)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: frontend
+
+      - name: Install Dioxus CLI (dx 0.7.10)
+        run: cargo install dioxus-cli --version 0.7.10 --locked
+
+      - name: Build Dioxus Web Bundle
+        working-directory: frontend
+        run: dx build --web --release
+
+      - name: Sync Web Bundle to frontend/dist/public
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "frontend\dist\public"
+          New-Item -ItemType Directory -Force -Path "frontend\dist\public" | Out-Null
+          Copy-Item -Recurse -Force "frontend\target\dx\fastmojo-ui\release\web\public\*" "frontend\dist\public\"
+
+      - name: Run Backend Unit Tests
+        run: .venv\Scripts\python.exe -m unittest discover -s tests -v
+
+      - name: Build Standalone Windows App (FastMojoApp.exe)
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File build_windows_exe.ps1
+
+      - name: Package Release Archive (FastMojoApp-Windows-x64.zip)
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist\FastMojoApp\*" -DestinationPath "FastMojoApp-Windows-x64.zip" -Force
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          name: "FastMojoApp ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          generate_release_notes: true
+          files: |
+            FastMojoApp-Windows-x64.zip

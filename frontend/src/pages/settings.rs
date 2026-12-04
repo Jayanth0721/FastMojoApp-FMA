@@ -32,7 +32,7 @@ pub fn Settings() -> Element {
     let mut saving_prefs = use_signal(|| false);
     let backup_url = api.backup_export_url();
     let api_prefs = api.clone();
-    let dark = *theme.dark.read();
+    let theme_mode = theme.mode.read().clone();
 
     use_effect({
         let api = api.clone();
@@ -73,20 +73,26 @@ pub fn Settings() -> Element {
                     div { class: "setting-row",
                         div {
                             h2 { "Appearance" }
-                            p { "Choose between the clean light theme and high-contrast dark theme." }
+                            p { "Choose between Light, high-contrast Dark, or Flux Modern Glass theme." }
                         }
                         div { class: "segmented-control",
                             button {
-                                class: if !dark { "selected" } else { "" },
-                                onclick: move |_| theme.dark.set(false),
+                                class: if theme_mode == "light" { "selected" } else { "" },
+                                onclick: move |_| theme.mode.set("light".to_string()),
                                 Icon { kind: IconKind::Sun, size: 15 }
                                 span { "Light" }
                             }
                             button {
-                                class: if dark { "selected" } else { "" },
-                                onclick: move |_| theme.dark.set(true),
+                                class: if theme_mode == "dark" { "selected" } else { "" },
+                                onclick: move |_| theme.mode.set("dark".to_string()),
                                 Icon { kind: IconKind::Moon, size: 15 }
                                 span { "Dark" }
+                            }
+                            button {
+                                class: if theme_mode == "flux" { "selected" } else { "" },
+                                onclick: move |_| theme.mode.set("flux".to_string()),
+                                Icon { kind: IconKind::Layers, size: 15 }
+                                span { "Flux" }
                             }
                         }
                     }
