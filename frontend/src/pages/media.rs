@@ -103,6 +103,7 @@ pub fn Media() -> Element {
     let mut remote_path = use_signal(|| "/".to_string());
     let mut remote_files = use_signal(Vec::<crate::api::types::RemoteFile>::new);
     let mut remote_loading = use_signal(|| false);
+    let mut nas_importing = use_signal(|| None::<String>);
     let mut error = use_signal(|| None::<String>);
 
     // Modals
@@ -514,6 +515,21 @@ pub fn Media() -> Element {
                             },
                             Icon { kind: IconKind::Close, size: 14 }
                             span { "Cancel Upload" }
+                        }
+                    }
+                }
+            }
+
+            if let Some(nas_name) = nas_importing.read().clone() {
+                div { class: "server-sync-upload-banner",
+                    div { class: "sync-banner-info",
+                        Icon { kind: IconKind::Download, size: 24 }
+                        div { class: "sync-banner-text",
+                            strong { "Importing from NAS…" }
+                            p { "Downloading \"{nas_name}\" into your local media library (uploads/)…" }
+                            div { class: "queue-progress-track", style: "margin-top: 6px; width: 260px;",
+                                div { class: "queue-progress-fill", style: "width: 68%;" }
+                            }
                         }
                     }
                 }
@@ -1203,6 +1219,21 @@ pub fn Media() -> Element {
                                 }
                             }
 
+                            if let Some(nas_name) = nas_importing.read().clone() {
+                                div { class: "server-sync-upload-banner", style: "margin-bottom: 10px;",
+                                    div { class: "sync-banner-info",
+                                        Icon { kind: IconKind::Download, size: 20 }
+                                        div { class: "sync-banner-text",
+                                            strong { "Importing {nas_name} from NAS…" }
+                                            p { "Copying media to local library. Please wait until transfer completes." }
+                                            div { class: "queue-progress-track", style: "margin-top: 6px; width: 100%;",
+                                                div { class: "queue-progress-fill", style: "width: 68%;" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             if remote_loading() {
                                 p { class: "status-text", "Fetching remote directory from WebDAV/NASâ€¦" }
                             } else if remote_files.read().is_empty() {
@@ -1238,12 +1269,16 @@ pub fn Media() -> Element {
                                                                     remote_loading.set(false);
                                                                 });
                                                             } else {
+                                                                if nas_importing.read().is_some() {
+                                                                    return;
+                                                                }
                                                                 // Import and add to library
                                                                 let api = api.clone();
                                                                 let p_import = p.clone();
                                                                 let t = n.clone();
+                                                                nas_importing.set(Some(t.clone()));
                                                                 spawn(async move {
-                                                                    toast.info(format!("Importing {t} from NASâ€¦"));
+                                                                    toast.info(format!("Importing {t} from NAS…"));
                                                                     match api.import_cloud("casaos_nas", &p_import).await {
                                                                         Ok(_) => {
                                                                             toast.success(format!("Imported {t} to library!"));
@@ -1254,6 +1289,7 @@ pub fn Media() -> Element {
                                                                         }
                                                                         Err(e) => toast.error(e),
                                                                     }
+                                                                    nas_importing.set(None);
                                                                 });
                                                             }
                                                         }
@@ -1277,6 +1313,8 @@ pub fn Media() -> Element {
                                                         }
                                                         if is_dir {
                                                             Icon { kind: IconKind::ChevronRight, size: 14 }
+                                                        } else if nas_importing.read().as_deref() == Some(item_name.as_str()) {
+                                                            span { class: "badge badge-warning", "Importing…" }
                                                         } else {
                                                             span { class: "badge badge-success", "Import" }
                                                         }
