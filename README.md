@@ -1,5 +1,9 @@
 # FastMojoApp (FMA) ⚡ v3.2.0
 
+[![GitHub Downloads](https://img.shields.io/github/downloads/Jayanth0721/FastMojoApp-FMA/total?style=for-the-badge&color=2563eb&label=Downloads)](https://github.com/Jayanth0721/FastMojoApp-FMA/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/Jayanth0721/FastMojoApp-FMA?style=for-the-badge&color=0ea5e9)](https://github.com/Jayanth0721/FastMojoApp-FMA/releases)
+[![GitHub Stars](https://img.shields.io/github/stars/Jayanth0721/FastMojoApp-FMA?style=for-the-badge&color=f59e0b)](https://github.com/Jayanth0721/FastMojoApp-FMA/stargazers)
+
 > **Formerly `3in1.py` → `Streamlit_Page-3.1` → `FastMojoApp (FMA)`** (`FastMojoApp-FMA` on GitHub)
 
 A fast, offline-first desktop and web productivity suite uniting a **File & All-in-One PDF Workbench**, **Theatre Media & Windows-11-Style Photo Studio**, **Connected Knowledge Vault**, and **Home Server / NAS Sync** — built with **FastAPI (Python 3.12)**, **Dioxus 0.7 (Rust / WebAssembly)**, **Anime.js**, and **PyWebView**.
