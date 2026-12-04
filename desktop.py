@@ -100,6 +100,8 @@ def main() -> None:
 
 def _launch_app_window(url: str) -> None:
     """Fallback to Edge/Chrome --app mode (or default browser) if PyWebView cannot start."""
+    profile_dir = BASE_DIR / ".app_profile"
+    profile_dir.mkdir(parents=True, exist_ok=True)
     candidates = [
         shutil.which("msedge"),
         r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
@@ -110,7 +112,13 @@ def _launch_app_window(url: str) -> None:
     ]
     for browser in candidates:
         if browser and Path(browser).exists():
-            proc = subprocess.Popen([browser, f"--app={url}"])
+            proc = subprocess.Popen([
+                browser,
+                f"--app={url}",
+                f"--user-data-dir={profile_dir}",
+                "--no-first-run",
+                "--no-default-browser-check",
+            ])
             proc.wait()
             return
     webbrowser.open(url)
