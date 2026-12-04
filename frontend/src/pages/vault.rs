@@ -4,7 +4,7 @@ use std::f64::consts::TAU;
 use dioxus::prelude::*;
 use pulldown_cmark::{html, Event, Options, Parser};
 
-use crate::api::types::{KeepNote, VaultSnapshotItem};
+use crate::api::types::{KeepNote, VaultAiResponse, VaultSnapshotItem, VaultTagItem, VaultTemplateItem};
 use crate::api::{use_api_client, VaultItem};
 use crate::app::HandoffState;
 use crate::components::icons::{Icon, IconKind};
@@ -94,6 +94,16 @@ pub fn Vault() -> Element {
     let mut history_open = use_signal(|| false);
     let mut snapshots = use_signal(Vec::<VaultSnapshotItem>::new);
     let mut snapshots_loading = use_signal(|| false);
+    let mut vault_tags = use_signal(Vec::<VaultTagItem>::new);
+    let mut selected_tag = use_signal(|| None::<String>);
+    let mut templates_open = use_signal(|| false);
+    let mut templates = use_signal(Vec::<VaultTemplateItem>::new);
+    let mut tpl_title = use_signal(String::new);
+    let mut ai_open = use_signal(|| false);
+    let mut ai_prompt = use_signal(String::new);
+    let mut ai_result = use_signal(|| None::<VaultAiResponse>);
+    let mut ai_loading = use_signal(|| false);
+    let mut importing = use_signal(|| false);
     let mut saving = use_signal(|| false);
 
     // Google Keep-style Quick Notes state
@@ -113,6 +123,12 @@ pub fn Vault() -> Element {
         spawn(async move {
             if let Ok(notes) = api.list_vault().await {
                 items.set(notes);
+            }
+            if let Ok(tags) = api.list_vault_tags().await {
+                vault_tags.set(tags);
+            }
+            if let Ok(tpls) = api.list_vault_templates().await {
+                templates.set(tpls);
             }
             if let Ok(knotes) = api.list_keep_notes().await {
                 let next_idx = knotes.len() + 1;
@@ -308,6 +324,89 @@ pub fn Vault() -> Element {
                     }
 
                     if active_tab() == VaultTab::Files {
+                        button {
+                            class: "button secondary sm",
+                            onclick: {
+                                let api = api.clone();
+                                move |_| {
+                                    let api = api.clone();
+                                    spawn(async move {
+                                        match api.open_daily_note().await {
+                                            Ok(daily) => {
+                                                content.set(daily.content.clone());
+                                                saved_content.set(daily.content);
+                                                selected_path.set(Some(daily.path.clone()));
+                                                rename_input.set(daily.path.clone());
+                                                if let Ok(notes) = api.list_vault().await {
+                                                    items.set(notes);
+                                                }
+                                                if let Ok(tags) = api.list_vault_tags().await {
+                                                    vault_tags.set(tags);
+                                                }
+                                                toast.success(if daily.created {
+                                                    format!("Created {}", daily.path)
+                                                } else {
+                                                    format!("Opened {}", daily.path)
+                                                });
+                                            }
+                                            Err(err) => toast.error(err),
+                                        }
+                                    });
+                                }
+                            },
+                            "Daily Note"
+                        }
+                        button {
+                            class: "button secondary sm",
+                            onclick: move |_| {
+                                tpl_title.set(String::new());
+                                templates_open.set(true);
+                            },
+                            "Templates"
+                        }
+                        button {
+                            class: "button secondary sm",
+                            onclick: move |_| ai_open.set(true),
+                            "Ask AI"
+                        }
+                        label {
+                            class: "button secondary sm",
+                            style: "cursor: pointer;",
+                            if importing() { "Importing…" } else { "Import" }
+                            input {
+                                r#type: "file",
+                                accept: ".md,.txt,.zip,.enex",
+                                style: "display: none;",
+                                onchange: {
+                                    let api = api.clone();
+                                    move |e: dioxus::events::FormEvent| {
+                                        let api = api.clone();
+                                        let files = e.files();
+                                        let Some(file) = files.into_iter().next() else { return; };
+                                        importing.set(true);
+                                        spawn(async move {
+                                            let fname = file.name();
+                                            match file.read_bytes().await {
+                                                Ok(bytes) => match api.import_vault_bundle(&fname, bytes.to_vec(), "Imported").await {
+                                                    Ok(res) => {
+                                                        toast.success(format!("Imported {} note(s)", res.count));
+                                                        if let Ok(notes) = api.list_vault().await {
+                                                            items.set(notes);
+                                                        }
+                                                        if let Ok(tags) = api.list_vault_tags().await {
+                                                            vault_tags.set(tags);
+                                                        }
+                                                    }
+                                                    Err(err) => toast.error(err),
+                                                },
+                                                Err(err) => toast.error(format!("Read error: {err}")),
+                                            }
+                                            importing.set(false);
+                                        });
+                                    }
+                                },
+                            }
+                        }
                         button {
                             class: "button secondary sm",
                             onclick: move |_| graph_open.set(true),
@@ -692,6 +791,67 @@ pub fn Vault() -> Element {
                             }
                         }
 
+                        if !vault_tags.read().is_empty() {
+                            div { class: "format-grid", style: "margin: 6px 0 8px 0;",
+                                for t in vault_tags.read().iter().take(12).cloned() {
+                                    {
+                                        let tag_name = t.tag.clone();
+                                        let is_sel = selected_tag.read().as_deref() == Some(tag_name.as_str());
+                                        rsx! {
+                                            button {
+                                                key: "tag-{tag_name}",
+                                                class: if is_sel { "format-chip selected" } else { "format-chip" },
+                                                onclick: move |_| {
+                                                    let cur = selected_tag.read().clone();
+                                                    if cur.as_deref() == Some(tag_name.as_str()) {
+                                                        selected_tag.set(None);
+                                                    } else {
+                                                        selected_tag.set(Some(tag_name.clone()));
+                                                    }
+                                                },
+                                                "#{t.tag} ({t.count})"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(active_tag) = selected_tag.read().clone() {
+                                if let Some(tag_entry) = vault_tags.read().iter().find(|t| t.tag == active_tag).cloned() {
+                                    div { class: "stack-gap-sm", style: "margin-bottom: 8px;",
+                                        for p in tag_entry.paths.iter().cloned() {
+                                            {
+                                                let api = api.clone();
+                                                let path_open = p.clone();
+                                                rsx! {
+                                                    button {
+                                                        key: "tagged-{path_open}",
+                                                        class: "button secondary sm",
+                                                        style: "justify-content: flex-start; text-align: left;",
+                                                        onclick: move |_| {
+                                                            let api = api.clone();
+                                                            let target = path_open.clone();
+                                                            spawn(async move {
+                                                                match api.read_vault(&target).await {
+                                                                    Ok(note) => {
+                                                                        content.set(note.content.clone());
+                                                                        saved_content.set(note.content);
+                                                                        selected_path.set(Some(target.clone()));
+                                                                        rename_input.set(target);
+                                                                    }
+                                                                    Err(err) => toast.error(err),
+                                                                }
+                                                            });
+                                                        },
+                                                        "{p}"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         div { class: "note-tree",
                             if items.read().is_empty() {
                                 p { class: "empty-state", "Vault is empty. Create a .md or .txt note." }
@@ -796,6 +956,20 @@ pub fn Vault() -> Element {
                                             }
                                         },
                                         "History"
+                                    }
+                                    a {
+                                        class: "button secondary sm",
+                                        title: "Export note as self-contained HTML",
+                                        href: "{api.vault_export_url(&active_path, \"html\")}",
+                                        download: "",
+                                        "HTML"
+                                    }
+                                    a {
+                                        class: "button secondary sm",
+                                        title: "Export note as PDF",
+                                        href: "{api.vault_export_url(&active_path, \"pdf\")}",
+                                        download: "",
+                                        "PDF"
                                     }
                                     button {
                                         class: "icon-button sm",
@@ -1271,6 +1445,132 @@ pub fn Vault() -> Element {
                                                 }
                                             }
                                         }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Templates Modal
+            if templates_open() {
+                div {
+                    class: "modal-backdrop",
+                    onclick: move |_| templates_open.set(false),
+                    div {
+                        class: "modal-dialog",
+                        onclick: move |e| e.stop_propagation(),
+                        div { class: "modal-header",
+                            h3 { "Create from Template" }
+                            button { class: "icon-button sm", onclick: move |_| templates_open.set(false),
+                                Icon { kind: IconKind::Close, size: 16 }
+                            }
+                        }
+                        div { class: "modal-body stack-gap-sm",
+                            input {
+                                class: "field-input",
+                                placeholder: "Note title (optional)…",
+                                value: "{tpl_title}",
+                                oninput: move |e| tpl_title.set(e.value()),
+                            }
+                            for tpl in templates.read().iter().cloned() {
+                                {
+                                    let tid = tpl.id.clone();
+                                    let api = api.clone();
+                                    rsx! {
+                                        div { key: "{tpl.id}", class: "pdfcraft-markup-row",
+                                            div {
+                                                strong { "{tpl.name}" }
+                                                div { class: "muted", "{tpl.description}" }
+                                            }
+                                            button {
+                                                class: "button primary sm",
+                                                onclick: move |_| {
+                                                    let api = api.clone();
+                                                    let id_c = tid.clone();
+                                                    let t_val = tpl_title.read().clone();
+                                                    spawn(async move {
+                                                        match api.apply_vault_template(&id_c, &t_val, "").await {
+                                                            Ok(res) => {
+                                                                content.set(res.content.clone());
+                                                                saved_content.set(res.content);
+                                                                selected_path.set(Some(res.path.clone()));
+                                                                rename_input.set(res.path.clone());
+                                                                templates_open.set(false);
+                                                                if let Ok(notes) = api.list_vault().await {
+                                                                    items.set(notes);
+                                                                }
+                                                                if let Ok(tags) = api.list_vault_tags().await {
+                                                                    vault_tags.set(tags);
+                                                                }
+                                                                toast.success(format!("Created {}", res.path));
+                                                            }
+                                                            Err(err) => toast.error(err),
+                                                        }
+                                                    });
+                                                },
+                                                "Use"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Local Ollama AI Vault Assistant Modal
+            if ai_open() {
+                div {
+                    class: "modal-backdrop",
+                    onclick: move |_| ai_open.set(false),
+                    div {
+                        class: "modal-dialog",
+                        onclick: move |e| e.stop_propagation(),
+                        div { class: "modal-header",
+                            h3 { "Ask Local Vault AI (Ollama)" }
+                            button { class: "icon-button sm", onclick: move |_| ai_open.set(false),
+                                Icon { kind: IconKind::Close, size: 16 }
+                            }
+                        }
+                        div { class: "modal-body stack-gap-sm",
+                            input {
+                                class: "field-input",
+                                placeholder: "Ask a question about your notes…",
+                                value: "{ai_prompt}",
+                                oninput: move |e| ai_prompt.set(e.value()),
+                            }
+                            button {
+                                class: "button primary sm",
+                                disabled: ai_loading(),
+                                onclick: {
+                                    let api = api.clone();
+                                    move |_| {
+                                        let api = api.clone();
+                                        let q = ai_prompt.read().clone();
+                                        let np = selected_path.read().clone().unwrap_or_default();
+                                        if q.trim().is_empty() {
+                                            return;
+                                        }
+                                        ai_loading.set(true);
+                                        spawn(async move {
+                                            match api.ask_vault_ai(&q, &np).await {
+                                                Ok(res) => ai_result.set(Some(res)),
+                                                Err(err) => toast.error(err),
+                                            }
+                                            ai_loading.set(false);
+                                        });
+                                    }
+                                },
+                                if ai_loading() { "Thinking…" } else { "Ask Local AI" }
+                            }
+                            if let Some(res) = ai_result.read().clone() {
+                                div { class: "stack-gap-sm",
+                                    p { "{res.answer}" }
+                                    if !res.sources.is_empty() {
+                                        p { class: "muted", "Context: {res.sources.join(\", \")}" }
                                     }
                                 }
                             }

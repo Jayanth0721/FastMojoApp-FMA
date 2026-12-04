@@ -1,6 +1,7 @@
 """Knowledge Vault API endpoints."""
 
-from fastapi import APIRouter, Body, Form
+from fastapi import APIRouter, Body, File, Form, UploadFile
+from fastapi.responses import Response
 
 from backend.services.vault import (
     create_vault_item,
@@ -14,6 +15,15 @@ from backend.services.vault import (
     save_keep_notes,
     search_vault_notes,
     write_vault_note,
+)
+from backend.services.vault_extras import (
+    apply_vault_template,
+    ask_vault_ai,
+    export_vault_note,
+    import_vault_bundle,
+    list_vault_tags,
+    list_vault_templates,
+    open_or_create_daily_note,
 )
 
 router = APIRouter()
@@ -87,3 +97,52 @@ def vault_keep_list() -> list:
 def vault_keep_save(notes: list = Body(...)) -> dict:
     saved = save_keep_notes(notes)
     return {"success": True, "notes": saved}
+
+
+@router.get("/api/vault/tags")
+def vault_tags() -> dict:
+    return {"tags": list_vault_tags()}
+
+
+@router.post("/api/vault/daily")
+def vault_daily(date: str = Form("")) -> dict:
+    return open_or_create_daily_note(date or None)
+
+
+@router.get("/api/vault/templates")
+def vault_templates() -> dict:
+    return {"templates": list_vault_templates()}
+
+
+@router.post("/api/vault/templates/apply")
+def vault_template_apply(
+    templateId: str = Form(...),
+    title: str = Form(""),
+    path: str = Form(""),
+) -> dict:
+    return {"success": True, **apply_vault_template(templateId, title, path)}
+
+
+@router.get("/api/vault/export")
+def vault_export(path: str, format: str = "html") -> Response:
+    filename, media_type, payload = export_vault_note(path, fmt=format)
+    return Response(
+        content=payload,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.post("/api/vault/import")
+async def vault_import(file: UploadFile = File(...), folder: str = Form("Imported")) -> dict:
+    raw = await file.read()
+    return {"success": True, **import_vault_bundle(file.filename or "note.md", raw, folder=folder)}
+
+
+@router.post("/api/vault/ai/ask")
+def vault_ai_ask(
+    prompt: str = Form(...),
+    notePath: str = Form(""),
+    model: str = Form(""),
+) -> dict:
+    return ask_vault_ai(prompt, note_path=notePath, model=model)

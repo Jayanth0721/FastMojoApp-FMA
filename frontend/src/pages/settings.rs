@@ -24,6 +24,12 @@ pub fn Settings() -> Element {
     let mut cloud_configs = use_signal(|| None::<Vec<crate::api::types::CloudConfig>>);
     let mut testing_provider = use_signal(|| None::<String>);
     let mut test_result = use_signal(|| None::<(String, bool, String)>);
+    let mut vault_autosave = use_signal(|| true);
+    let mut ollama_url = use_signal(|| "http://127.0.0.1:11434".to_string());
+    let mut ollama_model = use_signal(|| "llama3.2".to_string());
+    let mut saving_prefs = use_signal(|| false);
+    let backup_url = api.backup_export_url();
+    let api_prefs = api.clone();
     let dark = *theme.dark.read();
 
     use_effect({
@@ -33,6 +39,15 @@ pub fn Settings() -> Element {
             spawn(async move {
                 if let Ok(res) = api.get_cloud_configs().await {
                     cloud_configs.set(Some(res.configs));
+                }
+                if let Ok(s) = api.get_settings().await {
+                    vault_autosave.set(s.vault_autosave);
+                    if !s.ollama_url.is_empty() {
+                        ollama_url.set(s.ollama_url);
+                    }
+                    if !s.ollama_model.is_empty() {
+                        ollama_model.set(s.ollama_model);
+                    }
                 }
             });
         }
@@ -412,6 +427,77 @@ pub fn Settings() -> Element {
                 }
 
                 // About FastMojoApp Section
+                section { class: "settings-card",
+                    div { class: "setting-header-row",
+                        div {
+                            h2 { "Preferences, Local AI & Full Backup" }
+                            p { "SQLite-persisted app settings, local Ollama RAG endpoint, and one-click workspace ZIP backup." }
+                        }
+                        a {
+                            class: "button primary sm",
+                            href: "{backup_url}",
+                            download: "FastMojo_Full_Backup.zip",
+                            "Download Full Backup (.zip)"
+                        }
+                    }
+
+                    div { class: "stack-gap-sm", style: "margin-top: 12px;",
+                        div { class: "setting-row",
+                            div {
+                                strong { "Vault Autosave" }
+                                p { class: "muted", "Automatically persist note edits in Knowledge Vault." }
+                            }
+                            button {
+                                class: if vault_autosave() { "button primary sm" } else { "button secondary sm" },
+                                onclick: move |_| vault_autosave.set(!vault_autosave()),
+                                if vault_autosave() { "Enabled" } else { "Disabled" }
+                            }
+                        }
+                        div { class: "setting-row",
+                            label { class: "field-label", "Ollama URL" }
+                            input {
+                                class: "field-input",
+                                value: "{ollama_url}",
+                                oninput: move |e| ollama_url.set(e.value()),
+                            }
+                        }
+                        div { class: "setting-row",
+                            label { class: "field-label", "Ollama Model" }
+                            input {
+                                class: "field-input",
+                                value: "{ollama_model}",
+                                oninput: move |e| ollama_model.set(e.value()),
+                            }
+                        }
+                        div { style: "display: flex; justify-content: flex-end;",
+                            button {
+                                class: "button secondary sm",
+                                disabled: saving_prefs(),
+                                onclick: {
+                                    let api = api_prefs.clone();
+                                    move |_| {
+                                        let api = api.clone();
+                                        let patch = serde_json::json!({
+                                            "vault_autosave": vault_autosave(),
+                                            "ollama_url": ollama_url(),
+                                            "ollama_model": ollama_model(),
+                                        });
+                                        saving_prefs.set(true);
+                                        spawn(async move {
+                                            match api.patch_settings(&patch).await {
+                                                Ok(_) => toast.success("Preferences saved to SQLite"),
+                                                Err(err) => toast.error(err),
+                                            }
+                                            saving_prefs.set(false);
+                                        });
+                                    }
+                                },
+                                if saving_prefs() { "Saving…" } else { "Save Preferences" }
+                            }
+                        }
+                    }
+                }
+
                 section { class: "settings-card",
                     div { class: "setting-header-row",
                         div {

@@ -674,3 +674,82 @@ pub struct VaultSnapshotRestoreResponse {
     pub path: String,
     pub content: String,
 }
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AppSettings {
+    #[serde(default)]
+    pub theme: String,
+    #[serde(default)]
+    pub vault_autosave: bool,
+    #[serde(default)]
+    pub default_export_fmt: String,
+    #[serde(default)]
+    pub ollama_url: String,
+    #[serde(default)]
+    pub ollama_model: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AppSettingsPatchResponse {
+    pub success: bool,
+    pub settings: AppSettings,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VaultTagItem {
+    pub tag: String,
+    pub count: usize,
+    #[serde(default)]
+    pub paths: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VaultTagsResponse {
+    #[serde(default)]
+    pub tags: Vec<VaultTagItem>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VaultDailyResponse {
+    pub path: String,
+    pub content: String,
+    pub created: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VaultTemplateItem {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VaultTemplatesResponse {
+    #[serde(default)]
+    pub templates: Vec<VaultTemplateItem>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VaultTemplateApplyResponse {
+    pub success: bool,
+    pub path: String,
+    pub content: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VaultImportResponse {
+    pub success: bool,
+    #[serde(default)]
+    pub imported: Vec<String>,
+    pub count: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VaultAiResponse {
+    pub available: bool,
+    #[serde(default)]
+    pub model: String,
+    pub answer: String,
+    #[serde(default)]
+    pub sources: Vec<String>,
+}

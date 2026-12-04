@@ -45,7 +45,7 @@ Target visual layout: **Adobe Acrobat Studio Chrome** (Darkroom Document Canvas,
 - [x] **Document Diff / Compare Files (`WorkbenchView::Compare`)**: Side-by-side PNG visual page comparison + line-level unified text diff between two PDF revisions.
 - [x] **PDF/A Archival Validation & Digital Certificate Signing (`WorkbenchView::Certificates` & `WorkbenchView::Standards`)**: Sign PDFs with PKCS#12 (`.pfx`/`.p12`) or local X.509 RSA-2048 certs via ISO 32000 `/ByteRange` PKCS#7, verify signatures, and audit/sanitize to PDF/A-1b XMP compliance.
 - [x] **One-Click Guided PDF Pipelines (`WorkbenchView::Guided`)**: Chain stamp, page numbers, PDF/A cleanup, compress, and AES-256 encryption into reusable actions.
-- [ ] **Headless CLI & Local Automation Schema**: Expose `backend/services/pdf_studio.py` subcommands via clean JSON schemas for batch automation.
+- [x] **Headless CLI & Local Automation Schema**: Expose `backend/services/pdf_studio.py` subcommands via `python -m backend.pdf_cli` (`schema`, `inspect`, `compress`, `merge`, `split`, `standards`, `ocr`, `guided-pipeline`, `batch`).
 
 ---
 

@@ -3,15 +3,22 @@
 import shutil
 import subprocess
 import sys
-from typing import Optional
+from typing import Any, Optional
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Body
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
 import backend.config as cfg
 from backend.services.converter import get_converter_capabilities
 from backend.services.media import has_ffprobe, has_pillow
 from backend.services.pdf_studio import WIN_OCR_SCRIPT
+from backend.services.storage_db import (
+    build_full_backup_zip,
+    get_settings,
+    subscribe_events,
+    update_settings,
+)
 
 router = APIRouter()
 
@@ -111,3 +118,32 @@ def pick_system_folder() -> dict:
         return {"success": True, "path": chosen, "cancelled": not bool(chosen)}
     except Exception as exc:
         return {"success": False, "path": "", "cancelled": True, "error": str(exc)}
+
+
+@router.get("/api/settings")
+def get_app_settings() -> dict[str, Any]:
+    return get_settings()
+
+
+@router.patch("/api/settings")
+def patch_app_settings(patch: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    return {"success": True, "settings": update_settings(patch)}
+
+
+@router.get("/api/backup/export")
+def export_full_backup() -> Response:
+    payload = build_full_backup_zip()
+    return Response(
+        content=payload,
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="FastMojo_Full_Backup.zip"'},
+    )
+
+
+@router.get("/api/events")
+async def sse_events() -> StreamingResponse:
+    return StreamingResponse(
+        subscribe_events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

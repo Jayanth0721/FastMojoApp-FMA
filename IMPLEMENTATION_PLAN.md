@@ -22,6 +22,10 @@
    - Global `Ctrl+K` Command Palette Vault content search (`/api/vault/search`) with direct note jump.
    - Automatic pre-overwrite `.bak` backup snapshots (up to 10 revisions per note) with `/api/vault/snapshots` + `/api/vault/snapshots/restore` and a 1-click **History** modal in the Vault editor.
    - Repaired `.venv` via `uv sync --python 3.12` and committed/pushed clean workspace changes.
+5. **[x] Phase 5 — Headless PDF CLI + Zero-Bloat Vault & App Stretch Pack (`backend/pdf_cli.py`, `storage_db.py`, `vault_extras.py`)**:
+   - Headless CLI & JSON automation schema (`python -m backend.pdf_cli`).
+   - Vault frontmatter/inline tag cloud & filtering, idempotent Daily Notes (`/api/vault/daily`), built-in Templates (`/api/vault/templates`), self-contained HTML & PyMuPDF PDF Export (`/api/vault/export`), Markdown / Notion ZIP / Evernote ENEX Import (`/api/vault/import`), and optional Local Ollama RAG (`/api/vault/ai/ask`).
+   - SQLite-persisted `/api/settings`, SSE `/api/events`, and one-click `/api/backup/export` full workspace ZIP.
 
 ---
 

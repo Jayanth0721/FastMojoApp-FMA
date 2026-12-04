@@ -1348,6 +1348,142 @@ async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<Stri
             .await
             .map_err(|e| format!("JSON parse error: {e}"))
     }
+
+    pub fn backup_export_url(&self) -> String {
+        self.url("/api/backup/export")
+    }
+
+    pub fn vault_export_url(&self, path: &str, fmt: &str) -> String {
+        self.url(&format!(
+            "/api/vault/export?path={}&format={}",
+            encode_uri_component(path),
+            encode_uri_component(fmt)
+        ))
+    }
+
+    pub async fn get_settings(&self) -> Result<AppSettings, String> {
+        let resp = self
+            .client
+            .get(self.url("/api/settings"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json().await.map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn patch_settings(&self, patch: &serde_json::Value) -> Result<AppSettings, String> {
+        let resp = self
+            .client
+            .patch(self.url("/api/settings"))
+            .json(patch)
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        let parsed: AppSettingsPatchResponse =
+            resp.json().await.map_err(|e| format!("JSON parse error: {e}"))?;
+        Ok(parsed.settings)
+    }
+
+    pub async fn list_vault_tags(&self) -> Result<Vec<VaultTagItem>, String> {
+        let resp = self
+            .client
+            .get(self.url("/api/vault/tags"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        let parsed: VaultTagsResponse =
+            resp.json().await.map_err(|e| format!("JSON parse error: {e}"))?;
+        Ok(parsed.tags)
+    }
+
+    pub async fn open_daily_note(&self) -> Result<VaultDailyResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/vault/daily"))
+            .form(&[("date", "")])
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json().await.map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn list_vault_templates(&self) -> Result<Vec<VaultTemplateItem>, String> {
+        let resp = self
+            .client
+            .get(self.url("/api/vault/templates"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        let parsed: VaultTemplatesResponse =
+            resp.json().await.map_err(|e| format!("JSON parse error: {e}"))?;
+        Ok(parsed.templates)
+    }
+
+    pub async fn apply_vault_template(
+        &self,
+        template_id: &str,
+        title: &str,
+        path: &str,
+    ) -> Result<VaultTemplateApplyResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/vault/templates/apply"))
+            .form(&[("templateId", template_id), ("title", title), ("path", path)])
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json().await.map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn import_vault_bundle(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+        folder: &str,
+    ) -> Result<VaultImportResponse, String> {
+        self.post_multipart(
+            "/api/vault/import",
+            vec![("file", filename.to_string(), bytes)],
+            vec![("folder", folder.to_string())],
+        )
+        .await
+    }
+
+    pub async fn ask_vault_ai(
+        &self,
+        prompt: &str,
+        note_path: &str,
+    ) -> Result<VaultAiResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/vault/ai/ask"))
+            .form(&[("prompt", prompt), ("notePath", note_path)])
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json().await.map_err(|e| format!("JSON parse error: {e}"))
+    }
 }
 
 /// Percent-encode a URI path segment or query value (RFC 3986 unreserved set).

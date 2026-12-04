@@ -14,6 +14,7 @@ import backend.services.cloud as cloud_svc
 import backend.services.converter as conv_svc
 import backend.services.media as media_svc
 import backend.services.pdf_studio as pdf_studio_svc
+import backend.services.storage_db as storage_db_svc
 import backend.services.vault as vault_svc
 
 
@@ -42,6 +43,7 @@ class FastMojoAppTests(unittest.TestCase):
             mock.patch.object(pdf_studio_svc, "CONVERT_DIR", cls.convert_dir),
             mock.patch.object(cloud_svc, "UPLOAD_DIR", cls.upload_dir),
             mock.patch.object(vault_svc, "VAULT_DIR", cls.vault_dir),
+            mock.patch.object(storage_db_svc, "DB_DIR", root),
         ]
         for p in cls._patches:
             p.start()
@@ -251,6 +253,72 @@ class FastMojoAppTests(unittest.TestCase):
         del_resp = self.client.post("/api/vault/delete", data={"path": folder})
         self.assertEqual(del_resp.status_code, 200)
         self.assertFalse((self.vault_dir / folder).exists())
+
+    def test_vault_extras_settings_and_backup(self) -> None:
+        # Daily note idempotency
+        daily1 = self.client.post("/api/vault/daily", data={"date": "2026-12-04"})
+        self.assertEqual(daily1.status_code, 200)
+        self.assertTrue(daily1.json()["created"])
+        daily2 = self.client.post("/api/vault/daily", data={"date": "2026-12-04"})
+        self.assertEqual(daily2.status_code, 200)
+        self.assertFalse(daily2.json()["created"])
+
+        # Templates list + apply
+        tpls = self.client.get("/api/vault/templates")
+        self.assertEqual(tpls.status_code, 200)
+        self.assertGreaterEqual(len(tpls.json()["templates"]), 4)
+        applied = self.client.post(
+            "/api/vault/templates/apply",
+            data={"templateId": "meeting", "title": "Weekly Sync", "path": "Meetings/sync.md"},
+        )
+        self.assertEqual(applied.status_code, 200)
+        self.assertIn("Weekly Sync", applied.json()["content"])
+
+        # Tag extraction
+        tags_resp = self.client.get("/api/vault/tags")
+        self.assertEqual(tags_resp.status_code, 200)
+        tag_names = {t["tag"] for t in tags_resp.json()["tags"]}
+        self.assertIn("daily", tag_names)
+        self.assertIn("meeting", tag_names)
+
+        # Export HTML & PDF
+        html_exp = self.client.get("/api/vault/export", params={"path": "Meetings/sync.md", "format": "html"})
+        self.assertEqual(html_exp.status_code, 200)
+        self.assertIn(b"Weekly Sync", html_exp.content)
+        pdf_exp = self.client.get("/api/vault/export", params={"path": "Meetings/sync.md", "format": "pdf"})
+        self.assertEqual(pdf_exp.status_code, 200)
+        self.assertTrue(pdf_exp.content.startswith(b"%PDF"))
+
+        # Import Evernote ENEX
+        enex = (
+            b'<?xml version="1.0" encoding="UTF-8"?>'
+            b"<en-export><note><title>Imported Idea</title><tag>idea</tag>"
+            b"<content><![CDATA[<en-note><div>Hello Evernote</div></en-note>]]></content>"
+            b"</note></en-export>"
+        )
+        imp = self.client.post(
+            "/api/vault/import",
+            files={"file": ("notes.enex", io.BytesIO(enex), "application/xml")},
+            data={"folder": "Imported"},
+        )
+        self.assertEqual(imp.status_code, 200)
+        self.assertEqual(imp.json()["count"], 1)
+
+        # SQLite settings + full app ZIP backup
+        patch_res = self.client.patch("/api/settings", json={"vault_autosave": False, "ollama_model": "qwen2.5"})
+        self.assertEqual(patch_res.status_code, 200)
+        get_res = self.client.get("/api/settings")
+        self.assertEqual(get_res.status_code, 200)
+        self.assertEqual(get_res.json()["ollama_model"], "qwen2.5")
+
+        bak = self.client.get("/api/backup/export")
+        self.assertEqual(bak.status_code, 200)
+        self.assertTrue(bak.content.startswith(b"PK"))
+
+        # AI endpoint returns graceful response even when Ollama is offline
+        ai = self.client.post("/api/vault/ai/ask", data={"prompt": "Summarize Weekly Sync", "notePath": "Meetings/sync.md"})
+        self.assertEqual(ai.status_code, 200)
+        self.assertIn("answer", ai.json())
 
     def test_convert_validation_and_traversal_guard(self) -> None:
         bad = self.client.post(
