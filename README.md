@@ -35,7 +35,7 @@ FastMojoApp grew out of a simple goal: replace three separate everyday desktop t
 
 ### 2. Media Theatre & Photo Viewer
 - **Zero-Upload Direct Play**: Streams local videos, audio (`MP3`, `WAV`, `FLAC`, `OGG`, `M4A`, `MP4A`, `AAC`, `WMA`), and images straight from disk via `URL.createObjectURL` with HTTP `206 Partial Content` / `Accept-Ranges: bytes` support for server files.
-- **Theatre Video Player**: Click & drag timeline scrubbing, aspect ratios (`Fit`, `Fill`, `1.43:1 IMAX`, `16:9`, `4:3`, `21:9`), HW/HW+/SW modes, Web Audio 5-band Equalizer + volume boost, lip-sync & subtitle offset/styling, screenshot capture, and kid lock.
+- **Theatre Video Player**: Click & drag timeline scrubbing with customizable seekbar themes (**Circle**, **Vertical Bar**, **F1 Car + Road**, **Bus**, or **Custom Photo/Sticker**), **Multi-Audio Language Track Switcher** with persisted default language preference, **Graphical Aspect Ratio Comparison View** (`Fit`, `Fill`, `1.43:1 IMAX`, `16:9`, `4:3`, `21:9`), centered rounded-box transport controls, categorized toolbar (`Audio & Subs`, `Playback`, `View`, `Tools`), HW/HW+/SW modes, Web Audio 5-band Equalizer + volume boost, lip-sync & subtitle offset/styling, screenshot capture, lossless FFmpeg clip trim, and kid Screen Lock.
 - **Windows 11–Style Photo Viewer**: Zoom, rotate, flip, vivid/mono/warm filters, slideshow, direct **Delete** inside the viewer, **Info (`i`) Drawer** (quick actions, inline file rename, formatted date/time, pixel dimensions, DPI/bit depth, copyable folder location), and **Share** dialog (Nearby/System Share, Copy Link, Copy Image bitmap, Email, New Tab, Download, send to File Studio).
 
 ### 3. Knowledge Vault & Keep Quick Notes

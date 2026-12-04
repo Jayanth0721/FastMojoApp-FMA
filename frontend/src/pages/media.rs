@@ -385,7 +385,7 @@ pub fn Media() -> Element {
                         r#for: "server-upload-input",
                         title: "Upload files to server storage folder for LAN sharing",
                         Icon { kind: IconKind::Upload, size: 16 }
-                        span { if uploading_server() { "Uploading…" } else { "Server Sync" } }
+                        span { if uploading_server() { "Uploadingâ€¦" } else { "Server Sync" } }
                     }
                     button {
                         class: "icon-button sm",
@@ -492,7 +492,7 @@ pub fn Media() -> Element {
                     div { class: "sync-banner-info",
                         Icon { kind: IconKind::Upload, size: 24 }
                         div { class: "sync-banner-text",
-                            strong { "Server Sync in Progress…" }
+                            strong { "Server Sync in Progressâ€¦" }
                             p {
                                 if let Some(n) = active_upload_name.read().as_ref() {
                                     "Transferring \"{n}\" to backend server storage (uploads/) for shared LAN streaming..."
@@ -552,7 +552,7 @@ pub fn Media() -> Element {
                     input {
                         class: "input",
                         r#type: "search",
-                        placeholder: "Search library…",
+                        placeholder: "Search libraryâ€¦",
                         value: "{search}",
                         oninput: move |e| search.set(e.value()),
                     }
@@ -604,7 +604,7 @@ pub fn Media() -> Element {
 
             if loading() {
                 div { class: "empty-panel",
-                    p { "Scanning media library…" }
+                    p { "Scanning media libraryâ€¦" }
                 }
             } else if all_entries.is_empty() {
                 div { class: "empty-panel",
@@ -669,9 +669,9 @@ pub fn Media() -> Element {
                                         div { class: "media-title", title: "{name}", "{name}" }
                                         div { class: "media-meta",
                                             if is_local {
-                                                span { class: "local-file-tag", "⚡ Local (0 Upload)" }
+                                                span { class: "local-file-tag", "âš¡ Local (0 Upload)" }
                                             } else {
-                                                span { class: "server-file-tag", "☁️ Server" }
+                                                span { class: "server-file-tag", "â˜ï¸ Server" }
                                             }
                                             span { "{size_label}" }
                                         }
@@ -683,11 +683,11 @@ pub fn Media() -> Element {
                                                         else if h >= 1440 { "2K QHD" }
                                                         else if h >= 1080 { "1080p FHD" }
                                                         else if h >= 720 { "720p HD" }
-                                                        else { "{w}×{h}" }
+                                                        else { "{w}Ã—{h}" }
                                                     }
                                                 }
                                                 if let Some(dur) = dur_opt {
-                                                    span { class: "meta-badge-dur", "⏱️ {format_duration(dur)}" }
+                                                    span { class: "meta-badge-dur", "â±ï¸ {format_duration(dur)}" }
                                                 }
                                                 if let Some(c) = codec_opt.as_ref() {
                                                     span { class: "meta-badge-codec", "{c}" }
@@ -763,9 +763,9 @@ pub fn Media() -> Element {
                                             }
                                             td {
                                                 if is_local {
-                                                    span { class: "local-file-tag", "⚡ Local (0 Upload)" }
+                                                    span { class: "local-file-tag", "âš¡ Local (0 Upload)" }
                                                 } else {
-                                                    span { class: "server-file-tag", "☁️ Server" }
+                                                    span { class: "server-file-tag", "â˜ï¸ Server" }
                                                 }
                                             }
                                             td { "{cat_label}" }
@@ -1116,21 +1116,21 @@ pub fn Media() -> Element {
                         div { class: "modal-body",
                             div { class: "tutorial-feature-list",
                                 div { class: "tutorial-feature-item",
-                                    span { class: "feature-bullet", "⚡" }
+                                    span { class: "feature-bullet", "âš¡" }
                                     div {
-                                        strong { "Direct Local Play (Recommended • 0 Upload): " }
-                                        p { "Streams video directly from your computer's local hard drive or SSD with 0 network transfer, 0 wait time, and 0 memory bloat. Ideal for 4K movies (2GB–50GB+), high-bitrate anime, and instant playback." }
+                                        strong { "Direct Local Play (Recommended â€¢ 0 Upload): " }
+                                        p { "Streams video directly from your computer's local hard drive or SSD with 0 network transfer, 0 wait time, and 0 memory bloat. Ideal for 4K movies (2GBâ€“50GB+), high-bitrate anime, and instant playback." }
                                     }
                                 }
                                 div { class: "tutorial-feature-item",
-                                    span { class: "feature-bullet", "☁️" }
+                                    span { class: "feature-bullet", "â˜ï¸" }
                                     div {
                                         strong { "Server Sync (Shared Network Storage): " }
                                         p { "Uploads and stores a copy of your file in FastMojoApp's backend \"uploads/\" directory. Use this when you want to stream this file to other devices on your home Wi-Fi (phones, tablets, Smart TVs) or run server-side ffprobe media analysis." }
                                     }
                                 }
                                 div { class: "tutorial-feature-item",
-                                    span { class: "feature-bullet", "🛑" }
+                                    span { class: "feature-bullet", "ðŸ›‘" }
                                     div {
                                         strong { "Cancel Anytime: " }
                                         p { "If you start an upload by mistake or it's taking too long, click the \"Cancel Upload\" button on the banner to stop the upload immediately." }
@@ -1204,7 +1204,7 @@ pub fn Media() -> Element {
                             }
 
                             if remote_loading() {
-                                p { class: "status-text", "Fetching remote directory from WebDAV/NAS…" }
+                                p { class: "status-text", "Fetching remote directory from WebDAV/NASâ€¦" }
                             } else if remote_files.read().is_empty() {
                                 p { class: "status-text", "No files found in this directory." }
                             } else {
@@ -1243,7 +1243,7 @@ pub fn Media() -> Element {
                                                                 let p_import = p.clone();
                                                                 let t = n.clone();
                                                                 spawn(async move {
-                                                                    toast.info(format!("Importing {t} from NAS…"));
+                                                                    toast.info(format!("Importing {t} from NASâ€¦"));
                                                                     match api.import_cloud("casaos_nas", &p_import).await {
                                                                         Ok(_) => {
                                                                             toast.success(format!("Imported {t} to library!"));
@@ -1413,6 +1413,12 @@ fn MediaPlayerModal(
     let mut preferred_language = use_signal(String::new);
     let mut resume_time_after_switch = use_signal(|| None::<f64>);
 
+    // Categorized Bar & Custom Seekbar State
+    let mut active_cat = use_signal(|| None::<&'static str>);
+    let mut seek_theme = use_signal(|| "circle".to_string()); // "circle", "bar", "f1", "bus", "custom"
+    let mut seek_custom_src = use_signal(|| "ðŸš€".to_string());
+    let mut seek_custom_is_img = use_signal(|| false);
+
     // Image Viewer & Inspector State
     let mut zoom = use_signal(|| 1.0_f64);
     let mut photo_edit_open = use_signal(|| false);
@@ -1420,12 +1426,12 @@ fn MediaPlayerModal(
     let mut photo_slideshow = use_signal(|| false);
     let mut photo_dims = use_signal(|| {
         if let (Some(w), Some(h)) = (item.width, item.height) {
-            format!("{w} × {h}")
+            format!("{w} Ã— {h}")
         } else {
-            "— × —".to_string()
+            "â€” Ã— â€”".to_string()
         }
     });
-    let mut photo_date_str = use_signal(|| "—".to_string());
+    let mut photo_date_str = use_signal(|| "â€”".to_string());
     let mut photo_time_str = use_signal(String::new);
     let mut renaming_info = use_signal(|| false);
     let mut rename_draft = use_signal(|| filename.clone());
@@ -1435,7 +1441,7 @@ fn MediaPlayerModal(
     // Sync inspector fields whenever active item updates
     let mod_stamp_sec = item.modified;
     let init_dims = if let (Some(w), Some(h)) = (item.width, item.height) {
-        Some(format!("{w} × {h}"))
+        Some(format!("{w} Ã— {h}"))
     } else {
         None
     };
@@ -1491,7 +1497,7 @@ fn MediaPlayerModal(
                 ));
                 if let Ok(res) = ev.recv::<String>().await {
                     let mut sp = res.splitn(2, '\n');
-                    date_sig.set(sp.next().unwrap_or("—").to_string());
+                    date_sig.set(sp.next().unwrap_or("â€”").to_string());
                     time_sig.set(sp.next().unwrap_or("").to_string());
                 }
             });
@@ -1681,7 +1687,7 @@ fn MediaPlayerModal(
                             let mins = Math.floor((dur % 3600) / 60);
                             let secs = dur % 60;
                             let durStr = (hours > 0 ? hours + 'h ' : '') + mins + 'm ' + secs + 's';
-                            b.innerText = q + ' (' + w + '×' + h + ') • ' + durStr;
+                            b.innerText = q + ' (' + w + 'Ã—' + h + ') â€¢ ' + durStr;
                             b.style.display = 'inline-flex';
                         }
                     },
@@ -1758,7 +1764,7 @@ fn MediaPlayerModal(
                             if (v.videoWidth && v.videoHeight) {
                                 let resBadge = document.getElementById('theatre-live-resolution');
                                 if (resBadge) {
-                                    resBadge.innerText = v.videoWidth + ' × ' + v.videoHeight;
+                                    resBadge.innerText = v.videoWidth + ' Ã— ' + v.videoHeight;
                                     resBadge.style.display = 'inline-flex';
                                 }
                             }
@@ -2102,7 +2108,7 @@ fn MediaPlayerModal(
                                     onerror: move |_| {
                                         if selected_audio_track().unwrap_or(0) > 0 {
                                             selected_audio_track.set(Some(0));
-                                            toast.info("Selected audio track unavailable — playing default video audio");
+                                            toast.info("Selected audio track unavailable â€” playing default video audio");
                                         }
                                     },
                                     onloadedmetadata: move |_| {
@@ -2167,7 +2173,7 @@ fn MediaPlayerModal(
                             }
                             button {
                                 class: "hud-round-btn",
-                                title: "Rewind 10 seconds (J / ←)",
+                                title: "Rewind 10 seconds (J / â†)",
                                 onclick: move |_| {
                                     spawn(async move {
                                         let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.currentTime -= 10;");
@@ -2190,7 +2196,7 @@ fn MediaPlayerModal(
                             }
                             button {
                                 class: "hud-round-btn",
-                                title: "Forward 10 seconds (L / →)",
+                                title: "Forward 10 seconds (L / â†’)",
                                 onclick: move |_| {
                                     spawn(async move {
                                         let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.currentTime += 10;");
@@ -2300,35 +2306,57 @@ fn MediaPlayerModal(
                             // Tier 1: Scrubber Lane (Full Width, flanked by Current Time & Remaining Time)
                             div { class: "theatre-scrubber-lane",
                                 span { id: "theatre-cur-time", class: "theatre-time-badge time-current", "00:00" }
-                                div {
-                                    id: "theatre-track-wrapper",
-                                    class: "theatre-track-wrapper",
-                                    title: "Click or drag to seek",
-                                    onclick: move |e| {
-                                        e.stop_propagation();
-                                        let client_x = e.client_coordinates().x;
-                                        spawn(async move {
-                                            let _ = document::eval(&format!(
-                                                "if (window.__fastmojo_player && window.__fastmojo_player.seekAtClientX) window.__fastmojo_player.seekAtClientX({client_x});"
-                                            ));
-                                        });
-                                    },
-                                    div { id: "theatre-progress-fill", class: "theatre-progress-fill" }
-                                    div { id: "theatre-scrubber-thumb", class: "theatre-scrubber-thumb" }
+                                {
+                                    let st = seek_theme();
+                                    let track_cls = match st.as_str() {
+                                        "f1" => "theatre-track-wrapper theme-f1",
+                                        "bus" => "theatre-track-wrapper theme-bus",
+                                        "bar" => "theatre-track-wrapper theme-bar",
+                                        _ => "theatre-track-wrapper",
+                                    };
+                                    let thumb_cls = match st.as_str() {
+                                        "bar" => "theatre-scrubber-thumb thumb-bar",
+                                        "f1" | "bus" | "custom" => "theatre-scrubber-thumb thumb-emoji",
+                                        _ => "theatre-scrubber-thumb",
+                                    };
+                                    rsx! {
+                                        div {
+                                            id: "theatre-track-wrapper",
+                                            class: "{track_cls}",
+                                            title: "Click or drag to seek",
+                                            onclick: move |e| {
+                                                e.stop_propagation();
+                                                let client_x = e.client_coordinates().x;
+                                                spawn(async move {
+                                                    let _ = document::eval(&format!(
+                                                        "if (window.__fastmojo_player && window.__fastmojo_player.seekAtClientX) window.__fastmojo_player.seekAtClientX({client_x});"
+                                                    ));
+                                                });
+                                            },
+                                            div { id: "theatre-progress-fill", class: "theatre-progress-fill" }
+                                            div { id: "theatre-scrubber-thumb", class: "{thumb_cls}",
+                                                if st == "f1" {
+                                                    span { class: "seek-emoji-badge", "ðŸŽï¸" }
+                                                } else if st == "bus" {
+                                                    span { class: "seek-emoji-badge", "ðŸšŒ" }
+                                                } else if st == "custom" {
+                                                    if seek_custom_is_img() {
+                                                        img { src: "{seek_custom_src()}", class: "seek-custom-img", alt: "Seek" }
+                                                    } else {
+                                                        span { class: "seek-emoji-badge", "{seek_custom_src()}" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                                 span { id: "theatre-rem-time", class: "theatre-time-badge time-remaining", "-00:00" }
                             }
 
-                            // Tier 2: Primary Playback Controls Row (MX Player / Cinema Centered Hero Controls)
+                            // Tier 2: Primary Playback Controls Row (Sound Bar + Category Toggles + Aspect/Snapshot/Fullscreen)
                             div { class: "theatre-primary-controls",
-                                // Left cluster: Kid Screen Lock & Volume Boost Slider
+                                // Left cluster: Volume Boost Slider + Compact Category Toggles
                                 div { class: "playback-left-cluster",
-                                    button {
-                                        class: "hud-round-btn",
-                                        title: "Screen Lock (Kid Lock) - Hides all controls and blocks touches (K)",
-                                        onclick: move |_| screen_locked.set(true),
-                                        Icon { kind: IconKind::Lock, size: 16 }
-                                    }
                                     div { class: "volume-slider-group",
                                         button {
                                             class: "volume-mute-btn",
@@ -2364,16 +2392,66 @@ fn MediaPlayerModal(
                                         span {
                                             class: if volume() > 100.0 { "volume-readout is-boosted" } else { "volume-readout" },
                                             if volume() > 100.0 {
-                                                "{volume():.0}% 🔥"
+                                                "{volume():.0}% ðŸ”¥"
                                             } else {
                                                 "{volume():.0}%"
                                             }
                                         }
                                     }
+
+                                    if !is_expanded() {
+                                        div { class: "theatre-cat-bar",
+                                            button {
+                                                class: if active_cat() == Some("audio_subs") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                title: "Open Audio, Equalizer, Language & Subtitles",
+                                                onclick: move |_| {
+                                                    if active_cat() == Some("audio_subs") { active_cat.set(None); } else { active_cat.set(Some("audio_subs")); }
+                                                },
+                                                Icon { kind: IconKind::Sliders, size: 14 }
+                                                span { "Audio & Subs" }
+                                            }
+                                            button {
+                                                class: if active_cat() == Some("playback") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                title: "Open Speed, Repeat, Shuffle & Queue",
+                                                onclick: move |_| {
+                                                    if active_cat() == Some("playback") { active_cat.set(None); } else { active_cat.set(Some("playback")); }
+                                                },
+                                                Icon { kind: IconKind::Speedometer, size: 14 }
+                                                span { "Playback" }
+                                            }
+                                            button {
+                                                class: if active_cat() == Some("view") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                title: "Open Aspect Comparison, Rotate, Mirror & Night Mode",
+                                                onclick: move |_| {
+                                                    if active_cat() == Some("view") { active_cat.set(None); } else { active_cat.set(Some("view")); }
+                                                },
+                                                Icon { kind: IconKind::AspectRatio, size: 14 }
+                                                span { "View" }
+                                            }
+                                            button {
+                                                class: if active_cat() == Some("tools") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                title: "Open Seekbar Themes, Clip Trim, Info & Keys",
+                                                onclick: move |_| {
+                                                    if active_cat() == Some("tools") { active_cat.set(None); } else { active_cat.set(Some("tools")); }
+                                                },
+                                                Icon { kind: IconKind::Split, size: 14 }
+                                                span { "Tools" }
+                                            }
+                                        }
+                                    }
                                 }
 
-                                // Right cluster: Aspect Ratio, Snapshot Camera & Fullscreen
+                                // Right cluster: Graphical Aspect View, Aspect Cycle, Snapshot Camera & Fullscreen
                                 div { class: "playback-right-cluster",
+                                    button {
+                                        class: if drawer() == Some("aspect") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                        title: "Graphical Aspect Ratio Comparison & Screen Coverage",
+                                        onclick: move |_| {
+                                            if drawer() == Some("aspect") { drawer.set(None); } else { drawer.set(Some("aspect")); }
+                                        },
+                                        Icon { kind: IconKind::AspectRatio, size: 15 }
+                                        span { "Aspect View" }
+                                    }
                                     button {
                                         class: "theatre-pill-btn",
                                         title: "Cycle Aspect Ratio (Fit, Fill, 1.43:1 IMAX, 16:9, 4:3, 21:9)",
@@ -2451,243 +2529,416 @@ fn MediaPlayerModal(
                                 }
                             }
 
-                            // Tier 3: TV/Cinema Categorized Quick Pill Control Bar (Vanish completely when expanded!)
+                            // Tier 3: Expandable Category Options Bar (opens only the clicked category)
                             if !is_expanded() {
-                                div {
-                                    id: "theatre-status-meta-bar",
-                                    class: "theatre-status-meta-bar",
-                                    div { class: "theatre-pill-row",
-                                        // Category 1: Audio & Subtitles
-                                        div { class: "theatre-pill-group",
-                                            span { class: "theatre-pill-group-label", "Audio & Subs" }
-                                            button {
-                                                class: if drawer() == Some("audio_eq") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                title: "5-Band Audio Equalizer & Audio Track Sync",
-                                                onclick: move |_| {
-                                                    if drawer() == Some("audio_eq") { drawer.set(None); } else { drawer.set(Some("audio_eq")); }
-                                                },
-                                                Icon { kind: IconKind::Sliders, size: 15 }
-                                                span { "Audio & EQ" }
-                                            }
-                                            button {
-                                                class: if drawer() == Some("subtitles") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                title: "Load Subtitles & Adjust Delay Slider",
-                                                onclick: move |_| {
-                                                    if drawer() == Some("subtitles") { drawer.set(None); } else { drawer.set(Some("subtitles")); }
-                                                },
-                                                Icon { kind: IconKind::Subtitles, size: 15 }
-                                                span {
-                                                    if let Some(sub) = sub_filename.read().as_ref() {
-                                                        "Subtitles: {sub}"
-                                                    } else {
-                                                        "Subtitles"
-                                                    }
-                                                }
-                                            }
-                                            if !audio_tracks.read().is_empty() {
-                                                div { class: "speed-selector-group",
-                                                    title: "Audio Language Track",
-                                                    Icon { kind: IconKind::Volume, size: 14 }
-                                                    select {
-                                                        class: "speed-select-native",
-                                                        value: "{selected_audio_track().unwrap_or(0)}",
-                                                        onchange: move |e| {
-                                                            if let Ok(idx) = e.value().parse::<usize>() {
-                                                                spawn(async move {
-                                                                    let mut ev = document::eval("let v = document.querySelector('.player-video'); dioxus.send(v ? v.currentTime : 0);");
-                                                                    if let Ok(t) = ev.recv::<f64>().await {
-                                                                        resume_time_after_switch.set(Some(t));
-                                                                    }
-                                                                    selected_audio_track.set(Some(idx));
-                                                                });
-                                                            }
+                                if let Some(cat) = active_cat() {
+                                    div {
+                                        id: "theatre-status-meta-bar",
+                                        class: "theatre-status-meta-bar",
+                                        div { class: "theatre-pill-row",
+                                            if cat == "audio_subs" {
+                                                div { class: "theatre-pill-group",
+                                                    span { class: "theatre-pill-group-label", "Audio & Subs" }
+                                                    button {
+                                                        class: if drawer() == Some("audio_eq") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                        title: "5-Band Audio Equalizer & Audio Track Sync",
+                                                        onclick: move |_| {
+                                                            if drawer() == Some("audio_eq") { drawer.set(None); } else { drawer.set(Some("audio_eq")); }
                                                         },
-                                                        for tr in audio_tracks.read().iter() {
-                                                            {
-                                                                let label = if tr.title.is_empty() {
-                                                                    format!("{} ({})", tr.language.to_uppercase(), tr.codec)
-                                                                } else {
-                                                                    format!("{} • {}", tr.language.to_uppercase(), tr.title)
-                                                                };
-                                                                rsx! {
-                                                                    option { key: "aud-{tr.audio_index}", value: "{tr.audio_index}", "{label}" }
-                                                                }
+                                                        Icon { kind: IconKind::Sliders, size: 15 }
+                                                        span { "Audio & EQ" }
+                                                    }
+                                                    button {
+                                                        class: if drawer() == Some("subtitles") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                        title: "Load Subtitles & Adjust Delay Slider",
+                                                        onclick: move |_| {
+                                                            if drawer() == Some("subtitles") { drawer.set(None); } else { drawer.set(Some("subtitles")); }
+                                                        },
+                                                        Icon { kind: IconKind::Subtitles, size: 15 }
+                                                        span {
+                                                            if let Some(sub) = sub_filename.read().as_ref() {
+                                                                "Subtitles: {sub}"
+                                                            } else {
+                                                                "Subtitles"
                                                             }
                                                         }
                                                     }
-                                                }
-                                                {
-                                                    let active_idx = selected_audio_track().unwrap_or(0);
-                                                    let active_lang = audio_tracks
-                                                        .read()
-                                                        .iter()
-                                                        .find(|t| t.audio_index == active_idx)
-                                                        .map(|t| t.language.clone())
-                                                        .unwrap_or_default();
-                                                    let show_set_default = !active_lang.is_empty() && active_lang != "und";
-                                                    let is_already_pref = !preferred_language.read().is_empty()
-                                                        && preferred_language.read().eq_ignore_ascii_case(&active_lang);
-                                                    let api_pref = api.clone();
-                                                    rsx! {
-                                                        if show_set_default {
-                                                            button {
-                                                                class: if is_already_pref { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                                title: "Set this language as your default media audio preference",
-                                                                onclick: move |_| {
-                                                                    let api = api_pref.clone();
-                                                                    let lang_save = active_lang.clone();
-                                                                    spawn(async move {
-                                                                        let patch = serde_json::json!({ "media_language": lang_save });
-                                                                        match api.patch_settings(&patch).await {
-                                                                            Ok(_) => {
-                                                                                preferred_language.set(lang_save.clone());
-                                                                                toast.success(format!("Default media language set to {}", lang_save.to_uppercase()));
+                                                    if !audio_tracks.read().is_empty() {
+                                                        div { class: "speed-selector-group",
+                                                            title: "Audio Language Track",
+                                                            Icon { kind: IconKind::Volume, size: 14 }
+                                                            select {
+                                                                class: "speed-select-native",
+                                                                value: "{selected_audio_track().unwrap_or(0)}",
+                                                                onchange: move |e| {
+                                                                    if let Ok(idx) = e.value().parse::<usize>() {
+                                                                        spawn(async move {
+                                                                            let mut ev = document::eval("let v = document.querySelector('.player-video'); dioxus.send(v ? v.currentTime : 0);");
+                                                                            if let Ok(t) = ev.recv::<f64>().await {
+                                                                                resume_time_after_switch.set(Some(t));
                                                                             }
-                                                                            Err(err) => toast.error(err),
-                                                                        }
-                                                                    });
+                                                                            selected_audio_track.set(Some(idx));
+                                                                        });
+                                                                    }
                                                                 },
-                                                                span {
-                                                                    if is_already_pref { "Default: {active_lang.to_uppercase()}" } else { "Set Default" }
+                                                                for tr in audio_tracks.read().iter() {
+                                                                    {
+                                                                        let label = if tr.title.is_empty() {
+                                                                            format!("{} ({})", tr.language.to_uppercase(), tr.codec)
+                                                                        } else {
+                                                                            format!("{} â€¢ {}", tr.language.to_uppercase(), tr.title)
+                                                                        };
+                                                                        rsx! {
+                                                                            option { key: "aud-{tr.audio_index}", value: "{tr.audio_index}", "{label}" }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                        {
+                                                            let active_idx = selected_audio_track().unwrap_or(0);
+                                                            let active_lang = audio_tracks
+                                                                .read()
+                                                                .iter()
+                                                                .find(|t| t.audio_index == active_idx)
+                                                                .map(|t| t.language.clone())
+                                                                .unwrap_or_default();
+                                                            let show_set_default = !active_lang.is_empty() && active_lang != "und";
+                                                            let is_already_pref = !preferred_language.read().is_empty()
+                                                                && preferred_language.read().eq_ignore_ascii_case(&active_lang);
+                                                            let api_pref = api.clone();
+                                                            rsx! {
+                                                                if show_set_default {
+                                                                    button {
+                                                                        class: if is_already_pref { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                                        title: "Set this language as your default media audio preference",
+                                                                        onclick: move |_| {
+                                                                            let api = api_pref.clone();
+                                                                            let lang_save = active_lang.clone();
+                                                                            spawn(async move {
+                                                                                let patch = serde_json::json!({ "media_language": lang_save });
+                                                                                match api.patch_settings(&patch).await {
+                                                                                    Ok(_) => {
+                                                                                        preferred_language.set(lang_save.clone());
+                                                                                        toast.success(format!("Default media language set to {}", lang_save.to_uppercase()));
+                                                                                    }
+                                                                                    Err(err) => toast.error(err),
+                                                                                }
+                                                                            });
+                                                                        },
+                                                                        span {
+                                                                            if is_already_pref { "Default: {active_lang.to_uppercase()}" } else { "Set Default" }
+                                                                        }
+                                                                    }
                                                                 }
                                                             }
                                                         }
                                                     }
                                                 }
-                                            }
-                                        }
-
-                                        // Category 2: Playback & Queue
-                                        div { class: "theatre-pill-group",
-                                            span { class: "theatre-pill-group-label", "Playback" }
-                                            div { class: "speed-selector-group",
-                                                Icon { kind: IconKind::Speedometer, size: 14 }
-                                                select {
-                                                    class: "speed-select-native",
-                                                    title: "Playback Speed",
-                                                    value: "{playback_rate()}",
-                                                    onchange: move |e| {
-                                                        if let Ok(rate) = e.value().parse::<f64>() {
-                                                            playback_rate.set(rate);
-                                                            spawn(async move {
-                                                                let _ = document::eval(&format!(
-                                                                    "let v = document.querySelector('.player-video'); if (v) v.playbackRate = {rate};"
-                                                                ));
-                                                            });
+                                            } else if cat == "playback" {
+                                                div { class: "theatre-pill-group",
+                                                    span { class: "theatre-pill-group-label", "Playback" }
+                                                    div { class: "speed-selector-group",
+                                                        Icon { kind: IconKind::Speedometer, size: 14 }
+                                                        select {
+                                                            class: "speed-select-native",
+                                                            title: "Playback Speed",
+                                                            value: "{playback_rate()}",
+                                                            onchange: move |e| {
+                                                                if let Ok(rate) = e.value().parse::<f64>() {
+                                                                    playback_rate.set(rate);
+                                                                    spawn(async move {
+                                                                        let _ = document::eval(&format!(
+                                                                            "let v = document.querySelector('.player-video'); if (v) v.playbackRate = {rate};"
+                                                                        ));
+                                                                    });
+                                                                }
+                                                            },
+                                                            option { value: "0.5", "0.5x" }
+                                                            option { value: "0.75", "0.75x" }
+                                                            option { value: "1.0", "1.0x" }
+                                                            option { value: "1.25", "1.25x" }
+                                                            option { value: "1.5", "1.5x" }
+                                                            option { value: "2.0", "2.0x" }
                                                         }
-                                                    },
-                                                    option { value: "0.5", "0.5x" }
-                                                    option { value: "0.75", "0.75x" }
-                                                    option { value: "1.0", "1.0x" }
-                                                    option { value: "1.25", "1.25x" }
-                                                    option { value: "1.5", "1.5x" }
-                                                    option { value: "2.0", "2.0x" }
-                                                }
-                                            }
-                                            button {
-                                                class: if repeat_mode() != "off" { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                title: "Repeat Mode (Off / All / One)",
-                                                onclick: move |_| {
-                                                    let nxt = match repeat_mode().as_str() {
-                                                        "off" => "all",
-                                                        "all" => "one",
-                                                        _ => "off",
-                                                    };
-                                                    repeat_mode.set(nxt.to_string());
-                                                },
-                                                Icon { kind: IconKind::Repeat, size: 14 }
-                                                span {
-                                                    match repeat_mode().as_str() {
-                                                        "all" => "Repeat: All",
-                                                        "one" => "Repeat: 1",
-                                                        _ => "Repeat: Off",
+                                                    }
+                                                    button {
+                                                        class: if repeat_mode() != "off" { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                        title: "Repeat Mode (Off / All / One)",
+                                                        onclick: move |_| {
+                                                            let nxt = match repeat_mode().as_str() {
+                                                                "off" => "all",
+                                                                "all" => "one",
+                                                                _ => "off",
+                                                            };
+                                                            repeat_mode.set(nxt.to_string());
+                                                        },
+                                                        Icon { kind: IconKind::Repeat, size: 14 }
+                                                        span {
+                                                            match repeat_mode().as_str() {
+                                                                "all" => "Repeat: All",
+                                                                "one" => "Repeat: 1",
+                                                                _ => "Repeat: Off",
+                                                            }
+                                                        }
+                                                    }
+                                                    button {
+                                                        class: if is_shuffle() { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                        title: "Toggle Playlist Shuffle",
+                                                        onclick: move |_| is_shuffle.set(!is_shuffle()),
+                                                        Icon { kind: IconKind::Shuffle, size: 14 }
+                                                        span { if is_shuffle() { "Shuffle: ON" } else { "Shuffle: OFF" } }
+                                                    }
+                                                    button {
+                                                        class: if drawer() == Some("queue") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                        title: "Playback Queue & Playlist Reorder",
+                                                        onclick: move |_| {
+                                                            if drawer() == Some("queue") { drawer.set(None); } else { drawer.set(Some("queue")); }
+                                                        },
+                                                        Icon { kind: IconKind::Playlist, size: 15 }
+                                                        span { "Queue ({queue.read().len()})" }
                                                     }
                                                 }
-                                            }
-                                            button {
-                                                class: if is_shuffle() { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                title: "Toggle Playlist Shuffle",
-                                                onclick: move |_| is_shuffle.set(!is_shuffle()),
-                                                Icon { kind: IconKind::Shuffle, size: 14 }
-                                                span { if is_shuffle() { "Shuffle: ON" } else { "Shuffle: OFF" } }
-                                            }
-                                            button {
-                                                class: if drawer() == Some("queue") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                title: "Playback Queue & Playlist Reorder",
-                                                onclick: move |_| {
-                                                    if drawer() == Some("queue") { drawer.set(None); } else { drawer.set(Some("queue")); }
-                                                },
-                                                Icon { kind: IconKind::Playlist, size: 15 }
-                                                span { "Queue ({queue.read().len()})" }
-                                            }
-                                        }
-
-                                        // Category 3: View & Screen
-                                        div { class: "theatre-pill-group",
-                                            span { class: "theatre-pill-group-label", "View" }
-                                            button {
-                                                class: "theatre-pill-btn",
-                                                title: "Rotate Screen 90° (R)",
-                                                onclick: move |_| rotation.set((rotation() + 90) % 360),
-                                                Icon { kind: IconKind::Rotate, size: 14 }
-                                                span { "{rotation()}°" }
-                                            }
-                                            button {
-                                                class: if mirror_mode() { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                title: "Mirror Video Horizontally",
-                                                onclick: move |_| mirror_mode.set(!mirror_mode()),
-                                                Icon { kind: IconKind::FlipHorizontal, size: 14 }
-                                                span { "Mirror" }
-                                            }
-                                            button {
-                                                class: if night_mode() { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                title: "Night Mode Eye Comfort",
-                                                onclick: move |_| night_mode.set(!night_mode()),
-                                                Icon { kind: IconKind::Moon, size: 14 }
-                                                span { "Night" }
-                                            }
-                                        }
-
-                                        // Category 4: Tools & File Info
-                                        div { class: "theatre-pill-group",
-                                            span { class: "theatre-pill-group-label", "Tools" }
-                                            button {
-                                                class: if drawer() == Some("trim") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                title: "Lossless Clip Trim (FFmpeg)",
-                                                onclick: move |_| {
-                                                    if drawer() == Some("trim") { drawer.set(None); } else { drawer.set(Some("trim")); }
-                                                },
-                                                Icon { kind: IconKind::Split, size: 14 }
-                                                span { "Trim" }
-                                            }
-                                            button {
-                                                class: if drawer() == Some("details") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                title: "Stream & File Info Inspector",
-                                                onclick: move |_| {
-                                                    if drawer() == Some("details") { drawer.set(None); } else { drawer.set(Some("details")); }
-                                                },
-                                                Icon { kind: IconKind::InfoCircle, size: 15 }
-                                                span { "Info" }
-                                            }
-                                            button {
-                                                class: if drawer() == Some("shortcuts") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                title: "Keyboard Shortcuts Guide (?)",
-                                                onclick: move |_| {
-                                                    if drawer() == Some("shortcuts") { drawer.set(None); } else { drawer.set(Some("shortcuts")); }
-                                                },
-                                                Icon { kind: IconKind::Keyboard, size: 14 }
-                                                span { "Keys" }
-                                            }
-                                            div { class: "theatre-pill-badge",
-                                                Icon { kind: IconKind::Media, size: 14 }
-                                                span { "Video: {ext_badge_text}" }
-                                                span { id: "theatre-live-resolution", style: "display: none;", "1080p" }
-                                                span { "• {size_badge_text}" }
+                                            } else if cat == "view" {
+                                                div { class: "theatre-pill-group",
+                                                    span { class: "theatre-pill-group-label", "View" }
+                                                    button {
+                                                        class: if drawer() == Some("aspect") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                        title: "Graphical Aspect Ratio Comparison",
+                                                        onclick: move |_| {
+                                                            if drawer() == Some("aspect") { drawer.set(None); } else { drawer.set(Some("aspect")); }
+                                                        },
+                                                        Icon { kind: IconKind::AspectRatio, size: 14 }
+                                                        span { "Aspect View" }
+                                                    }
+                                                    button {
+                                                        class: "theatre-pill-btn",
+                                                        title: "Rotate Screen 90Â° (R)",
+                                                        onclick: move |_| rotation.set((rotation() + 90) % 360),
+                                                        Icon { kind: IconKind::Rotate, size: 14 }
+                                                        span { "{rotation()}Â°" }
+                                                    }
+                                                    button {
+                                                        class: if mirror_mode() { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                        title: "Mirror Video Horizontally",
+                                                        onclick: move |_| mirror_mode.set(!mirror_mode()),
+                                                        Icon { kind: IconKind::FlipHorizontal, size: 14 }
+                                                        span { "Mirror" }
+                                                    }
+                                                    button {
+                                                        class: if night_mode() { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                        title: "Night Mode Eye Comfort",
+                                                        onclick: move |_| night_mode.set(!night_mode()),
+                                                        Icon { kind: IconKind::Moon, size: 14 }
+                                                        span { "Night" }
+                                                    }
+                                                }
+                                            } else if cat == "tools" {
+                                                div { class: "theatre-pill-group",
+                                                    span { class: "theatre-pill-group-label", "Tools" }
+                                                    button {
+                                                        class: if drawer() == Some("seek_theme") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                        title: "Customize Video Seekbar Thumb (Bar, F1 Car, Bus, Custom Photo)",
+                                                        onclick: move |_| {
+                                                            if drawer() == Some("seek_theme") { drawer.set(None); } else { drawer.set(Some("seek_theme")); }
+                                                        },
+                                                        span { "ðŸŽï¸ Seekbar Style" }
+                                                    }
+                                                    button {
+                                                        class: if drawer() == Some("trim") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                        title: "Lossless Clip Trim (FFmpeg)",
+                                                        onclick: move |_| {
+                                                            if drawer() == Some("trim") { drawer.set(None); } else { drawer.set(Some("trim")); }
+                                                        },
+                                                        Icon { kind: IconKind::Split, size: 14 }
+                                                        span { "Trim" }
+                                                    }
+                                                    button {
+                                                        class: if drawer() == Some("details") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                        title: "Stream & File Info Inspector",
+                                                        onclick: move |_| {
+                                                            if drawer() == Some("details") { drawer.set(None); } else { drawer.set(Some("details")); }
+                                                        },
+                                                        Icon { kind: IconKind::InfoCircle, size: 15 }
+                                                        span { "Info" }
+                                                    }
+                                                    button {
+                                                        class: if drawer() == Some("shortcuts") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                                        title: "Keyboard Shortcuts Guide (?)",
+                                                        onclick: move |_| {
+                                                            if drawer() == Some("shortcuts") { drawer.set(None); } else { drawer.set(Some("shortcuts")); }
+                                                        },
+                                                        Icon { kind: IconKind::Keyboard, size: 14 }
+                                                        span { "Keys" }
+                                                    }
+                                                    div { class: "theatre-pill-badge",
+                                                        Icon { kind: IconKind::Media, size: 14 }
+                                                        span { "Video: {ext_badge_text}" }
+                                                        span { id: "theatre-live-resolution", style: "display: none;", "1080p" }
+                                                        span { "â€¢ {size_badge_text}" }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
+            // Graphical Aspect Ratio Comparison Modal
+            if drawer() == Some("aspect") {
+                div {
+                    class: "player-drawer-backdrop",
+                    onclick: move |_| drawer.set(None),
+                    div {
+                        class: "player-drawer-modal",
+                        style: "max-width: 680px;",
+                        onclick: move |e| e.stop_propagation(),
+                        div { class: "player-drawer-header",
+                            h4 {
+                                Icon { kind: IconKind::AspectRatio, size: 18 }
+                                span { "Graphical Aspect View & Screen Coverage Comparison" }
+                            }
+                            button {
+                                class: "icon-button sm",
+                                onclick: move |_| drawer.set(None),
+                                Icon { kind: IconKind::Close, size: 16 }
+                            }
+                        }
+                        div { class: "player-drawer-body",
+                            p { class: "muted", "Compare how much of your 16:9 theatre viewport each mode uses and click any card to apply:" }
+                            div { class: "aspect-compare-grid",
+                                for (mode_id, title, coverage, box_style) in [
+                                    ("contain", "Fit (Original)", "100% Frame â€¢ Zero Crop", "width: 88%; height: 88%;"),
+                                    ("cover", "Fill (Crop)", "100% Screen â€¢ Edge Crop", "width: 100%; height: 100%;"),
+                                    ("1.43", "1.43:1 IMAX", "~80% Width Ã— 100% Height", "width: 80%; height: 100%;"),
+                                    ("16:9", "16:9 Widescreen", "100% Width Ã— 100% Height", "width: 100%; height: 100%;"),
+                                    ("4:3", "4:3 Classic", "75% Width Ã— 100% Height", "width: 75%; height: 100%;"),
+                                    ("21:9", "21:9 Ultrawide", "100% Width Ã— ~76% Height", "width: 100%; height: 76%;"),
+                                ] {
+                                    {
+                                        let is_cur = aspect_ratio() == mode_id;
+                                        let m_str = mode_id.to_string();
+                                        rsx! {
+                                            button {
+                                                key: "ar-{mode_id}",
+                                                class: if is_cur { "aspect-compare-card active" } else { "aspect-compare-card" },
+                                                onclick: move |_| aspect_ratio.set(m_str.clone()),
+                                                div { class: "aspect-preview-screen",
+                                                    div { class: "aspect-preview-video", style: "{box_style}",
+                                                        span { "{mode_id}" }
+                                                    }
+                                                }
+                                                strong { "{title}" }
+                                                span { class: "muted", "{coverage}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Custom Seekbar Thumb & Road Theme Modal
+            if drawer() == Some("seek_theme") {
+                div {
+                    class: "player-drawer-backdrop",
+                    onclick: move |_| drawer.set(None),
+                    div {
+                        class: "player-drawer-modal",
+                        onclick: move |e| e.stop_propagation(),
+                        div { class: "player-drawer-header",
+                            h4 {
+                                span { "ðŸŽï¸ Seekbar Thumb & Road Theme" }
+                            }
+                            button {
+                                class: "icon-button sm",
+                                onclick: move |_| drawer.set(None),
+                                Icon { kind: IconKind::Close, size: 16 }
+                            }
+                        }
+                        div { class: "player-drawer-body stack-gap-sm",
+                            label { class: "label", "Choose Seekbar Style" }
+                            div { class: "format-grid",
+                                for (tid, tlabel) in [
+                                    ("circle", "â— Circle"),
+                                    ("bar", "â–® Vertical Bar"),
+                                    ("f1", "ðŸŽï¸ F1 Car + Road"),
+                                    ("bus", "ðŸšŒ Bus + Road"),
+                                    ("custom", "âœ¨ Custom Sticker / Photo"),
+                                ] {
+                                    {
+                                        let is_sel = seek_theme() == tid;
+                                        let tid_s = tid.to_string();
+                                        rsx! {
+                                            button {
+                                                key: "seek-{tid}",
+                                                class: if is_sel { "format-chip selected" } else { "format-chip" },
+                                                onclick: move |_| seek_theme.set(tid_s.clone()),
+                                                "{tlabel}"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if seek_theme() == "custom" {
+                                div { class: "stack-gap-sm",
+                                    label { class: "label", "Pick a Sticker or Upload Custom Photo" }
+                                    div { class: "format-grid",
+                                        for emoji in ["ðŸš€", "âš¡", "ðŸŽ¬", "ðŸ”¥", "â­", "ðŸ›¸", "ðŸï¸"] {
+                                            {
+                                                let em = emoji.to_string();
+                                                rsx! {
+                                                    button {
+                                                        key: "em-{emoji}",
+                                                        class: if !seek_custom_is_img() && seek_custom_src() == emoji { "format-chip selected" } else { "format-chip" },
+                                                        onclick: move |_| {
+                                                            seek_custom_is_img.set(false);
+                                                            seek_custom_src.set(em.clone());
+                                                        },
+                                                        "{emoji}"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    label {
+                                        class: "button secondary sm",
+                                        style: "cursor: pointer; width: fit-content;",
+                                        r#for: "seek-custom-photo-input",
+                                        "Upload Custom Photo / Sticker (.png, .jpg, .webp)"
+                                    }
+                                    input {
+                                        id: "seek-custom-photo-input",
+                                        r#type: "file",
+                                        accept: "image/*",
+                                        style: "display: none;",
+                                        onchange: move |_| {
+                                            spawn(async move {
+                                                let mut ev = document::eval(
+                                                    "const el = document.getElementById('seek-custom-photo-input');
+                                                     if (el && el.files && el.files[0]) {
+                                                         const r = new FileReader();
+                                                         r.onload = function() { dioxus.send(r.result); };
+                                                         r.readAsDataURL(el.files[0]);
+                                                     }"
+                                                );
+                                                if let Ok(data_url) = ev.recv::<String>().await {
+                                                    if !data_url.is_empty() {
+                                                        seek_custom_is_img.set(true);
+                                                        seek_custom_src.set(data_url);
+                                                    }
+                                                }
+                                            });
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Lossless FFmpeg Clip Trim Modal
             if drawer() == Some("trim") {
                 div {
@@ -2698,7 +2949,7 @@ fn MediaPlayerModal(
                         onclick: move |e| e.stop_propagation(),
                         div { class: "player-drawer-header",
                             h4 {
-                                span { "✂️ Lossless Clip Trim (FFmpeg)" }
+                                span { "âœ‚ï¸ Lossless Clip Trim (FFmpeg)" }
                             }
                             button {
                                 class: "icon-button sm",
@@ -2812,7 +3063,7 @@ fn MediaPlayerModal(
                                             }
                                         },
                                         Icon { kind: IconKind::Split, size: 14 }
-                                        span { if trim_busy() { "Trimming…" } else { "Export Lossless Clip" } }
+                                        span { if trim_busy() { "Trimmingâ€¦" } else { "Export Lossless Clip" } }
                                     }
                                     if let Some(ref clip_name) = *trim_result.read() {
                                         a {
@@ -2868,7 +3119,7 @@ fn MediaPlayerModal(
                                     span {
                                         class: if volume() > 100.0 { "volume-readout is-boosted" } else { "volume-readout" },
                                         if volume() > 100.0 {
-                                            "{volume():.0}% 🔥"
+                                            "{volume():.0}% ðŸ”¥"
                                         } else {
                                             "{volume():.0}%"
                                         }
@@ -2914,7 +3165,7 @@ fn MediaPlayerModal(
                                             }
                                             button {
                                                 class: "photo-tool-btn",
-                                                title: "Rotate 90° (R)",
+                                                title: "Rotate 90Â° (R)",
                                                 onclick: move |_| rotation.set((rotation() + 90) % 360),
                                                 Icon { kind: IconKind::Rotate, size: 16 }
                                             }
@@ -3015,7 +3266,7 @@ fn MediaPlayerModal(
                                             button {
                                                 class: "adjust-pill",
                                                 onclick: move |_| rotation.set((rotation() + 270) % 360),
-                                                "Rotate -90°"
+                                                "Rotate -90Â°"
                                             }
                                             button {
                                                 class: "adjust-pill",
@@ -3051,7 +3302,7 @@ fn MediaPlayerModal(
                                             onload: move |_| {
                                                 let mut dims_sig = photo_dims.clone();
                                                 spawn(async move {
-                                                    let mut ev = document::eval("let im = document.getElementById('fastmojo-photo-img'); if (im && im.naturalWidth) dioxus.send(im.naturalWidth + ' × ' + im.naturalHeight);");
+                                                    let mut ev = document::eval("let im = document.getElementById('fastmojo-photo-img'); if (im && im.naturalWidth) dioxus.send(im.naturalWidth + ' Ã— ' + im.naturalHeight);");
                                                     if let Ok(d) = ev.recv::<String>().await {
                                                         dims_sig.set(d);
                                                     }
@@ -3402,7 +3653,7 @@ fn MediaPlayerModal(
                             div {
                                 div { style: "display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;",
                                     label { class: "label", style: "margin: 0;", "Live Subtitle Preview" }
-                                    span { class: "sync-readout-pill", "{sub_size()}px • {sub_color()}" }
+                                    span { class: "sync-readout-pill", "{sub_size()}px â€¢ {sub_color()}" }
                                 }
                                 div { class: "sub-preview-stage",
                                     div {
@@ -3590,9 +3841,9 @@ fn MediaPlayerModal(
                                             for tr in audio_tracks.read().iter() {
                                                 {
                                                     let label = if tr.title.is_empty() {
-                                                        format!("Track {} — {} ({})", tr.audio_index + 1, tr.language.to_uppercase(), tr.codec)
+                                                        format!("Track {} â€” {} ({})", tr.audio_index + 1, tr.language.to_uppercase(), tr.codec)
                                                     } else {
-                                                        format!("Track {} — {} • {}", tr.audio_index + 1, tr.language.to_uppercase(), tr.title)
+                                                        format!("Track {} â€” {} â€¢ {}", tr.audio_index + 1, tr.language.to_uppercase(), tr.title)
                                                     };
                                                     rsx! {
                                                         option { key: "eq-aud-{tr.audio_index}", value: "{tr.audio_index}", "{label}" }
@@ -3681,7 +3932,7 @@ fn MediaPlayerModal(
                                         class: if volume() > 100.0 { "volume-readout is-boosted" } else { "volume-readout" },
                                         style: "font-size: 0.95rem;",
                                         if volume() > 100.0 {
-                                            "{volume():.0}% 🔥 BOOST"
+                                            "{volume():.0}% ðŸ”¥ BOOST"
                                         } else {
                                             "{volume():.0}%"
                                         }
@@ -3804,7 +4055,7 @@ fn MediaPlayerModal(
                         onclick: move |e| e.stop_propagation(),
                         div { class: "player-drawer-header",
                             h4 {
-                                span { "✂️ Lossless Clip Trim (FFmpeg)" }
+                                span { "âœ‚ï¸ Lossless Clip Trim (FFmpeg)" }
                             }
                             button {
                                 class: "icon-button sm",
@@ -3918,7 +4169,7 @@ fn MediaPlayerModal(
                                             }
                                         },
                                         Icon { kind: IconKind::Split, size: 14 }
-                                        span { if trim_busy() { "Trimming…" } else { "Export Lossless Clip" } }
+                                        span { if trim_busy() { "Trimmingâ€¦" } else { "Export Lossless Clip" } }
                                     }
                                     if let Some(ref clip_name) = *trim_result.read() {
                                         a {
@@ -3946,7 +4197,7 @@ fn MediaPlayerModal(
                         onclick: move |e| e.stop_propagation(),
                         div { class: "player-drawer-header",
                             h4 {
-                                span { "⌨️ Keyboard Shortcuts" }
+                                span { "âŒ¨ï¸ Keyboard Shortcuts" }
                             }
                             button {
                                 class: "icon-button sm",
@@ -3958,15 +4209,15 @@ fn MediaPlayerModal(
                             table { class: "shortcuts-table",
                                 tbody {
                                     tr { td { kbd { "Space" } } td { "Play / Pause" } }
-                                    tr { td { kbd { "←" } " / " kbd { "→" } } td { "Seek ±5 seconds" } }
-                                    tr { td { kbd { "J" } " / " kbd { "L" } } td { "Seek ±10 seconds" } }
-                                    tr { td { kbd { "↑" } " / " kbd { "↓" } } td { "Volume Up / Down (up to 200%)" } }
+                                    tr { td { kbd { "â†" } " / " kbd { "â†’" } } td { "Seek Â±5 seconds" } }
+                                    tr { td { kbd { "J" } " / " kbd { "L" } } td { "Seek Â±10 seconds" } }
+                                    tr { td { kbd { "â†‘" } " / " kbd { "â†“" } } td { "Volume Up / Down (up to 200%)" } }
                                     tr { td { kbd { "M" } } td { "Mute / Unmute" } }
                                     tr { td { kbd { "F" } } td { "Toggle Fullscreen" } }
                                     tr { td { kbd { "S" } } td { "Capture High-Res Screenshot" } }
                                     tr { td { kbd { "K" } } td { "Screen Lock / Unlock (Kid Lock)" } }
                                     tr { td { kbd { "N" } } td { "Night Mode Eye Comfort Filter" } }
-                                    tr { td { kbd { "R" } } td { "Rotate Screen 90°" } }
+                                    tr { td { kbd { "R" } } td { "Rotate Screen 90Â°" } }
                                     tr { td { kbd { "Esc" } } td { "Close Player / Close Panels" } }
                                 }
                             }
@@ -3985,7 +4236,7 @@ fn MediaPlayerModal(
                         onclick: move |e| e.stop_propagation(),
                         div { class: "player-drawer-header",
                             h4 {
-                                span { "ℹ️ Stream & File Details" }
+                                span { "â„¹ï¸ Stream & File Details" }
                             }
                             button {
                                 class: "icon-button sm",
@@ -4001,26 +4252,26 @@ fn MediaPlayerModal(
                                 span { style: "color: rgba(255,255,255,0.7); font-weight: 600;", "Playback Source:" }
                                 span {
                                     if is_local {
-                                        span { class: "stream-tag-minimal", "● Direct Local Disk (0 upload, 0 latency)" }
+                                        span { class: "stream-tag-minimal", "â— Direct Local Disk (0 upload, 0 latency)" }
                                     } else {
-                                        span { class: "stream-tag-server", "☁️ Workspace Cloud Storage" }
+                                        span { class: "stream-tag-server", "â˜ï¸ Workspace Cloud Storage" }
                                     }
                                 }
 
                                 span { style: "color: rgba(255,255,255,0.7); font-weight: 600;", "Aspect Ratio:" }
-                                span { style: "color: #fff;", "📐 {aspect_ratio()}" }
+                                span { style: "color: #fff;", "ðŸ“ {aspect_ratio()}" }
 
                                 span { style: "color: rgba(255,255,255,0.7); font-weight: 600;", "Decoder Mode:" }
-                                span { style: "color: #fff;", "⚡ {hw_mode()} (Hardware GPU Accelerated)" }
+                                span { style: "color: #fff;", "âš¡ {hw_mode()} (Hardware GPU Accelerated)" }
 
                                 span { style: "color: rgba(255,255,255,0.7); font-weight: 600;", "Audio Boost:" }
-                                span { style: "color: #fff;", "🔊 {volume():.0}% (Web Audio GainNode)" }
+                                span { style: "color: #fff;", "ðŸ”Š {volume():.0}% (Web Audio GainNode)" }
 
                                 span { style: "color: rgba(255,255,255,0.7); font-weight: 600;", "Lip-Sync Delay:" }
-                                span { style: "color: #fff;", "⏱️ {audio_delay():.2}s Delay Offset" }
+                                span { style: "color: #fff;", "â±ï¸ {audio_delay():.2}s Delay Offset" }
 
                                 span { style: "color: rgba(255,255,255,0.7); font-weight: 600;", "Equalizer Preset:" }
-                                span { style: "color: #fff;", "🎛️ {eq_preset().to_uppercase()} Active" }
+                                span { style: "color: #fff;", "ðŸŽ›ï¸ {eq_preset().to_uppercase()} Active" }
                             }
                         }
                     }
@@ -4032,7 +4283,7 @@ fn MediaPlayerModal(
                 {
                     let location_display = item.path.clone().unwrap_or_else(|| {
                         if is_local {
-                            format!("Local device • {filename}")
+                            format!("Local device â€¢ {filename}")
                         } else {
                             url.clone()
                         }
@@ -4274,9 +4525,9 @@ fn MediaPlayerModal(
                                             div { class: "share-file-name", title: "{filename}", "{filename}" }
                                             div { class: "share-file-sub",
                                                 span { "{size_badge_text}" }
-                                                span { "•" }
+                                                span { "â€¢" }
                                                 span { "{ext_badge_text}" }
-                                                span { "•" }
+                                                span { "â€¢" }
                                                 span { "{photo_dims}" }
                                             }
                                         }
@@ -4370,7 +4621,7 @@ fn MediaPlayerModal(
                                                             }}
                                                             if (navigator.clipboard) {{
                                                                 await navigator.clipboard.writeText(fullUrl);
-                                                                dioxus.send('System Share not supported here — copied link instead');
+                                                                dioxus.send('System Share not supported here â€” copied link instead');
                                                             }} else {{
                                                                 dioxus.send('System Share unavailable in this browser');
                                                             }}
@@ -4634,7 +4885,7 @@ fn MediaPlayerModal(
                                                     },
                                                     span { class: "queue-title", "{track_display}" }
                                                     if is_active {
-                                                        span { class: "queue-badge-playing", "▶ NOW PLAYING" }
+                                                        span { class: "queue-badge-playing", "â–¶ NOW PLAYING" }
                                                     }
                                                 }
                                                 div { class: "queue-actions",
@@ -4746,7 +4997,7 @@ fn format_meta(file: &MediaFile) -> String {
         } else if h >= 720 {
             parts.push("720p HD".to_string());
         }
-        parts.push(format!("{w}×{h}"));
+        parts.push(format!("{w}Ã—{h}"));
     }
     if let Some(dur) = file.duration {
         parts.push(format_duration(dur));
@@ -4754,7 +5005,7 @@ fn format_meta(file: &MediaFile) -> String {
     if let Some(c) = file.codec.as_ref() {
         parts.push(c.clone());
     }
-    parts.join(" • ")
+    parts.join(" â€¢ ")
 }
 
 fn format_duration(sec: f64) -> String {
