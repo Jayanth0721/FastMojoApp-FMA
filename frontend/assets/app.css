@@ -3059,54 +3059,72 @@ select.input option {
 }
 
 .playback-center-cluster {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 34;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 14px;
   flex-shrink: 0;
+  opacity: 0;
+  transition: opacity 200ms ease;
+  pointer-events: auto;
+}
+
+.theatre-video-stage:hover .playback-center-cluster,
+.player-theatre-root.is-paused .playback-center-cluster,
+.playback-center-cluster:focus-within {
+  opacity: 1;
 }
 
 .play-pause-btn {
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-  background: #3b82f6;
+  width: 66px;
+  height: 54px;
+  border-radius: 14px;
+  background: rgba(59, 130, 246, 0.94);
   color: #fff;
-  border: none;
+  border: 1px solid rgba(147, 197, 253, 0.45);
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  box-shadow: 0 0 18px rgba(59, 130, 246, 0.6);
+  box-shadow: 0 8px 26px rgba(37, 99, 235, 0.55);
   transition: all 120ms ease;
   flex-shrink: 0;
 }
 
 .play-pause-btn:hover {
-  transform: scale(1.08);
+  transform: scale(1.06);
   background: #2563eb;
-  box-shadow: 0 0 24px rgba(59, 130, 246, 0.8);
+  box-shadow: 0 10px 30px rgba(59, 130, 246, 0.75);
 }
 
 .hud-round-btn {
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: #f1f5f9;
+  min-width: 58px;
+  height: 46px;
+  padding: 0 12px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #f8fafc;
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: 4px;
+  font-size: 0.82rem;
+  font-weight: 700;
   cursor: pointer;
   transition: all 120ms ease;
-  backdrop-filter: blur(8px);
+  backdrop-filter: blur(10px);
 }
 
 .hud-round-btn:hover {
-  background: rgba(255, 255, 255, 0.18);
-  border-color: rgba(255, 255, 255, 0.25);
-  transform: scale(1.05);
+  background: rgba(30, 41, 59, 0.92);
+  border-color: rgba(255, 255, 255, 0.42);
+  transform: scale(1.04);
   color: #fff;
 }
 

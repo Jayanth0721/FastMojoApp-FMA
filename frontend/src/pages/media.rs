@@ -2142,6 +2142,62 @@ fn MediaPlayerModal(
                             }
                         }
 
+                        // Centered Box Transport Overlay (-10s, Play/Pause, +10s)
+                        div {
+                            class: "playback-center-cluster",
+                            onclick: move |e| e.stop_propagation(),
+                            if let Some(prev) = prev_name.clone() {
+                                button {
+                                    class: "hud-round-btn",
+                                    title: "Previous in Playlist",
+                                    onclick: move |_| on_select.call(prev.clone()),
+                                    Icon { kind: IconKind::ChevronLeft, size: 16 }
+                                }
+                            }
+                            button {
+                                class: "hud-round-btn",
+                                title: "Rewind 10 seconds (J / ←)",
+                                onclick: move |_| {
+                                    spawn(async move {
+                                        let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.currentTime -= 10;");
+                                    });
+                                },
+                                Icon { kind: IconKind::ChevronLeft, size: 15 }
+                                span { "-10s" }
+                            }
+                            button {
+                                id: "theatre-play-btn",
+                                class: "play-pause-btn is-playing",
+                                title: "Play / Pause (Space)",
+                                onclick: move |_| {
+                                    spawn(async move {
+                                        let _ = document::eval("let v = document.querySelector('.player-video'); if (v) { if (v.paused) v.play(); else v.pause(); }");
+                                    });
+                                },
+                                span { class: "play-icon", Icon { kind: IconKind::Play, size: 22 } }
+                                span { class: "pause-icon", Icon { kind: IconKind::Pause, size: 22 } }
+                            }
+                            button {
+                                class: "hud-round-btn",
+                                title: "Forward 10 seconds (L / →)",
+                                onclick: move |_| {
+                                    spawn(async move {
+                                        let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.currentTime += 10;");
+                                    });
+                                },
+                                span { "+10s" }
+                                Icon { kind: IconKind::ChevronRight, size: 15 }
+                            }
+                            if let Some(next) = next_name.clone() {
+                                button {
+                                    class: "hud-round-btn",
+                                    title: "Next in Playlist",
+                                    onclick: move |_| on_select.call(next.clone()),
+                                    Icon { kind: IconKind::ChevronRight, size: 16 }
+                                }
+                            }
+                        }
+
                         // Screen Lock Shield (100% transparent, 0 quality loss, unlock at bottom)
                         if screen_locked() {
                             div { class: "screen-lock-shield",
@@ -2301,58 +2357,6 @@ fn MediaPlayerModal(
                                             } else {
                                                 "{volume():.0}%"
                                             }
-                                        }
-                                    }
-                                }
-
-                                // Center Hero cluster: Rewind, Prev, Hero Play/Pause, Next, Forward
-                                div { class: "playback-center-cluster",
-                                    if let Some(prev) = prev_name.clone() {
-                                        button {
-                                            class: "hud-round-btn",
-                                            title: "Previous in Playlist",
-                                            onclick: move |_| on_select.call(prev.clone()),
-                                            Icon { kind: IconKind::ChevronLeft, size: 16 }
-                                        }
-                                    }
-                                    button {
-                                        class: "hud-round-btn",
-                                        title: "Rewind 10 seconds (J / ←)",
-                                        onclick: move |_| {
-                                            spawn(async move {
-                                                let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.currentTime -= 10;");
-                                            });
-                                        },
-                                        Icon { kind: IconKind::Rewind10, size: 20 }
-                                    }
-                                    button {
-                                        id: "theatre-play-btn",
-                                        class: "play-pause-btn is-playing",
-                                        title: "Play / Pause (Space)",
-                                        onclick: move |_| {
-                                            spawn(async move {
-                                                let _ = document::eval("let v = document.querySelector('.player-video'); if (v) { if (v.paused) v.play(); else v.pause(); }");
-                                            });
-                                        },
-                                        span { class: "play-icon", Icon { kind: IconKind::Play, size: 20 } }
-                                        span { class: "pause-icon", Icon { kind: IconKind::Pause, size: 20 } }
-                                    }
-                                    button {
-                                        class: "hud-round-btn",
-                                        title: "Forward 10 seconds (L / →)",
-                                        onclick: move |_| {
-                                            spawn(async move {
-                                                let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.currentTime += 10;");
-                                            });
-                                        },
-                                        Icon { kind: IconKind::Forward10, size: 20 }
-                                    }
-                                    if let Some(next) = next_name.clone() {
-                                        button {
-                                            class: "hud-round-btn",
-                                            title: "Next in Playlist",
-                                            onclick: move |_| on_select.call(next.clone()),
-                                            Icon { kind: IconKind::ChevronRight, size: 16 }
                                         }
                                     }
                                 }
@@ -3551,6 +3555,94 @@ fn MediaPlayerModal(
                             }
                         }
                         div { class: "player-drawer-body",
+                            // Audio Track & Default Language Preference
+                            div { class: "stack-gap-sm",
+                                label { class: "label", "Audio Language & Default Preference" }
+                                if !audio_tracks.read().is_empty() {
+                                    div { class: "setting-row",
+                                        span { class: "muted", "Current Video Track" }
+                                        select {
+                                            class: "field-input",
+                                            value: "{selected_audio_track().unwrap_or(0)}",
+                                            onchange: move |e| {
+                                                if let Ok(idx) = e.value().parse::<usize>() {
+                                                    spawn(async move {
+                                                        let mut ev = document::eval("let v = document.querySelector('.player-video'); dioxus.send(v ? v.currentTime : 0);");
+                                                        if let Ok(t) = ev.recv::<f64>().await {
+                                                            resume_time_after_switch.set(Some(t));
+                                                        }
+                                                        selected_audio_track.set(Some(idx));
+                                                    });
+                                                }
+                                            },
+                                            for tr in audio_tracks.read().iter() {
+                                                {
+                                                    let label = if tr.title.is_empty() {
+                                                        format!("Track {} — {} ({})", tr.audio_index + 1, tr.language.to_uppercase(), tr.codec)
+                                                    } else {
+                                                        format!("Track {} — {} • {}", tr.audio_index + 1, tr.language.to_uppercase(), tr.title)
+                                                    };
+                                                    rsx! {
+                                                        option { key: "eq-aud-{tr.audio_index}", value: "{tr.audio_index}", "{label}" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "setting-row",
+                                    span { class: "muted", "Default Preferred Language" }
+                                    select {
+                                        class: "field-input",
+                                        value: "{preferred_language()}",
+                                        onchange: {
+                                            let api_eq_lang = api.clone();
+                                            move |e| {
+                                                let lang_val = e.value();
+                                                let api = api_eq_lang.clone();
+                                                preferred_language.set(lang_val.clone());
+                                                let tracks_snapshot = audio_tracks.read().clone();
+                                                let matched = match_preferred_audio_track(&tracks_snapshot, &lang_val);
+                                                spawn(async move {
+                                                    let patch = serde_json::json!({ "media_language": lang_val });
+                                                    match api.patch_settings(&patch).await {
+                                                        Ok(_) => {
+                                                            if let Some(idx) = matched {
+                                                                let mut ev = document::eval("let v = document.querySelector('.player-video'); dioxus.send(v ? v.currentTime : 0);");
+                                                                if let Ok(t) = ev.recv::<f64>().await {
+                                                                    resume_time_after_switch.set(Some(t));
+                                                                }
+                                                                selected_audio_track.set(Some(idx));
+                                                            }
+                                                            let msg = if lang_val.is_empty() {
+                                                                "Default media language set to Auto".to_string()
+                                                            } else {
+                                                                format!("Default media language set to {}", lang_val.to_uppercase())
+                                                            };
+                                                            toast.success(msg);
+                                                        }
+                                                        Err(err) => toast.error(err),
+                                                    }
+                                                });
+                                            }
+                                        },
+                                        option { value: "", "Auto (Default Track)" }
+                                        option { value: "eng", "English (eng)" }
+                                        option { value: "hin", "Hindi (hin)" }
+                                        option { value: "tel", "Telugu (tel)" }
+                                        option { value: "tam", "Tamil (tam)" }
+                                        option { value: "kan", "Kannada (kan)" }
+                                        option { value: "mal", "Malayalam (mal)" }
+                                        option { value: "jpn", "Japanese (jpn)" }
+                                        option { value: "kor", "Korean (kor)" }
+                                        option { value: "spa", "Spanish (spa)" }
+                                        option { value: "fre", "French (fre)" }
+                                        option { value: "deu", "German (deu)" }
+                                        option { value: "zho", "Chinese (zho)" }
+                                    }
+                                }
+                            }
+
                             // 200% Super-Boost Readout
                             div {
                                 label { class: "label", "Master Output Volume (Up to 200% Super-Boost)" }
