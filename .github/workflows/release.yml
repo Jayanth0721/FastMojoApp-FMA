@@ -72,6 +72,20 @@ jobs:
         run: |
           Compress-Archive -Path "dist\FastMojoApp\*" -DestinationPath "FastMojoApp-Windows-x64.zip" -Force
 
+      - name: Build Windows Setup Installer (FastMojoApp-Setup.exe)
+        shell: pwsh
+        run: |
+          $tag = "${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          $ver = $tag.TrimStart('v')
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            choco install innosetup -y
+            $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          } else {
+            $isccPath = $iscc.Source
+          }
+          & $isccPath "/DMyAppVersion=$ver" installer.iss
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -79,4 +93,5 @@ jobs:
           name: "FastMojoApp ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
           generate_release_notes: true
           files: |
+            FastMojoApp-Setup.exe
             FastMojoApp-Windows-x64.zip
