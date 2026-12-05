@@ -116,6 +116,8 @@ def _launch_app_window(url: str) -> None:
                 browser,
                 f"--app={url}",
                 f"--user-data-dir={profile_dir}",
+                "--guest",
+                "--disable-features=msEdgeImplicitSignIn",
                 "--no-first-run",
                 "--no-default-browser-check",
             ])
