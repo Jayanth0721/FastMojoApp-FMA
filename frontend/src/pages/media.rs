@@ -3464,14 +3464,14 @@ fn MediaPlayerModal(
                         }
                         div { class: "player-drawer-body",
                             div {
-                                label { class: "label", "Load Subtitle File (.srt, .vtt)" }
+                                label { class: "label", "Load Subtitle File (.srt, .vtt, .ass, .ssa, .smi, .lrc)" }
                                 label { class: "button secondary sm", r#for: "load-subtitles-input",
                                     Icon { kind: IconKind::Folder, size: 14 }
                                     span {
                                         if let Some(n) = sub_filename.read().as_ref() {
                                             "Loaded: {n}"
                                         } else {
-                                            "Browse Subtitle File (.srt, .vtt)"
+                                            "Browse Subtitle File (.srt, .vtt, .ass, .ssa, .smi, .lrc)"
                                         }
                                     }
                                 }
@@ -3479,20 +3479,112 @@ fn MediaPlayerModal(
                                     class: "sr-only",
                                     id: "load-subtitles-input",
                                     r#type: "file",
-                                    accept: ".srt,.vtt,text/plain",
+                                    accept: ".srt,.vtt,.ass,.ssa,.smi,.sami,.lrc,text/plain",
                                     onchange: move |_| {
                                         spawn(async move {
                                             let mut eval = document::eval(r#"
                                                 let el = document.getElementById("load-subtitles-input");
                                                 if (el && el.files && el.files[0]) {
                                                     let file = el.files[0];
+                                                    let ext = (file.name.split('.').pop() || '').toLowerCase();
                                                     let reader = new FileReader();
                                                     reader.onload = function(e) {
-                                                        let text = e.target.result;
-                                                        if (!text.startsWith("WEBVTT")) {
-                                                            text = "WEBVTT\n\n" + text.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2");
+                                                        let raw = String(e.target.result || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+                                                        const fmtMs = (ms) => {
+                                                            ms = Math.max(0, Math.round(ms));
+                                                            const h = String(Math.floor(ms / 3600000)).padStart(2, '0');
+                                                            const m = String(Math.floor((ms % 3600000) / 60000)).padStart(2, '0');
+                                                            const s = String(Math.floor((ms % 60000) / 1000)).padStart(2, '0');
+                                                            const r = String(ms % 1000).padStart(3, '0');
+                                                            return `${h}:${m}:${s}.${r}`;
+                                                        };
+                                                        const assToVttTime = (t) => {
+                                                            const m = t.trim().match(/^(\d+):(\d{2}):(\d{2})[.:](\d{1,3})$/);
+                                                            if (!m) return null;
+                                                            const h = m[1].padStart(2, '0');
+                                                            const ms = m[4].length === 2 ? m[4] + '0' : m[4].padEnd(3, '0').slice(0, 3);
+                                                            return `${h}:${m[2]}:${m[3]}.${ms}`;
+                                                        };
+                                                        let vtt = raw;
+                                                        if (ext === 'vtt' || raw.trimStart().startsWith('WEBVTT')) {
+                                                            vtt = raw.trimStart().startsWith('WEBVTT') ? raw : ('WEBVTT\n\n' + raw);
+                                                        } else if (ext === 'ass' || ext === 'ssa') {
+                                                            const cues = [];
+                                                            let startIdx = 1, endIdx = 2, textIdx = 9, numFields = 10;
+                                                            for (const line of raw.split('\n')) {
+                                                                if (/^Format\s*:/i.test(line)) {
+                                                                    const cols = line.slice(line.indexOf(':') + 1).split(',').map(c => c.trim().toLowerCase());
+                                                                    if (cols.includes('start') && cols.includes('end') && cols.includes('text')) {
+                                                                        startIdx = cols.indexOf('start');
+                                                                        endIdx = cols.indexOf('end');
+                                                                        textIdx = cols.indexOf('text');
+                                                                        numFields = cols.length;
+                                                                    }
+                                                                } else if (/^Dialogue\s*:/i.test(line)) {
+                                                                    const body = line.slice(line.indexOf(':') + 1);
+                                                                    const parts = [];
+                                                                    let cur = '', commas = 0;
+                                                                    for (let i = 0; i < body.length; i++) {
+                                                                        if (body[i] === ',' && commas < numFields - 1) {
+                                                                            parts.push(cur); cur = ''; commas++;
+                                                                        } else { cur += body[i]; }
+                                                                    }
+                                                                    parts.push(cur);
+                                                                    const s = assToVttTime(parts[startIdx] || '');
+                                                                    const en = assToVttTime(parts[endIdx] || '');
+                                                                    const txt = (parts[textIdx] || '').replace(/\{[^}]*\}/g, '').replace(/\\N|\\n/g, '\n').replace(/\\h/g, ' ').trim();
+                                                                    if (s && en && txt) cues.push(`${s} --> ${en}\n${txt}`);
+                                                                }
+                                                            }
+                                                            vtt = 'WEBVTT\n\n' + cues.join('\n\n');
+                                                        } else if (ext === 'smi' || ext === 'sami' || /<SAMI/i.test(raw)) {
+                                                            const syncs = [];
+                                                            const re = /<SYNC\s+Start\s*=\s*(\d+)[^>]*>([\s\S]*?)(?=<SYNC\s+Start\s*=|<\/BODY>|$)/gi;
+                                                            let m;
+                                                            while ((m = re.exec(raw)) !== null) {
+                                                                const ms = parseInt(m[1], 10);
+                                                                const txt = m[2]
+                                                                    .replace(/<br\s*\/?>/gi, '\n')
+                                                                    .replace(/<[^>]+>/g, '')
+                                                                    .replace(/&nbsp;/gi, ' ')
+                                                                    .replace(/&amp;/gi, '&')
+                                                                    .replace(/&lt;/gi, '<')
+                                                                    .replace(/&gt;/gi, '>')
+                                                                    .replace(/&quot;/gi, '"')
+                                                                    .trim();
+                                                                syncs.push({ ms, txt });
+                                                            }
+                                                            const cues = [];
+                                                            for (let i = 0; i < syncs.length; i++) {
+                                                                if (!syncs[i].txt) continue;
+                                                                const endMs = i + 1 < syncs.length ? syncs[i + 1].ms : syncs[i].ms + 4000;
+                                                                if (endMs > syncs[i].ms) cues.push(`${fmtMs(syncs[i].ms)} --> ${fmtMs(endMs)}\n${syncs[i].txt}`);
+                                                            }
+                                                            vtt = 'WEBVTT\n\n' + cues.join('\n\n');
+                                                        } else if (ext === 'lrc') {
+                                                            const items = [];
+                                                            for (const line of raw.split('\n')) {
+                                                                const tags = [...line.matchAll(/\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g)];
+                                                                if (!tags.length) continue;
+                                                                const txt = line.replace(/\[[^\]]+\]/g, '').trim();
+                                                                for (const t of tags) {
+                                                                    const min = parseInt(t[1], 10), sec = parseInt(t[2], 10);
+                                                                    const frac = t[3] ? (t[3].length === 2 ? parseInt(t[3], 10) * 10 : parseInt(t[3].padEnd(3, '0').slice(0, 3), 10)) : 0;
+                                                                    items.push({ ms: min * 60000 + sec * 1000 + frac, txt });
+                                                                }
+                                                            }
+                                                            items.sort((a, b) => a.ms - b.ms);
+                                                            const cues = [];
+                                                            for (let i = 0; i < items.length; i++) {
+                                                                if (!items[i].txt) continue;
+                                                                const endMs = i + 1 < items.length ? Math.max(items[i].ms + 500, items[i + 1].ms) : items[i].ms + 4000;
+                                                                cues.push(`${fmtMs(items[i].ms)} --> ${fmtMs(endMs)}\n${items[i].txt}`);
+                                                            }
+                                                            vtt = 'WEBVTT\n\n' + cues.join('\n\n');
+                                                        } else {
+                                                            vtt = "WEBVTT\n\n" + raw.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2");
                                                         }
-                                                        let blob = new Blob([text], { type: "text/vtt" });
+                                                        let blob = new Blob([vtt], { type: "text/vtt" });
                                                         let trackUrl = URL.createObjectURL(blob);
                                                         let v = document.querySelector('.player-video');
                                                         if (v) {
