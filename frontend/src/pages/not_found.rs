@@ -11,6 +11,7 @@ mod sim {
     use std::f64::consts::{PI, TAU};
     use std::rc::Rc;
 
+    use dioxus::prelude::{Signal, WritableExt};
     use js_sys::{Function, Promise, Reflect};
     use wasm_bindgen::prelude::*;
     use wasm_bindgen::JsCast;
@@ -1996,6 +1997,8 @@ mod sim {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod sim {
+    use dioxus::prelude::{Signal, WritableExt};
+
     #[derive(Clone)]
     pub struct EngineHandle;
 
