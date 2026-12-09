@@ -29,9 +29,9 @@ jobs:
         with:
           workspaces: frontend
 
-      - name: Cache Dioxus CLI binary
+      - name: Restore Dioxus CLI binary cache
         id: cache-dx
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cargo/bin/dx
           key: ${{ runner.os }}-dx-0.7.10
@@ -40,9 +40,23 @@ jobs:
         if: steps.cache-dx.outputs.cache-hit != 'true'
         run: cargo install dioxus-cli --version 0.7.10 --locked
 
+      - name: Save Dioxus CLI cache immediately
+        if: steps.cache-dx.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cargo/bin/dx
+          key: ${{ runner.os }}-dx-0.7.10
+
       - name: Build Dioxus Web Bundle
         working-directory: frontend
-        run: dx build --web --release
+        run: |
+          set -o pipefail
+          if ! dx build --web --release 2>&1 | tee /tmp/dx.log; then
+            grep -E "error(\[|:)|-->" /tmp/dx.log | head -n 30 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          fi
 
       - name: Sync Web Bundle to frontend/dist/public
         run: |

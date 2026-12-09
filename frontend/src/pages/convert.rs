@@ -1532,6 +1532,7 @@ pub fn Convert() -> Element {
                                                             let api_c = api_w.clone();
                                                             let mut toast_c = toast_w.clone();
                                                             let br_c = br_w.clone();
+                                                            let tgt_lbl_c = tgt_lbl.clone();
                                                             is_batch_converting.set(true);
                                                             spawn(async move {
                                                                 let mut ok_n = 0usize;
@@ -1554,7 +1555,7 @@ pub fn Convert() -> Element {
                                                                 }
                                                                 is_batch_converting.set(false);
                                                                 if ok_n > 0 {
-                                                                    toast_c.success(format!("Converted {ok_n} file(s) to {tgt_lbl}"));
+                                                                    toast_c.success(format!("Converted {ok_n} file(s) to {tgt_lbl_c}"));
                                                                 }
                                                             });
                                                         } else {
