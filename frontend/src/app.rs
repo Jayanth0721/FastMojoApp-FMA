@@ -210,8 +210,8 @@ pub fn App() -> Element {
                     LostAtSeaView {
                         is_fullscreen: true,
                         digits: "404".to_string(),
-                        heading_tag: "Something Went Wrong — Lost at Sea".to_string(),
-                        subtitle: "FastMojoApp hit an unexpected error — reload to sail smoothly again.".to_string(),
+                        heading_tag: "Lost at Sea".to_string(),
+                        subtitle: "FastMojoApp hit an unexpected error — give it a shake or reload to sail smoothly again.".to_string(),
                         cta_label: "Reload App".to_string(),
                         on_cta: move |_| {
                             errors.clear_errors();

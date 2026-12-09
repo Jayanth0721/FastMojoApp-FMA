@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FastMojoApp — Server Offline / Lost at Sea</title>
+  <title>FastMojoApp — Lost at Sea</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       min-height: 100vh;
       min-height: 100dvh;
-      background: #040b18;
+      background: #020508;
       color: #f8fafc;
       font-family: "Inter", system-ui, -apple-system, sans-serif;
       overflow: hidden;
@@ -32,51 +32,69 @@
       z-index: 2;
       pointer-events: none;
       opacity: 0;
-      border: 2px solid rgba(224, 242, 254, 0.24);
+      border: 2px solid rgba(224, 242, 254, 0.28);
       background:
-        radial-gradient(circle at 0% 0%, rgba(224, 242, 254, 0.28), transparent 38%),
-        radial-gradient(circle at 100% 0%, rgba(224, 242, 254, 0.28), transparent 38%),
-        radial-gradient(circle at 0% 100%, rgba(186, 230, 253, 0.24), transparent 40%),
-        radial-gradient(circle at 100% 100%, rgba(186, 230, 253, 0.24), transparent 40%);
-      transition: opacity 0.16s ease-out;
+        radial-gradient(circle at 0% 0%, rgba(224, 242, 254, 0.34), transparent 40%),
+        radial-gradient(circle at 100% 0%, rgba(224, 242, 254, 0.34), transparent 40%),
+        radial-gradient(circle at 0% 100%, rgba(186, 230, 253, 0.28), transparent 42%),
+        radial-gradient(circle at 100% 100%, rgba(186, 230, 253, 0.28), transparent 42%);
+      transition: opacity 0.18s ease-out;
+    }
+    .lost-sea-brand-mark {
+      position: fixed;
+      top: 20px;
+      left: 24px;
+      z-index: 3;
+      pointer-events: none;
+      font-size: 0.96rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: rgba(241, 245, 249, 0.82);
     }
     .lost-sea-brand {
       position: fixed;
-      top: 20px;
-      left: 22px;
+      top: clamp(26px, 5.5vh, 58px);
+      left: 50%;
+      transform: translateX(-50%);
       z-index: 3;
-      max-width: min(440px, calc(100% - 44px));
+      width: min(560px, calc(100% - 40px));
+      text-align: center;
       pointer-events: none;
     }
     .lost-sea-brand-title {
-      margin: 0 0 4px;
-      font-size: clamp(1.05rem, 2.2vw, 1.35rem);
-      font-weight: 800;
-      letter-spacing: -0.02em;
-      text-shadow: 0 2px 14px rgba(2, 6, 23, 0.7);
+      margin: 0 0 8px;
+      font-family: Georgia, "Times New Roman", serif;
+      font-style: italic;
+      font-weight: 500;
+      font-size: clamp(2.35rem, 5.2vw, 4.05rem);
+      line-height: 1.04;
+      color: #f8fafc;
+      letter-spacing: -0.01em;
+      text-shadow: 0 2px 18px rgba(0, 0, 0, 0.8);
     }
-    .lost-sea-brand-sep { font-weight: 600; color: #7dd3fc; }
     .lost-sea-brand-sub {
-      font-size: 0.84rem;
-      line-height: 1.45;
-      color: rgba(226, 232, 240, 0.86);
-      text-shadow: 0 1px 10px rgba(2, 6, 23, 0.75);
+      margin: 0 auto;
+      max-width: 440px;
+      font-size: 0.92rem;
+      line-height: 1.48;
+      color: rgba(226, 232, 240, 0.78);
+      text-shadow: 0 1px 10px rgba(0, 0, 0, 0.8);
     }
     .lost-sea-ice-status {
       position: fixed;
-      top: 20px;
-      right: 22px;
-      z-index: 3;
+      left: 20px;
+      bottom: 22px;
+      z-index: 4;
       pointer-events: none;
-      padding: 6px 12px;
+      padding: 7px 14px;
       border-radius: 999px;
-      font-size: 0.78rem;
+      font-size: 0.8rem;
       font-weight: 600;
       color: #e0f2fe;
-      background: rgba(8, 25, 48, 0.68);
-      border: 1px solid rgba(186, 230, 253, 0.34);
-      backdrop-filter: blur(10px);
-      -webkit-backdrop-filter: blur(10px);
+      background: rgba(8, 22, 28, 0.72);
+      border: 1px solid rgba(186, 230, 253, 0.32);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
       opacity: 0;
       transition: opacity 0.2s ease;
     }
@@ -84,20 +102,20 @@
     .lost-sea-home-buoy {
       position: fixed;
       top: 0;
-      left: 50%;
+      left: 56%;
       z-index: 4;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       padding: 10px 22px;
       border-radius: 999px;
-      background: rgba(248, 250, 252, 0.94);
-      color: #082f49;
+      background: rgba(244, 250, 250, 0.92);
+      color: #092124;
       font-weight: 700;
-      font-size: 0.92rem;
+      font-size: 0.9rem;
       text-decoration: none;
-      box-shadow: 0 12px 28px rgba(2, 6, 23, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-      border: 1px solid rgba(186, 230, 253, 0.85);
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45), inset 0 1px 0 #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.88);
       will-change: transform;
       cursor: pointer;
     }
@@ -113,16 +131,16 @@
       max-width: calc(100% - 36px);
       padding: 7px;
       border-radius: 999px;
-      background: rgba(7, 20, 39, 0.66);
-      border: 1px solid rgba(148, 210, 255, 0.24);
+      background: rgba(7, 18, 22, 0.72);
+      border: 1px solid rgba(167, 224, 212, 0.22);
       backdrop-filter: blur(14px);
       -webkit-backdrop-filter: blur(14px);
-      box-shadow: 0 12px 30px rgba(2, 6, 23, 0.45);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.48);
     }
     .lost-sea-pill-btn {
       appearance: none;
-      border: 1px solid rgba(148, 210, 255, 0.22);
-      background: rgba(15, 39, 71, 0.58);
+      border: 1px solid rgba(167, 224, 212, 0.2);
+      background: rgba(14, 34, 38, 0.62);
       color: #e2e8f0;
       font-family: inherit;
       font-size: 0.8rem;
@@ -131,15 +149,16 @@
       border-radius: 999px;
       cursor: pointer;
     }
-    .lost-sea-pill-btn:hover { background: rgba(30, 64, 112, 0.72); color: #fff; }
+    .lost-sea-pill-btn:hover { background: rgba(28, 62, 68, 0.78); color: #fff; }
     .lost-sea-pill-btn.is-active {
       background: rgba(56, 189, 248, 0.26);
       border-color: rgba(186, 230, 253, 0.72);
       color: #f0f9ff;
     }
     @media (max-width: 640px) {
-      .lost-sea-brand { top: 14px; left: 14px; max-width: calc(100% - 28px); }
-      .lost-sea-ice-status { top: auto; bottom: 78px; right: 14px; }
+      .lost-sea-brand-mark { top: 14px; left: 14px; font-size: 0.88rem; }
+      .lost-sea-brand { top: 44px; width: calc(100% - 28px); }
+      .lost-sea-ice-status { left: 50%; transform: translateX(-50%); bottom: 80px; white-space: nowrap; }
       .lost-sea-control-pill {
         right: 12px; left: 12px; bottom: 12px; max-width: none; border-radius: 18px; justify-content: center;
       }
@@ -149,10 +168,11 @@
 <body>
   <canvas id="lost-sea-canvas"></canvas>
   <div id="lost-sea-frost-overlay" class="lost-sea-frost-overlay"></div>
+  <div class="lost-sea-brand-mark">FastMojoApp</div>
 
   <header class="lost-sea-brand">
-    <h1 class="lost-sea-brand-title">FastMojoApp <span class="lost-sea-brand-sep">· Server Down — Lost at Sea</span></h1>
-    <p class="lost-sea-brand-sub">The FastMojoApp server isn't responding right now — drag the 4·0·4, shake your window, tilt your phone, or freeze the tide while we retry.</p>
+    <h1 class="lost-sea-brand-title">Lost at Sea</h1>
+    <p class="lost-sea-brand-sub">The FastMojoApp server drifted away. Give it a shake or retry connecting to bring it back to shore.</p>
   </header>
 
   <div id="lost-sea-ice-status" class="lost-sea-ice-status" data-visible="false"></div>

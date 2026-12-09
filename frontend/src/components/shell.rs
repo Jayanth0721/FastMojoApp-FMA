@@ -68,8 +68,8 @@ pub fn AppShell() -> Element {
             LostAtSeaView {
                 is_fullscreen: true,
                 digits: "404".to_string(),
-                heading_tag: "Server Down — Lost at Sea".to_string(),
-                subtitle: "The FastMojoApp backend isn't responding right now — click Retry Connection or check Server Settings.".to_string(),
+                heading_tag: "Lost at Sea".to_string(),
+                subtitle: "The FastMojoApp server isn't responding right now. Give it a shake or click Retry Connection.".to_string(),
                 cta_label: "Retry Connection".to_string(),
                 on_cta: {
                     let api = api.clone();
@@ -406,7 +406,7 @@ pub fn AppShell() -> Element {
                                 LostAtSeaView {
                                     is_fullscreen: true,
                                     digits: "404".to_string(),
-                                    heading_tag: "Something Went Wrong — Lost at Sea".to_string(),
+                                    heading_tag: "Lost at Sea".to_string(),
                                     subtitle: "Something unexpected drifted off course in the workspace — recover cleanly or jump home.".to_string(),
                                     cta_label: "Recover Workspace".to_string(),
                                     on_cta: move |_| {

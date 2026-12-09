@@ -1,4 +1,4 @@
-const CACHE_NAME = 'fastmojo-offline-v2';
+const CACHE_NAME = 'fastmojo-offline-v3';
 const OFFLINE_URLS = ['/assets/offline.html', '/assets/lost_at_sea.js'];
 
 self.addEventListener('install', (event) => {
