@@ -8808,6 +8808,12 @@ select.input option {
   -webkit-user-select: none;
 }
 
+.lost-sea-page.is-fullscreen {
+  min-height: 100vh;
+  border-radius: 0;
+  border: none;
+}
+
 .lost-sea-canvas {
   position: absolute;
   inset: 0;

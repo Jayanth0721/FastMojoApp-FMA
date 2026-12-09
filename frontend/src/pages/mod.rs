@@ -11,7 +11,7 @@ mod vault;
 pub use convert::Convert;
 pub use home::Home;
 pub use media::Media;
-pub use not_found::NotFound;
+pub use not_found::{LostAtSeaView, NotFound};
 pub use settings::Settings;
 pub use tutorial::Tutorial;
 pub use vault::Vault;

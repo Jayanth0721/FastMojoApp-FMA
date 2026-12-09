@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 use crate::api::{provide_api_client, use_api_client, HealthResponse};
 use crate::components::shell::AppShell;
 use crate::components::toast::provide_toast_state;
-use crate::pages::{Convert, Home, Media, NotFound, Settings, Tutorial, Vault};
+use crate::pages::{Convert, Home, LostAtSeaView, Media, NotFound, Settings, Tutorial, Vault};
 
 const APP_CSS: Asset = asset!("/assets/app.css");
 const ANIME_JS: Asset = asset!("/assets/anime.min.js");
@@ -131,7 +131,11 @@ pub fn App() -> Element {
     use_effect(move || {
         let api = api.clone();
         spawn(async move {
-            let first = api.health().await;
+            let mut first = api.health().await;
+            if first.is_err() {
+                let _ = document::eval("new Promise(r => setTimeout(r, 500))").await;
+                first = api.health().await;
+            }
             let mut is_ok = first.is_ok();
             if let Ok(ref h) = first {
                 if !h.storage.setup_completed {
@@ -141,7 +145,7 @@ pub fn App() -> Element {
             health_sig.set(Some(first));
 
             if !is_ok {
-                for _ in 0..10 {
+                for _ in 0..8 {
                     let _ = document::eval("new Promise(r => setTimeout(r, 1500))").await;
                     let retry = api.health().await;
                     is_ok = retry.is_ok();
@@ -154,6 +158,22 @@ pub fn App() -> Element {
                     if is_ok {
                         break;
                     }
+                }
+            }
+
+            // Periodic heartbeat detects if the server goes down or comes back mid-session.
+            loop {
+                let _ = document::eval("new Promise(r => setTimeout(r, 12000))").await;
+                let probe = api.health().await;
+                let probe_ok = probe.is_ok();
+                let was_ok = matches!(health_sig.peek().as_ref(), Some(Ok(_)));
+                if probe_ok != was_ok || health_sig.peek().is_none() {
+                    if let Ok(ref h) = probe {
+                        if !h.storage.setup_completed {
+                            wizard_open.set(true);
+                        }
+                    }
+                    health_sig.set(Some(probe));
                 }
             }
         });
@@ -183,6 +203,23 @@ pub fn App() -> Element {
         style { "{font_face_css}" }
         document::Script { src: ANIME_JS }
         document::Script { src: MOTION_JS }
-        Router::<Route> {}
+        ErrorBoundary {
+            handle_error: move |errors: ErrorContext| {
+                rsx! {
+                    LostAtSeaView {
+                        is_fullscreen: true,
+                        digits: "500".to_string(),
+                        heading_tag: "500 — Something Went Wrong".to_string(),
+                        subtitle: "FastMojoApp hit an unexpected error — reload to sail smoothly again.".to_string(),
+                        cta_label: "Reload App".to_string(),
+                        on_cta: move |_| {
+                            errors.clear_errors();
+                            let _ = document::eval("window.location.href = '/';");
+                        },
+                    }
+                }
+            },
+            Router::<Route> {}
+        }
     }
 }

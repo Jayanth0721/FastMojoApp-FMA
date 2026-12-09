@@ -6,11 +6,12 @@ use crate::components::icons::{Icon, IconKind};
 use crate::components::logo::Logo;
 use crate::components::setup_wizard::SetupWizardModal;
 use crate::components::toast::ToastViewport;
+use crate::pages::LostAtSeaView;
 
 #[component]
 pub fn AppShell() -> Element {
     let mut theme = use_context::<ThemeState>();
-    let health_state = use_context::<BackendHealthState>();
+    let mut health_state = use_context::<BackendHealthState>();
     let api = use_api_client();
     let handoff = use_context::<HandoffState>();
     let mut desktop_open = use_signal(|| true);
@@ -78,13 +79,62 @@ pub fn AppShell() -> Element {
     }
 
     let commands = [
-        CmdEntry { label: "Home Dashboard", hint: "Quick Actions & Recent Files", icon: IconKind::Home, route: Some(Route::Home {}), is_theme: false, is_refresh: false },
-        CmdEntry { label: "Media Library", hint: "Videos, Audio, Photos & NAS", icon: IconKind::Media, route: Some(Route::Media {}), is_theme: false, is_refresh: false },
-        CmdEntry { label: "Convert & PDF Studio", hint: "Convert, Scan, Merge, Sign & OCR", icon: IconKind::Convert, route: Some(Route::Convert {}), is_theme: false, is_refresh: false },
-        CmdEntry { label: "Knowledge Vault", hint: "Markdown Notes & Graph", icon: IconKind::Vault, route: Some(Route::Vault {}), is_theme: false, is_refresh: false },
-        CmdEntry { label: "Settings & Server", hint: "Appearance, NAS & Diagnostics", icon: IconKind::Settings, route: Some(Route::Settings {}), is_theme: false, is_refresh: false },
-        CmdEntry { label: "Studio Guide", hint: "Help & Keyboard Shortcuts", icon: IconKind::File, route: Some(Route::Tutorial {}), is_theme: false, is_refresh: false },
-        CmdEntry { label: "Refresh Workspace", hint: "Reload current view", icon: IconKind::Refresh, route: None, is_theme: false, is_refresh: true },
+        CmdEntry {
+            label: "Home Dashboard",
+            hint: "Quick Actions & Recent Files",
+            icon: IconKind::Home,
+            route: Some(Route::Home {}),
+            is_theme: false,
+            is_refresh: false,
+        },
+        CmdEntry {
+            label: "Media Library",
+            hint: "Videos, Audio, Photos & NAS",
+            icon: IconKind::Media,
+            route: Some(Route::Media {}),
+            is_theme: false,
+            is_refresh: false,
+        },
+        CmdEntry {
+            label: "Convert & PDF Studio",
+            hint: "Convert, Scan, Merge, Sign & OCR",
+            icon: IconKind::Convert,
+            route: Some(Route::Convert {}),
+            is_theme: false,
+            is_refresh: false,
+        },
+        CmdEntry {
+            label: "Knowledge Vault",
+            hint: "Markdown Notes & Graph",
+            icon: IconKind::Vault,
+            route: Some(Route::Vault {}),
+            is_theme: false,
+            is_refresh: false,
+        },
+        CmdEntry {
+            label: "Settings & Server",
+            hint: "Appearance, NAS & Diagnostics",
+            icon: IconKind::Settings,
+            route: Some(Route::Settings {}),
+            is_theme: false,
+            is_refresh: false,
+        },
+        CmdEntry {
+            label: "Studio Guide",
+            hint: "Help & Keyboard Shortcuts",
+            icon: IconKind::File,
+            route: Some(Route::Tutorial {}),
+            is_theme: false,
+            is_refresh: false,
+        },
+        CmdEntry {
+            label: "Refresh Workspace",
+            hint: "Reload current view",
+            icon: IconKind::Refresh,
+            route: None,
+            is_theme: false,
+            is_refresh: true,
+        },
         CmdEntry {
             label: match theme_mode.as_str() {
                 "light" => "Switch to Dark Professional",
@@ -321,7 +371,48 @@ pub fn AppShell() -> Element {
                 }
 
                 main { class: "main-content",
-                    Outlet::<Route> {}
+                    ErrorBoundary {
+                        handle_error: move |errors: ErrorContext| {
+                            rsx! {
+                                LostAtSeaView {
+                                    digits: "500".to_string(),
+                                    heading_tag: "500 — Something Went Wrong".to_string(),
+                                    subtitle: "Something unexpected drifted off course in the workspace — recover cleanly or jump home.".to_string(),
+                                    cta_label: "Recover Workspace".to_string(),
+                                    on_cta: move |_| {
+                                        errors.clear_errors();
+                                        nav.push(Route::Home {});
+                                    },
+                                }
+                            }
+                        },
+                        if matches!(health_state.health.read().as_ref(), Some(Err(_)))
+                            && !matches!(current_route, Route::Settings {} | Route::NotFound { .. })
+                        {
+                            LostAtSeaView {
+                                digits: "503".to_string(),
+                                heading_tag: "Server Down — Lost at Sea".to_string(),
+                                subtitle: "The FastMojoApp backend isn't responding right now — click Retry Connection or check Server Settings.".to_string(),
+                                cta_label: "Retry Connection".to_string(),
+                                on_cta: {
+                                    let api = api.clone();
+                                    move |_| {
+                                        let api = api.clone();
+                                        spawn(async move {
+                                            let res = api.health().await;
+                                            health_state.health.set(Some(res));
+                                        });
+                                    }
+                                },
+                                secondary_label: Some("Settings".to_string()),
+                                on_secondary: move |_| {
+                                    nav.push(Route::Settings {});
+                                },
+                            }
+                        } else {
+                            Outlet::<Route> {}
+                        }
+                    }
                 }
             }
 

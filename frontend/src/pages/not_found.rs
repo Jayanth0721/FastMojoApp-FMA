@@ -3,7 +3,8 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 
-use crate::app::Route;
+use crate::api::use_api_client;
+use crate::app::{BackendHealthState, Route};
 
 #[cfg(target_arch = "wasm32")]
 mod sim {
@@ -60,7 +61,7 @@ mod sim {
 
     #[derive(Clone)]
     struct FloatBody {
-        label: &'static str,
+        label: String,
         x: f64,
         y: f64,
         vx: f64,
@@ -308,7 +309,12 @@ mod sim {
     }
 
     impl SeaEngine {
-        fn new(window: Window, document: Document, canvas: HtmlCanvasElement) -> Option<Self> {
+        fn new(
+            window: Window,
+            document: Document,
+            canvas: HtmlCanvasElement,
+            digits: [String; 3],
+        ) -> Option<Self> {
             let ctx = canvas
                 .get_context("2d")
                 .ok()
@@ -454,7 +460,7 @@ mod sim {
                 orient_cb: None,
             };
             eng.resize();
-            eng.spawn_bodies();
+            eng.spawn_bodies(digits);
             Some(eng)
         }
 
@@ -485,14 +491,15 @@ mod sim {
             }
         }
 
-        fn spawn_bodies(&mut self) {
+        fn spawn_bodies(&mut self, digits: [String; 3]) {
+            let [d0, d1, d2] = digits;
             let r = (self.width.min(self.height) * 0.088).clamp(30.0, 56.0);
             let gap = (self.width * 0.19).min(126.0);
             let cx = self.width * 0.5;
             let wy = self.height * WATER_SURFACE_RATIO - 16.0;
             self.bodies = vec![
                 FloatBody {
-                    label: "4",
+                    label: d0,
                     x: cx - gap,
                     y: wy - 20.0,
                     vx: 0.0,
@@ -503,7 +510,7 @@ mod sim {
                     density: 0.56,
                 },
                 FloatBody {
-                    label: "0",
+                    label: d1,
                     x: cx,
                     y: wy - 28.0,
                     vx: 0.0,
@@ -514,7 +521,7 @@ mod sim {
                     density: 0.54,
                 },
                 FloatBody {
-                    label: "4",
+                    label: d2,
                     x: cx + gap,
                     y: wy - 18.0,
                     vx: 0.0,
@@ -525,6 +532,12 @@ mod sim {
                     density: 0.56,
                 },
             ];
+        }
+
+        fn set_digits(&mut self, digits: [String; 3]) {
+            for (b, lbl) in self.bodies.iter_mut().zip(digits.into_iter()) {
+                b.label = lbl;
+            }
         }
 
         fn base_water_y_at(&self, col_frac: f64) -> f64 {
@@ -1534,7 +1547,7 @@ mod sim {
 
                 // 2.5D rear bevel extrusion shadow
                 ctx.set_fill_style_str("rgba(12, 74, 110, 0.85)");
-                let _ = ctx.fill_text(b.label, 5.0, 7.0);
+                let _ = ctx.fill_text(&b.label, 5.0, 7.0);
 
                 // Glossy multi-stop gradient face
                 let g = ctx.create_linear_gradient(0.0, -b.radius, 0.0, b.radius);
@@ -1545,12 +1558,12 @@ mod sim {
                 ctx.set_shadow_color("rgba(56, 189, 248, 0.42)");
                 ctx.set_shadow_blur(18.0);
                 ctx.set_fill_style_canvas_gradient(&g);
-                let _ = ctx.fill_text(b.label, 0.0, 0.0);
+                let _ = ctx.fill_text(&b.label, 0.0, 0.0);
 
                 ctx.set_shadow_blur(0.0);
                 ctx.set_line_width(2.0);
                 ctx.set_stroke_style_str("rgba(255, 255, 255, 0.72)");
-                let _ = ctx.stroke_text(b.label, 0.0, 0.0);
+                let _ = ctx.stroke_text(&b.label, 0.0, 0.0);
 
                 ctx.restore();
             }
@@ -1786,7 +1799,7 @@ mod sim {
     pub struct EngineHandle(Rc<RefCell<SeaEngine>>);
 
     impl EngineHandle {
-        pub fn mount() -> Option<Self> {
+        pub fn mount(digits: [String; 3]) -> Option<Self> {
             let window = web_sys::window()?;
             let document = window.document()?;
             let canvas = document
@@ -1798,6 +1811,7 @@ mod sim {
                 window.clone(),
                 document,
                 canvas,
+                digits,
             )?));
 
             // Resize listener
@@ -1943,6 +1957,10 @@ mod sim {
             self.0.borrow_mut().pointer_up();
         }
 
+        pub fn set_digits(&self, digits: [String; 3]) {
+            self.0.borrow_mut().set_digits(digits);
+        }
+
         pub fn destroy(&self) {
             self.0.borrow_mut().destroy();
         }
@@ -2003,7 +2021,7 @@ mod sim {
     pub struct EngineHandle;
 
     impl EngineHandle {
-        pub fn mount() -> Option<Self> {
+        pub fn mount(_digits: [String; 3]) -> Option<Self> {
             None
         }
         pub fn set_winter(&self, _on: bool) {}
@@ -2013,6 +2031,7 @@ mod sim {
         pub fn pointer_down(&self, _x: f64, _y: f64) {}
         pub fn pointer_move(&self, _x: f64, _y: f64, _held: bool) {}
         pub fn pointer_up(&self) {}
+        pub fn set_digits(&self, _digits: [String; 3]) {}
         pub fn destroy(&self) {}
     }
 
@@ -2021,28 +2040,52 @@ mod sim {
     }
 }
 
-#[component]
-pub fn NotFound(segments: Vec<String>) -> Element {
-    let nav = use_navigator();
-    let bad_path = if segments.is_empty() {
-        "/404".to_string()
-    } else {
-        format!("/{}", segments.join("/"))
-    };
+fn parse_three_digits(raw: &str) -> [String; 3] {
+    let mut chars = raw
+        .chars()
+        .take(3)
+        .map(|c| c.to_string())
+        .collect::<Vec<_>>();
+    while chars.len() < 3 {
+        chars.push("4".to_string());
+    }
+    [chars.remove(0), chars.remove(0), chars.remove(0)]
+}
 
+#[component]
+pub fn LostAtSeaView(
+    #[props(default = "404".to_string())] digits: String,
+    #[props(default = "404 — Lost at Sea".to_string())] heading_tag: String,
+    #[props(default = String::new())] path_hint: String,
+    #[props(default = "Drifted out of chart — drag the floating numbers, shake your window, tilt your phone, or freeze the tide.".to_string())]
+    subtitle: String,
+    #[props(default = "Take me home".to_string())] cta_label: String,
+    on_cta: Callback<()>,
+    #[props(default)] secondary_label: Option<String>,
+    #[props(default)] on_secondary: Option<Callback<()>>,
+    #[props(default = false)] is_fullscreen: bool,
+) -> Element {
     let mut winter = use_signal(|| false);
     let mut sound_on = use_signal(|| false);
     let tilt_label = use_signal(|| "Enable Tilt".to_string());
 
     let engine_slot = use_hook(|| Rc::new(RefCell::new(None::<sim::EngineHandle>)));
     let slot_mount = engine_slot.clone();
+    let slot_digits = engine_slot.clone();
     let slot_drop = engine_slot.clone();
+    let initial_digits = parse_three_digits(&digits);
 
     use_effect(move || {
         if slot_mount.borrow().is_none() {
-            *slot_mount.borrow_mut() = sim::EngineHandle::mount();
+            *slot_mount.borrow_mut() = sim::EngineHandle::mount(initial_digits.clone());
         }
     });
+
+    use_effect(use_reactive(&digits, move |next_digits| {
+        if let Some(ref eng) = *slot_digits.borrow() {
+            eng.set_digits(parse_three_digits(&next_digits));
+        }
+    }));
 
     use_drop(move || {
         if let Some(handle) = slot_drop.borrow_mut().take() {
@@ -2060,8 +2103,14 @@ pub fn NotFound(segments: Vec<String>) -> Element {
     let slot_reset = engine_slot.clone();
     let slot_sound = engine_slot.clone();
 
+    let page_cls = if is_fullscreen {
+        "lost-sea-page is-fullscreen"
+    } else {
+        "lost-sea-page"
+    };
+
     rsx! {
-        div { class: "lost-sea-page",
+        div { class: "{page_cls}",
             canvas {
                 id: "lost-sea-canvas",
                 class: "lost-sea-canvas",
@@ -2103,11 +2152,14 @@ pub fn NotFound(segments: Vec<String>) -> Element {
             header { class: "lost-sea-brand",
                 h1 { class: "lost-sea-brand-title",
                     "FastMojoApp"
-                    span { class: "lost-sea-brand-sep", " · 404 — Lost at Sea" }
+                    span { class: "lost-sea-brand-sep", " · {heading_tag}" }
                 }
                 p { class: "lost-sea-brand-sub",
-                    code { "{bad_path}" }
-                    " drifted out of chart — drag the 4·0·4, shake your window, tilt your phone, or freeze the tide."
+                    if !path_hint.is_empty() {
+                        code { "{path_hint}" }
+                        " "
+                    }
+                    "{subtitle}"
                 }
             }
 
@@ -2123,12 +2175,19 @@ pub fn NotFound(segments: Vec<String>) -> Element {
                 href: "/",
                 onclick: move |e| {
                     e.prevent_default();
-                    nav.push(Route::Home {});
+                    on_cta.call(());
                 },
-                "Take me home"
+                "{cta_label}"
             }
 
             div { class: "lost-sea-control-pill",
+                if let (Some(sec_lbl), Some(sec_cb)) = (secondary_label.clone(), on_secondary) {
+                    button {
+                        class: "lost-sea-pill-btn",
+                        onclick: move |_| sec_cb.call(()),
+                        "{sec_lbl}"
+                    }
+                }
                 button {
                     class: if winter() { "lost-sea-pill-btn is-active" } else { "lost-sea-pill-btn" },
                     onclick: move |_| {
@@ -2178,6 +2237,55 @@ pub fn NotFound(segments: Vec<String>) -> Element {
                     },
                     if sound_on() { "Sound: On" } else { "Sound" }
                 }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn NotFound(segments: Vec<String>) -> Element {
+    let nav = use_navigator();
+    let api = use_api_client();
+    let mut health_state = use_context::<BackendHealthState>();
+    let bad_path = if segments.is_empty() {
+        "/404".to_string()
+    } else {
+        format!("/{}", segments.join("/"))
+    };
+    let is_offline = matches!(health_state.health.read().as_ref(), Some(Err(_)));
+
+    if is_offline {
+        rsx! {
+            LostAtSeaView {
+                digits: "503".to_string(),
+                heading_tag: "Server Offline — Lost at Sea".to_string(),
+                path_hint: bad_path,
+                subtitle: "The FastMojoApp backend isn't responding right now — wait a moment or click Retry Connection.".to_string(),
+                cta_label: "Retry Connection".to_string(),
+                on_cta: move |_| {
+                    let api = api.clone();
+                    spawn(async move {
+                        let res = api.health().await;
+                        health_state.health.set(Some(res));
+                    });
+                },
+                secondary_label: Some("Settings".to_string()),
+                on_secondary: move |_| {
+                    nav.push(Route::Settings {});
+                },
+            }
+        }
+    } else {
+        rsx! {
+            LostAtSeaView {
+                digits: "404".to_string(),
+                heading_tag: "404 — Lost at Sea".to_string(),
+                path_hint: bad_path,
+                subtitle: "drifted out of chart — drag the 4·0·4, shake your window, tilt your phone, or freeze the tide.".to_string(),
+                cta_label: "Take me home".to_string(),
+                on_cta: move |_| {
+                    nav.push(Route::Home {});
+                },
             }
         }
     }

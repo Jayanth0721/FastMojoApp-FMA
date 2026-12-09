@@ -1,8 +1,8 @@
 """FastMojoApp FastAPI application entrypoint."""
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.config import (
@@ -39,6 +39,21 @@ if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
+@app.exception_handler(Exception)
+async def handle_unhandled_error(request: Request, exc: Exception):
+    """Serve Lost at Sea on unhandled browser page errors; keep JSON for API calls."""
+    path = request.url.path or "/"
+    if path.startswith("/api/") or path == "/api" or path.startswith("/uploads/"):
+        return JSONResponse({"detail": "Internal server error"}, status_code=500)
+    for p in (
+        DIOXUS_WEB_DIR / "assets" / "offline.html",
+        BASE_DIR / "frontend" / "assets" / "offline.html",
+    ):
+        if p.exists():
+            return FileResponse(p, media_type="text/html", status_code=500)
+    return JSONResponse({"detail": "Internal server error"}, status_code=500)
+
+
 @app.get("/{full_path:path}", include_in_schema=False)
 def serve_spa(full_path: str):
     """Serve Dioxus static assets and SPA index.html fallback for client routes."""
@@ -46,11 +61,13 @@ def serve_spa(full_path: str):
         raise HTTPException(status_code=404, detail="Endpoint not found")
 
     if not DIOXUS_WEB_DIR.exists():
+        offline = BASE_DIR / "frontend" / "assets" / "offline.html"
+        if offline.exists():
+            return FileResponse(offline, media_type="text/html", status_code=503)
         return HTMLResponse(
-            "<h1>FastMojoApp Backend Running</h1>"
-            "<p>Dioxus web bundle not found. Build it with "
-            "<code>cd frontend &amp;&amp; ../.tools/dioxus/bin/dx build --web --release</code>.</p>",
-            status_code=200,
+            "<h1>FastMojoApp — Lost at Sea</h1>"
+            "<p>Frontend bundle unavailable right now.</p>",
+            status_code=503,
         )
 
     if full_path in ("sw.js", "assets/offline.html", "assets/lost_at_sea.js"):

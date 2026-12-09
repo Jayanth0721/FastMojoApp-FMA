@@ -1,4 +1,4 @@
-const CACHE_NAME = 'fastmojo-offline-v1';
+const CACHE_NAME = 'fastmojo-offline-v2';
 const OFFLINE_URLS = ['/assets/offline.html', '/assets/lost_at_sea.js'];
 
 self.addEventListener('install', (event) => {
@@ -9,13 +9,24 @@ self.addEventListener('install', (event) => {
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
+  );
 });
 
 self.addEventListener('fetch', (event) => {
   if (event.request.mode === 'navigate') {
     event.respondWith(
-      fetch(event.request).catch(() => caches.match('/assets/offline.html'))
+      fetch(event.request)
+        .then((resp) => {
+          if (resp.status >= 500) {
+            return caches.match('/assets/offline.html').then((cached) => cached || resp);
+          }
+          return resp;
+        })
+        .catch(() => caches.match('/assets/offline.html'))
     );
   }
 });
