@@ -60,6 +60,7 @@ pub enum Route {
     Tutorial {},
     #[route("/settings")]
     Settings {},
+    #[end_layout]
     #[route("/:..segments")]
     NotFound { segments: Vec<String> },
 }
@@ -208,8 +209,8 @@ pub fn App() -> Element {
                 rsx! {
                     LostAtSeaView {
                         is_fullscreen: true,
-                        digits: "500".to_string(),
-                        heading_tag: "500 — Something Went Wrong".to_string(),
+                        digits: "404".to_string(),
+                        heading_tag: "Something Went Wrong — Lost at Sea".to_string(),
                         subtitle: "FastMojoApp hit an unexpected error — reload to sail smoothly again.".to_string(),
                         cta_label: "Reload App".to_string(),
                         on_cta: move |_| {

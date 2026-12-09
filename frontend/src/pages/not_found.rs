@@ -2257,8 +2257,9 @@ pub fn NotFound(segments: Vec<String>) -> Element {
     if is_offline {
         rsx! {
             LostAtSeaView {
-                digits: "503".to_string(),
-                heading_tag: "Server Offline — Lost at Sea".to_string(),
+                is_fullscreen: true,
+                digits: "404".to_string(),
+                heading_tag: "Server Down — Lost at Sea".to_string(),
                 path_hint: bad_path,
                 subtitle: "The FastMojoApp backend isn't responding right now — wait a moment or click Retry Connection.".to_string(),
                 cta_label: "Retry Connection".to_string(),
@@ -2278,6 +2279,7 @@ pub fn NotFound(segments: Vec<String>) -> Element {
     } else {
         rsx! {
             LostAtSeaView {
+                is_fullscreen: true,
                 digits: "404".to_string(),
                 heading_tag: "404 — Lost at Sea".to_string(),
                 path_hint: bad_path,

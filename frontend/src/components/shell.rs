@@ -60,6 +60,35 @@ pub fn AppShell() -> Element {
         None => ("pending", "Local Mode", "Connecting…"),
     };
 
+    // Full-screen Lost at Sea whenever backend is down (keeping /settings accessible).
+    if matches!(health_state.health.read().as_ref(), Some(Err(_)))
+        && !matches!(current_route, Route::Settings {} | Route::NotFound { .. })
+    {
+        return rsx! {
+            LostAtSeaView {
+                is_fullscreen: true,
+                digits: "404".to_string(),
+                heading_tag: "Server Down — Lost at Sea".to_string(),
+                subtitle: "The FastMojoApp backend isn't responding right now — click Retry Connection or check Server Settings.".to_string(),
+                cta_label: "Retry Connection".to_string(),
+                on_cta: {
+                    let api = api.clone();
+                    move |_| {
+                        let api = api.clone();
+                        spawn(async move {
+                            let res = api.health().await;
+                            health_state.health.set(Some(res));
+                        });
+                    }
+                },
+                secondary_label: Some("Settings".to_string()),
+                on_secondary: move |_| {
+                    nav.push(Route::Settings {});
+                },
+            }
+        };
+    }
+
     let search_placeholder = match current_route {
         Route::Media {} => "Search media, audio, or images…",
         Route::Convert {} => "Search tools, PDF studio, or formats…",
@@ -375,8 +404,9 @@ pub fn AppShell() -> Element {
                         handle_error: move |errors: ErrorContext| {
                             rsx! {
                                 LostAtSeaView {
-                                    digits: "500".to_string(),
-                                    heading_tag: "500 — Something Went Wrong".to_string(),
+                                    is_fullscreen: true,
+                                    digits: "404".to_string(),
+                                    heading_tag: "Something Went Wrong — Lost at Sea".to_string(),
                                     subtitle: "Something unexpected drifted off course in the workspace — recover cleanly or jump home.".to_string(),
                                     cta_label: "Recover Workspace".to_string(),
                                     on_cta: move |_| {
@@ -386,32 +416,7 @@ pub fn AppShell() -> Element {
                                 }
                             }
                         },
-                        if matches!(health_state.health.read().as_ref(), Some(Err(_)))
-                            && !matches!(current_route, Route::Settings {} | Route::NotFound { .. })
-                        {
-                            LostAtSeaView {
-                                digits: "503".to_string(),
-                                heading_tag: "Server Down — Lost at Sea".to_string(),
-                                subtitle: "The FastMojoApp backend isn't responding right now — click Retry Connection or check Server Settings.".to_string(),
-                                cta_label: "Retry Connection".to_string(),
-                                on_cta: {
-                                    let api = api.clone();
-                                    move |_| {
-                                        let api = api.clone();
-                                        spawn(async move {
-                                            let res = api.health().await;
-                                            health_state.health.set(Some(res));
-                                        });
-                                    }
-                                },
-                                secondary_label: Some("Settings".to_string()),
-                                on_secondary: move |_| {
-                                    nav.push(Route::Settings {});
-                                },
-                            }
-                        } else {
-                            Outlet::<Route> {}
-                        }
+                        Outlet::<Route> {}
                     }
                 }
             }
