@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 use crate::api::{provide_api_client, use_api_client, HealthResponse};
 use crate::components::shell::AppShell;
 use crate::components::toast::provide_toast_state;
-use crate::pages::{Convert, Home, Media, Settings, Tutorial, Vault};
+use crate::pages::{Convert, Home, Media, NotFound, Settings, Tutorial, Vault};
 
 const APP_CSS: Asset = asset!("/assets/app.css");
 const ANIME_JS: Asset = asset!("/assets/anime.min.js");
@@ -60,6 +60,8 @@ pub enum Route {
     Tutorial {},
     #[route("/settings")]
     Settings {},
+    #[route("/:..segments")]
+    NotFound { segments: Vec<String> },
 }
 
 fn get_initial_theme() -> String {
@@ -159,6 +161,14 @@ pub fn App() -> Element {
 
     use_effect(move || {
         apply_theme_to_dom(&mode.read());
+    });
+
+    use_effect(move || {
+        spawn(async move {
+            let _ = document::eval(
+                "if ('serviceWorker' in navigator) { navigator.serviceWorker.register('/sw.js').catch(() => {}); }",
+            );
+        });
     });
 
     let font_face_css = format!(

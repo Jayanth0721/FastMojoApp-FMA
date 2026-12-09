@@ -37,7 +37,13 @@ FastMojoApp grew out of a simple goal: replace three separate everyday desktop t
 ## 🌟 Core Workspaces & Capabilities
 
 ### 1. File & All-in-One PDF Studio
-- **Format Converter**: Batch-convert Documents (`PDF ↔ DOCX/PPTX/TXT/MD/HTML`), Images (`PNG ↔ JPG/JPEG/WEBP/BMP/TIFF/GIF/ICO/PDF`), Spreadsheets/Data (`CSV ↔ XLSX/JSON/HTML`), and Media (`MP4/MKV/MOV/AVI/WEBM`, `MP3/WAV/AAC/FLAC/OGG/M4A/MP4A`) with quality, Lanczos scaling, audio bitrate controls, and 1-click Batch ZIP export.
+- **Format Converter & Radial Format Wheel**: Drop or upload single/batch files to pop open an animated **Radial Format Wheel** around your file (`1-click Auto-Convert` supported):
+  - **Documents & E-Books**: `PDF ↔ DOCX/PPTX/TXT/MD/HTML`, `EPUB`, `RTF`
+  - **Images & Animations**: `PNG ↔ JPG/JPEG/WEBP/BMP/TIFF/GIF/APNG/ICO/PDF` with quality & Lanczos scaling
+  - **Structured Data & Sheets**: `JSON ↔ JSONL/NDJSON ↔ YAML ↔ TOML ↔ XML ↔ CSV ↔ XLSX`
+  - **Video & Audio**: `MP4`, `WEBM`, `MOV`, `MKV`, `AVI`, `GIF`, `APNG`, `MP3`, `M4A`, `WAV`, `AAC`, `FLAC`, `OGG`, `MP4A` with bitrate controls
+  - **Archives**: Built-in `ZIP`, `TAR`, `TAR.GZ`, `TAR.BZ2`, `TAR.XZ`, plus `7Z`/`RAR` extraction & 1-click Batch ZIP export
+  - **Subtitles**: Cross-convert `SRT ↔ VTT ↔ ASS ↔ SSA ↔ SMI/SAMI ↔ LRC`
 - **Unified PDF Workbench (All-in-One)** *(inspired by `pdfcraft`)*: Load a PDF once and work across all modes without re-uploading — edits automatically reload live into the Workbench:
   - **Cards & Organize**: Visual page cards with Undo/Redo, rotate (`+90°`), duplicate, reverse, reorder, remove, and export.
   - **Sign & Text**: Interactive HTML5 canvas **E-Signature Pad** (black/blue/red ink + timestamp caption), transparent **Image/Logo Stamp**, and **Insert / Whiteout-Replace Text**.

@@ -137,65 +137,163 @@ const PRESETS: &[PresetItem] = &[
         target: "json",
         icon: IconKind::Grid,
     },
+    PresetItem {
+        id: "arch_zip",
+        title: "Compress / Repack → ZIP",
+        desc: "Convert TAR/7Z/RAR or pack files into ZIP",
+        category: "Archives",
+        target: "zip",
+        icon: IconKind::Archive,
+    },
+    PresetItem {
+        id: "arch_targz",
+        title: "Archive → TAR.GZ",
+        desc: "Gzip-compressed TAR archive",
+        category: "Archives",
+        target: "tar.gz",
+        icon: IconKind::Archive,
+    },
+    PresetItem {
+        id: "data_yaml",
+        title: "Data → YAML",
+        desc: "JSON / TOML / XML / CSV / XLSX to YAML",
+        category: "Data & Sheets",
+        target: "yaml",
+        icon: IconKind::Grid,
+    },
+    PresetItem {
+        id: "data_toml",
+        title: "Data → TOML",
+        desc: "JSON / YAML / XML / CSV to TOML",
+        category: "Data & Sheets",
+        target: "toml",
+        icon: IconKind::Grid,
+    },
+    PresetItem {
+        id: "vid_apng",
+        title: "Video → Animated APNG",
+        desc: "Lossless animated PNG clip via FFmpeg",
+        category: "Media & Audio",
+        target: "apng",
+        icon: IconKind::Video,
+    },
+    PresetItem {
+        id: "sub_srt",
+        title: "Subtitles → SRT",
+        desc: "VTT / ASS / SSA / SAMI / LRC to SRT",
+        category: "Documents",
+        target: "srt",
+        icon: IconKind::Subtitles,
+    },
+    PresetItem {
+        id: "ebook_pdf",
+        title: "EPUB / RTF → PDF",
+        desc: "E-Book & Rich Text to clean PDF",
+        category: "Documents",
+        target: "pdf",
+        icon: IconKind::File,
+    },
 ];
 
+fn extract_ext_compound(filename: &str) -> String {
+    let lower = filename.to_lowercase();
+    for comp in [".tar.gz", ".tar.bz2", ".tar.xz"] {
+        if lower.ends_with(comp) {
+            return comp.trim_start_matches('.').to_string();
+        }
+    }
+    filename.rsplit('.').next().unwrap_or("").to_lowercase()
+}
+
 fn get_available_targets(filename: &str) -> Vec<&'static str> {
-    let ext = filename.rsplit('.').next().unwrap_or("").to_lowercase();
+    let ext = extract_ext_compound(filename);
     match ext.as_str() {
         // Documents
-        "pdf" => vec!["docx", "pptx", "txt"],
-        "docx" | "doc" => vec!["pdf", "pptx", "txt", "md"],
-        "pptx" | "ppt" => vec!["pdf", "docx", "txt", "md"],
-        "txt" => vec!["pdf", "pptx", "docx", "md"],
-        "md" => vec!["pdf", "pptx", "docx", "html", "txt"],
+        "pdf" => vec!["docx", "pptx", "txt", "zip", "tar.gz"],
+        "docx" | "doc" => vec!["pdf", "pptx", "txt", "md", "zip", "tar.gz"],
+        "pptx" | "ppt" => vec!["pdf", "docx", "txt", "md", "zip", "tar.gz"],
+        "txt" => vec!["pdf", "pptx", "docx", "md", "zip", "tar.gz"],
+        "md" => vec!["pdf", "pptx", "docx", "html", "txt", "zip", "tar.gz"],
         // Images
-        "png" => vec!["webp", "jpg", "pdf", "bmp", "ico"],
-        "jpg" | "jpeg" => vec!["webp", "png", "pdf", "bmp", "ico"],
-        "webp" => vec!["png", "jpg", "pdf", "bmp", "ico"],
-        "bmp" => vec!["png", "webp", "jpg", "pdf", "ico"],
-        "tiff" => vec!["png", "webp", "jpg", "pdf"],
-        "gif" => vec!["png", "webp", "jpg", "pdf", "mp4"],
-        "ico" => vec!["png", "webp", "jpg"],
-        // Spreadsheets & Data
-        "csv" => vec!["xlsx", "json", "html"],
-        "json" => vec!["csv", "txt"],
+        "png" => vec!["webp", "jpg", "pdf", "bmp", "ico", "zip", "tar.gz"],
+        "jpg" | "jpeg" => vec!["webp", "png", "pdf", "bmp", "ico", "zip", "tar.gz"],
+        "webp" => vec!["png", "jpg", "pdf", "bmp", "ico", "zip", "tar.gz"],
+        "bmp" => vec!["png", "webp", "jpg", "pdf", "ico", "zip", "tar.gz"],
+        "tiff" => vec!["png", "webp", "jpg", "pdf", "zip", "tar.gz"],
+        "gif" => vec!["png", "webp", "jpg", "pdf", "mp4", "apng", "zip", "tar.gz"],
+        "apng" => vec!["gif", "mp4", "webm", "mov", "png", "webp", "zip", "tar.gz"],
+        "ico" => vec!["png", "webp", "jpg", "zip", "tar.gz"],
+        // Spreadsheets & Structured Data
+        "csv" => vec!["xlsx", "json", "jsonl", "yaml", "toml", "xml", "html", "zip", "tar.gz"],
+        "xlsx" => vec!["csv", "json", "jsonl", "yaml", "toml", "xml", "html", "zip", "tar.gz"],
+        "json" => vec!["jsonl", "yaml", "toml", "xml", "csv", "xlsx", "txt", "zip", "tar.gz"],
+        "jsonl" | "ndjson" => vec!["json", "yaml", "toml", "xml", "csv", "xlsx", "txt", "zip", "tar.gz"],
+        "yaml" | "yml" => vec!["json", "jsonl", "toml", "xml", "csv", "xlsx", "txt", "zip", "tar.gz"],
+        "toml" => vec!["json", "jsonl", "yaml", "xml", "csv", "xlsx", "txt", "zip", "tar.gz"],
+        "xml" => vec!["json", "jsonl", "yaml", "toml", "csv", "xlsx", "txt", "zip", "tar.gz"],
         // Video / Audio (Media Extraction & Transcoding)
-        "mp4" | "mkv" | "mov" | "avi" | "webm" => vec!["mp3", "wav", "aac", "flac", "ogg", "m4a", "mp4a", "gif", "mp4"],
-        "mp3" => vec!["wav", "aac", "flac", "ogg", "m4a", "mp4a"],
-        "wav" => vec!["mp3", "aac", "flac", "ogg", "m4a", "mp4a"],
-        "aac" => vec!["mp3", "wav", "flac", "ogg", "m4a", "mp4a"],
-        "flac" => vec!["mp3", "wav", "aac", "ogg", "m4a", "mp4a"],
-        "ogg" => vec!["mp3", "wav", "aac", "flac", "m4a", "mp4a"],
-        "m4a" => vec!["mp3", "wav", "aac", "flac", "ogg", "mp4a"],
-        "mp4a" => vec!["mp3", "wav", "aac", "flac", "ogg", "m4a"],
+        "mp4" | "mkv" | "mov" | "avi" | "webm" => vec!["mp4", "webm", "mov", "mkv", "avi", "gif", "apng", "mp3", "m4a", "wav", "aac", "flac", "ogg", "mp4a", "zip", "tar.gz"],
+        "mp3" => vec!["wav", "aac", "flac", "ogg", "m4a", "mp4a", "zip", "tar.gz"],
+        "wav" => vec!["mp3", "aac", "flac", "ogg", "m4a", "mp4a", "zip", "tar.gz"],
+        "aac" => vec!["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "zip", "tar.gz"],
+        "flac" => vec!["mp3", "wav", "aac", "ogg", "m4a", "mp4a", "zip", "tar.gz"],
+        "ogg" => vec!["mp3", "wav", "aac", "flac", "m4a", "mp4a", "zip", "tar.gz"],
+        "m4a" => vec!["mp3", "wav", "aac", "flac", "ogg", "mp4a", "zip", "tar.gz"],
+        "mp4a" => vec!["mp3", "wav", "aac", "flac", "ogg", "m4a", "zip", "tar.gz"],
+        // Archives
+        "zip" => vec!["tar.gz", "tar.bz2", "tar.xz", "tar"],
+        "tar" => vec!["zip", "tar.gz", "tar.bz2", "tar.xz"],
+        "tar.gz" | "tgz" => vec!["zip", "tar", "tar.bz2", "tar.xz"],
+        "tar.bz2" | "tbz2" => vec!["zip", "tar", "tar.gz", "tar.xz"],
+        "tar.xz" | "txz" => vec!["zip", "tar", "tar.gz", "tar.bz2"],
+        "7z" | "rar" => vec!["zip", "tar.gz", "tar.bz2", "tar"],
+        // Subtitles
+        "srt" => vec!["vtt", "ass", "ssa", "smi", "lrc", "txt", "zip", "tar.gz"],
+        "vtt" => vec!["srt", "ass", "ssa", "smi", "lrc", "txt", "zip", "tar.gz"],
+        "ass" => vec!["srt", "vtt", "ssa", "smi", "lrc", "txt", "zip", "tar.gz"],
+        "ssa" => vec!["srt", "vtt", "ass", "smi", "lrc", "txt", "zip", "tar.gz"],
+        "smi" | "sami" => vec!["srt", "vtt", "ass", "ssa", "lrc", "txt", "zip", "tar.gz"],
+        "lrc" => vec!["srt", "vtt", "ass", "ssa", "smi", "txt", "zip", "tar.gz"],
+        // E-Books & Rich Text
+        "epub" | "rtf" => vec!["pdf", "txt", "md", "html", "zip", "tar.gz"],
         _ => vec![],
     }
 }
 
 fn get_default_target(filename: &str) -> Option<&'static str> {
-    let ext = filename.rsplit('.').next().unwrap_or("").to_lowercase();
+    let ext = extract_ext_compound(filename);
     match ext.as_str() {
         "pdf" => Some("docx"),
         "docx" | "doc" | "pptx" | "ppt" | "txt" | "md" => Some("pdf"),
         "png" | "bmp" | "tiff" => Some("jpg"),
         "jpg" | "jpeg" | "webp" | "ico" | "gif" => Some("png"),
         "csv" => Some("xlsx"),
-        "json" => Some("csv"),
+        "xlsx" => Some("csv"),
+        "json" => Some("yaml"),
+        "jsonl" | "ndjson" | "yaml" | "yml" | "toml" | "xml" => Some("json"),
+        "apng" => Some("gif"),
         "mp4" | "mkv" | "mov" | "avi" | "webm" => Some("mp3"),
         "mp3" => Some("wav"),
         "wav" | "aac" | "flac" | "ogg" | "m4a" | "mp4a" => Some("mp3"),
+        "zip" => Some("tar.gz"),
+        "tar" | "tar.gz" | "tgz" | "tar.bz2" | "tbz2" | "tar.xz" | "txz" | "7z" | "rar" => Some("zip"),
+        "srt" => Some("vtt"),
+        "vtt" | "ass" | "ssa" | "smi" | "sami" | "lrc" => Some("srt"),
+        "epub" | "rtf" => Some("pdf"),
         _ => None,
     }
 }
 
 fn get_file_category_icon(filename: &str) -> IconKind {
-    let ext = filename.rsplit('.').next().unwrap_or("").to_lowercase();
+    let ext = extract_ext_compound(filename);
     match ext.as_str() {
-        "pdf" | "docx" | "doc" | "pptx" | "ppt" | "txt" | "md" => IconKind::File,
+        "pdf" | "docx" | "doc" | "pptx" | "ppt" | "txt" | "md" | "epub" | "rtf" => IconKind::File,
+        "srt" | "vtt" | "ass" | "ssa" | "smi" | "sami" | "lrc" => IconKind::Subtitles,
         "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tiff" | "gif" | "ico" => IconKind::Image,
-        "csv" | "json" => IconKind::Grid,
-        "mp4" | "mkv" | "mov" | "avi" | "webm" => IconKind::Video,
+        "csv" | "xlsx" | "json" | "jsonl" | "ndjson" | "yaml" | "yml" | "toml" | "xml" => IconKind::Grid,
+        "mp4" | "mkv" | "mov" | "avi" | "webm" | "apng" => IconKind::Video,
         "mp3" | "wav" | "aac" | "flac" | "ogg" | "m4a" | "mp4a" => IconKind::Music,
+        "zip" | "tar" | "tar.gz" | "tgz" | "tar.bz2" | "tbz2" | "tar.xz" | "txz" | "7z" | "rar" => IconKind::Archive,
         _ => IconKind::File,
     }
 }
@@ -203,9 +301,12 @@ fn get_file_category_icon(filename: &str) -> IconKind {
 const ACCEPTED_INPUT_FORMATS: &[&str] = &[
     "pdf", "docx", "doc", "pptx", "ppt", "txt", "md",
     "png", "jpg", "jpeg", "webp", "bmp", "tiff", "gif", "ico",
-    "csv", "json",
-    "mp4", "mkv", "mov", "avi", "webm",
+    "csv", "xlsx", "json", "jsonl", "ndjson", "yaml", "yml", "toml", "xml",
+    "mp4", "mkv", "mov", "avi", "webm", "apng",
     "mp3", "wav", "aac", "flac", "ogg", "m4a", "mp4a",
+    "zip", "tar", "tar.gz", "tgz", "tar.bz2", "tbz2", "tar.xz", "txz", "7z", "rar",
+    "srt", "vtt", "ass", "ssa", "smi", "sami", "lrc",
+    "epub", "rtf",
 ];
 
 fn enqueue_files(
@@ -423,6 +524,8 @@ pub fn Convert() -> Element {
     let mut show_options = use_signal(|| false);
     let mut show_presets = use_signal(|| false);
     let mut preferred_target = use_signal(|| None::<String>);
+    let mut radial_target_ids = use_signal(Vec::<usize>::new);
+    let mut radial_auto_convert = use_signal(|| true);
     let mut is_batch_converting = use_signal(|| false);
     let mut history = use_signal(Vec::<ConvertedFile>::new);
 
@@ -575,6 +678,7 @@ pub fn Convert() -> Element {
                             ("img_jpg", "Image → JPG", "jpg"),
                             ("img_webp", "Image → WebP", "webp"),
                             ("extract_mp3", "Media → MP3", "mp3"),
+                            ("arch_zip", "To ZIP", "zip"),
                         ] {
                             {
                                 let is_pref = preferred_target().as_deref() == Some(ptgt);
@@ -640,7 +744,20 @@ pub fn Convert() -> Element {
                                     e.prevent_default();
                                     dragging.set(false);
                                     let pref = preferred_target();
+                                    let prev_len = queue.read().len();
                                     enqueue_files(e.files(), next_id, queue, pref.as_deref());
+                                    if queue.read().len() > prev_len {
+                                        let added_ids: Vec<usize> = queue
+                                            .read()
+                                            .iter()
+                                            .skip(prev_len)
+                                            .filter(|i| !get_available_targets(&i.name).is_empty())
+                                            .map(|i| i.id)
+                                            .collect();
+                                        if !added_ids.is_empty() {
+                                            radial_target_ids.set(added_ids);
+                                        }
+                                    }
                                 },
                                 input {
                                     class: "sr-only",
@@ -649,7 +766,20 @@ pub fn Convert() -> Element {
                                     accept: "{accept_attr}",
                                     onchange: move |event| {
                                         let pref = preferred_target();
+                                        let prev_len = queue.read().len();
                                         enqueue_files(event.files(), next_id, queue, pref.as_deref());
+                                        if queue.read().len() > prev_len {
+                                            let added_ids: Vec<usize> = queue
+                                                .read()
+                                                .iter()
+                                                .skip(prev_len)
+                                                .filter(|i| !get_available_targets(&i.name).is_empty())
+                                                .map(|i| i.id)
+                                                .collect();
+                                            if !added_ids.is_empty() {
+                                                radial_target_ids.set(added_ids);
+                                            }
+                                        }
                                     },
                                 }
                                 span { class: "file-drop-blueprint",
@@ -1003,6 +1133,12 @@ pub fn Convert() -> Element {
                                             if !avail_targets.is_empty() {
                                                 div { class: "queue-target-row",
                                                     span { class: "target-kicker", "Target:" }
+                                                    button {
+                                                        class: "filee-pill sm",
+                                                        title: "Open Radial Format Wheel",
+                                                        onclick: move |_| radial_target_ids.set(vec![item_id]),
+                                                        "◎ Wheel"
+                                                    }
                                                     div { class: "target-pills-wrap",
                                                         for &tgt in &avail_targets {
                                                             {
@@ -1305,8 +1441,177 @@ pub fn Convert() -> Element {
                 }
             }
             }
+
+            {
+                let rad_ids = radial_target_ids();
+                let rad_items: Vec<QueueItem> = queue
+                    .read()
+                    .iter()
+                    .filter(|i| rad_ids.contains(&i.id))
+                    .cloned()
+                    .collect();
+                if let Some(rad_item) = rad_items.first().cloned() {
+                    let batch_count = rad_items.len();
+                    let targets = get_available_targets(&rad_item.name);
+                    let slice_targets: Vec<&'static str> = targets.into_iter().take(14).collect();
+                    let count = slice_targets.len().max(1);
+                    let step_deg = 360.0 / (count as f64);
+                    let gap_deg = if count > 1 { 2.0 } else { 0.0 };
+                    let ext_badge = extract_ext_compound(&rad_item.name).to_uppercase();
+                    let cat_icon = get_file_category_icon(&rad_item.name);
+                    let wheel_theme = match cat_icon {
+                        IconKind::Video | IconKind::Music => "radial-picker-stage theme-media",
+                        IconKind::Grid => "radial-picker-stage theme-data",
+                        IconKind::Archive => "radial-picker-stage theme-archive",
+                        _ => "radial-picker-stage",
+                    };
+                    let label_cls = if count > 10 { "radial-wedge-label is-compact" } else { "radial-wedge-label" };
+                    let center_title = if batch_count > 1 {
+                        format!("{batch_count} files queued")
+                    } else if rad_item.name.chars().count() > 16 {
+                        let s: String = rad_item.name.chars().take(14).collect();
+                        format!("{s}…")
+                    } else {
+                        rad_item.name.clone()
+                    };
+                    let center_ext = format!("{batch_count} {ext_badge}");
+                    rsx! {
+                        div {
+                            class: "radial-picker-backdrop",
+                            tabindex: "0",
+                            onclick: move |_| radial_target_ids.set(Vec::new()),
+                            onkeydown: move |e| {
+                                if e.key() == Key::Escape {
+                                    radial_target_ids.set(Vec::new());
+                                }
+                            },
+                            div {
+                                class: "{wheel_theme}",
+                                onclick: move |e| e.stop_propagation(),
+                                svg {
+                                    class: "radial-picker-svg",
+                                    view_box: "0 0 420 420",
+                                    for (idx, &tgt) in slice_targets.iter().enumerate() {
+                                        {
+                                            let start_a = -90.0 + (idx as f64) * step_deg + gap_deg / 2.0;
+                                            let end_a = -90.0 + ((idx + 1) as f64) * step_deg - gap_deg / 2.0;
+                                            let mid_a = (start_a + end_a) / 2.0;
+                                            let d_path = radial_wedge_path(210.0, 210.0, 76.0, 192.0, start_a, end_a);
+                                            let (lx, ly) = radial_polar(210.0, 210.0, 136.0, mid_a);
+                                            let is_sel = rad_item.target_format == tgt;
+                                            let tgt_str = tgt.to_string();
+                                            let tgt_lbl = tgt.to_uppercase();
+                                            let ids_apply = rad_ids.clone();
+                                            let api_w = api.clone();
+                                            let q_w = quality_opt();
+                                            let s_w = scale_opt();
+                                            let br_w = bitrate_opt();
+                                            let auto_go = radial_auto_convert();
+                                            let mut toast_w = toast.clone();
+                                            rsx! {
+                                                g {
+                                                    key: "rw-{tgt}",
+                                                    class: if is_sel { "radial-slice selected" } else { "radial-slice" },
+                                                    onclick: move |_| {
+                                                        let nt = tgt_str.clone();
+                                                        let mut to_convert = Vec::<QueueItem>::new();
+                                                        queue.with_mut(|q| {
+                                                            for it in q.iter_mut().filter(|i| ids_apply.contains(&i.id)) {
+                                                                if get_available_targets(&it.name).contains(&nt.as_str()) {
+                                                                    it.target_format = nt.clone();
+                                                                    if matches!(it.status, QueueItemStatus::Success { .. } | QueueItemStatus::Error(_)) {
+                                                                        it.status = QueueItemStatus::Ready;
+                                                                    }
+                                                                    to_convert.push(it.clone());
+                                                                }
+                                                            }
+                                                        });
+                                                        let updated = to_convert.len();
+                                                        radial_target_ids.set(Vec::new());
+                                                        if auto_go && !to_convert.is_empty() {
+                                                            let api_c = api_w.clone();
+                                                            let mut toast_c = toast_w.clone();
+                                                            let br_c = br_w.clone();
+                                                            is_batch_converting.set(true);
+                                                            spawn(async move {
+                                                                let mut ok_n = 0usize;
+                                                                for it in to_convert {
+                                                                    if execute_convert_job(
+                                                                        api_c.clone(),
+                                                                        queue,
+                                                                        history,
+                                                                        toast_c.clone(),
+                                                                        it.id,
+                                                                        it.name.clone(),
+                                                                        it.file.clone(),
+                                                                        it.target_format.clone(),
+                                                                        q_w,
+                                                                        s_w,
+                                                                        br_c.clone(),
+                                                                    ).await {
+                                                                        ok_n += 1;
+                                                                    }
+                                                                }
+                                                                is_batch_converting.set(false);
+                                                                if ok_n > 0 {
+                                                                    toast_c.success(format!("Converted {ok_n} file(s) to {tgt_lbl}"));
+                                                                }
+                                                            });
+                                                        } else {
+                                                            toast_w.success(format!("Set {} for {} file(s)", tgt_lbl, updated));
+                                                        }
+                                                    },
+                                                    path {
+                                                        class: "radial-wedge",
+                                                        d: "{d_path}",
+                                                    }
+                                                    text {
+                                                        class: "{label_cls}",
+                                                        x: "{lx:.1}",
+                                                        y: "{ly:.1}",
+                                                        "{tgt_lbl}"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "radial-center-hub",
+                                    Icon { kind: cat_icon, size: 26 }
+                                    span { class: "radial-center-ext", "{center_ext}" }
+                                    strong { class: "radial-center-name", title: "{rad_item.name}", "{center_title}" }
+                                    span { class: "radial-center-hint", "Esc to close" }
+                                }
+                                button {
+                                    class: if radial_auto_convert() { "radial-auto-pill active" } else { "radial-auto-pill" },
+                                    onclick: move |_| radial_auto_convert.set(!radial_auto_convert()),
+                                    if radial_auto_convert() { "⚡ Auto-convert on click: ON" } else { "⚡ Auto-convert on click: OFF" }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    rsx! {}
+                }
+            }
         }
     }
+}
+
+fn radial_polar(cx: f64, cy: f64, r: f64, deg: f64) -> (f64, f64) {
+    let rad = deg.to_radians();
+    (cx + r * rad.cos(), cy + r * rad.sin())
+}
+
+fn radial_wedge_path(cx: f64, cy: f64, r_in: f64, r_out: f64, start_deg: f64, end_deg: f64) -> String {
+    let (x1, y1) = radial_polar(cx, cy, r_out, start_deg);
+    let (x2, y2) = radial_polar(cx, cy, r_out, end_deg);
+    let (x3, y3) = radial_polar(cx, cy, r_in, end_deg);
+    let (x4, y4) = radial_polar(cx, cy, r_in, start_deg);
+    let large = if (end_deg - start_deg) > 180.0 { 1 } else { 0 };
+    format!(
+        "M {x1:.2} {y1:.2} A {r_out:.2} {r_out:.2} 0 {large} 1 {x2:.2} {y2:.2} L {x3:.2} {y3:.2} A {r_in:.2} {r_in:.2} 0 {large} 0 {x4:.2} {y4:.2} Z"
+    )
 }
 
 fn format_size(bytes: u64) -> String {

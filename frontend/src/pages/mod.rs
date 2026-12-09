@@ -1,6 +1,7 @@
 mod convert;
 mod home;
 mod media;
+mod not_found;
 mod pdf_tools;
 mod pdf_workbench;
 mod settings;
@@ -10,6 +11,7 @@ mod vault;
 pub use convert::Convert;
 pub use home::Home;
 pub use media::Media;
+pub use not_found::NotFound;
 pub use settings::Settings;
 pub use tutorial::Tutorial;
 pub use vault::Vault;

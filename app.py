@@ -53,6 +53,16 @@ def serve_spa(full_path: str):
             status_code=200,
         )
 
+    if full_path in ("sw.js", "assets/offline.html", "assets/lost_at_sea.js"):
+        asset_name = "sw.js" if full_path == "sw.js" else full_path.replace("assets/", "")
+        for p in (
+            DIOXUS_WEB_DIR / "assets" / asset_name,
+            BASE_DIR / "frontend" / "assets" / asset_name,
+        ):
+            if p.exists():
+                mtype = "application/javascript" if asset_name.endswith(".js") else "text/html"
+                return FileResponse(p, media_type=mtype)
+
     if full_path:
         try:
             candidate = safe_resolve(DIOXUS_WEB_DIR, full_path)

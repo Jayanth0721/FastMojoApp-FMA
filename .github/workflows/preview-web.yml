@@ -1,0 +1,69 @@
+name: Build Web Preview (Test Branch Only)
+
+on:
+  push:
+    branches:
+      - "preview/*"
+      - "preview-*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-web:
+    name: Build Dioxus Web WASM Bundle
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust (with wasm32-unknown-unknown)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: frontend
+
+      - name: Cache Dioxus CLI binary
+        id: cache-dx
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/dx
+          key: ${{ runner.os }}-dx-0.7.10
+
+      - name: Install Dioxus CLI (dx 0.7.10)
+        if: steps.cache-dx.outputs.cache-hit != 'true'
+        run: cargo install dioxus-cli --version 0.7.10 --locked
+
+      - name: Build Dioxus Web Bundle
+        working-directory: frontend
+        run: dx build --web --release
+
+      - name: Sync Web Bundle to frontend/dist/public
+        run: |
+          rm -rf frontend/dist/public
+          mkdir -p frontend/dist/public
+          cp -r frontend/target/dx/fastmojo-ui/release/web/public/* frontend/dist/public/
+
+      - name: Upload Web Preview Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fastmojo-web-preview
+          path: frontend/dist/public
+          retention-days: 3
+
+      - name: Commit Preview Bundle to Test Branch
+        if: startsWith(github.ref, 'refs/heads/preview')
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f frontend/dist/public
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(preview): update compiled web bundle [skip ci]"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi

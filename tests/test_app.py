@@ -499,6 +499,108 @@ class FastMojoAppTests(unittest.TestCase):
         self.assertEqual(trim_missing.status_code, 200)
         self.assertFalse(trim_missing.json()["success"])
 
+    def test_archive_conversion(self):
+        import zipfile, tarfile
+
+        # 1. Pack single file into ZIP
+        pack_res = self.client.post(
+            "/api/convert",
+            files={"file": ("hello.txt", io.BytesIO(b"FastMojo Archive Test"), "text/plain")},
+            data={"target_format": "zip"},
+        )
+        self.assertEqual(pack_res.status_code, 200)
+        self.assertTrue(pack_res.json()["success"])
+        self.assertEqual(pack_res.json()["filename"], "hello.zip")
+
+        dl_zip = self.client.get("/api/convert/download/hello.zip")
+        self.assertEqual(dl_zip.status_code, 200)
+
+        # 2. Convert ZIP -> TAR.GZ
+        tgz_res = self.client.post(
+            "/api/convert",
+            files={"file": ("hello.zip", io.BytesIO(dl_zip.content), "application/zip")},
+            data={"target_format": "tar.gz"},
+        )
+        self.assertEqual(tgz_res.status_code, 200)
+        self.assertTrue(tgz_res.json()["success"])
+        self.assertEqual(tgz_res.json()["filename"], "hello.tar.gz")
+
+        dl_tgz = self.client.get("/api/convert/download/hello.tar.gz")
+        self.assertEqual(dl_tgz.status_code, 200)
+        with tarfile.open(fileobj=io.BytesIO(dl_tgz.content), mode="r:gz") as tf:
+            names = tf.getnames()
+            self.assertIn("hello.txt", names)
+
+        # 3. Convert TAR.GZ -> TAR.BZ2
+        tbz_res = self.client.post(
+            "/api/convert",
+            files={"file": ("hello.tar.gz", io.BytesIO(dl_tgz.content), "application/gzip")},
+            data={"target_format": "tar.bz2"},
+        )
+        self.assertEqual(tbz_res.status_code, 200)
+        self.assertTrue(tbz_res.json()["success"])
+        self.assertEqual(tbz_res.json()["filename"], "hello.tar.bz2")
+
+    def test_structured_data_cross_conversion(self):
+        sample_json = b'[{"name": "FastMojo", "version": 3}, {"name": "Vault", "version": 2}]'
+        for src_name, src_bytes, tgt in [
+            ("data.json", sample_json, "yaml"),
+            ("data.json", sample_json, "toml"),
+            ("data.json", sample_json, "xml"),
+            ("data.json", sample_json, "jsonl"),
+            ("data.json", sample_json, "xlsx"),
+        ]:
+            res = self.client.post(
+                "/api/convert",
+                files={"file": (src_name, io.BytesIO(src_bytes), "application/octet-stream")},
+                data={"target_format": tgt},
+            )
+            self.assertEqual(res.status_code, 200, f"Failed {src_name}->{tgt}")
+            self.assertTrue(res.json()["success"], res.json())
+            out_name = res.json()["filename"]
+            dl = self.client.get(f"/api/convert/download/{out_name}")
+            self.assertEqual(dl.status_code, 200)
+            # Round-trip back to JSON
+            rt = self.client.post(
+                "/api/convert",
+                files={"file": (out_name, io.BytesIO(dl.content), "application/octet-stream")},
+                data={"target_format": "json"},
+            )
+            self.assertEqual(rt.status_code, 200, f"Failed roundtrip {out_name}->json")
+            self.assertTrue(rt.json()["success"], rt.json())
+
+    def test_subtitle_and_ebook_conversion(self):
+        srt_bytes = b"1\n00:00:01,000 --> 00:00:03,500\nHello FastMojo\n"
+        for tgt in ("vtt", "ass", "smi", "lrc"):
+            res = self.client.post(
+                "/api/convert",
+                files={"file": ("subs.srt", io.BytesIO(srt_bytes), "text/plain")},
+                data={"target_format": tgt},
+            )
+            self.assertEqual(res.status_code, 200)
+            self.assertTrue(res.json()["success"], res.json())
+            out_name = res.json()["filename"]
+            dl = self.client.get(f"/api/convert/download/{out_name}")
+            self.assertEqual(dl.status_code, 200)
+            self.assertIn(b"Hello FastMojo", dl.content)
+
+            back = self.client.post(
+                "/api/convert",
+                files={"file": (out_name, io.BytesIO(dl.content), "text/plain")},
+                data={"target_format": "srt"},
+            )
+            self.assertEqual(back.status_code, 200)
+            self.assertTrue(back.json()["success"], back.json())
+
+        rtf_bytes = br"{\rtf1\ansi {\b Hello RTF}\par Second line}"
+        rtf_res = self.client.post(
+            "/api/convert",
+            files={"file": ("note.rtf", io.BytesIO(rtf_bytes), "application/rtf")},
+            data={"target_format": "txt"},
+        )
+        self.assertEqual(rtf_res.status_code, 200)
+        self.assertTrue(rtf_res.json()["success"], rtf_res.json())
+
 
 if __name__ == "__main__":
     unittest.main()
