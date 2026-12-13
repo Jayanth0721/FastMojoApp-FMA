@@ -26,6 +26,8 @@ jobs:
 
       - name: Set up Android SDK & NDK r27
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Install Android Platform 35, Build-Tools 35 & NDK r27
         run: |
@@ -47,7 +49,10 @@ jobs:
 
       - name: Run Rust Core Unit & Parity Tests
         working-directory: android/core-rs
-        run: cargo test --lib --test parity_system_and_guard
+        run: |
+          cargo test --lib --test parity_system_and_guard --test parity_media_and_party
+          cargo test --test perf_parity perf_streaming
+          cargo test --test perf_parity perf_concurrent
 
       - name: Restore Dioxus CLI (dx 0.7.10) cache
         id: cache-dx
