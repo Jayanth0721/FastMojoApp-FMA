@@ -9276,18 +9276,12 @@ select.input option {
   color: #ffffff;
 }
 
-@keyframes live-dot-pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.45; transform: scale(0.84); }
-}
-
 .live-dot-red {
   width: 9px;
   height: 9px;
   border-radius: 50%;
   background: #ef4444;
   display: inline-block;
-  animation: live-dot-pulse 1.35s ease-in-out infinite;
 }
 
 .live-dot-grey {
