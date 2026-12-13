@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 use axum::body::Body;
@@ -26,6 +27,8 @@ use crate::system::AppState;
 
 const STREAM_CHUNK_BYTES: usize = 65_536; // 64 KiB O(1) memory chunks (well below 512 KiB SLO cap)
 static UPLOAD_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+static TRACK_CACHE_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+static TRACK_REMUX_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
 
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "avi", "mkv", "mov", "webm", "flv", "wmv", "m4v"];
 const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac", "wma"];
@@ -342,30 +345,55 @@ fn probe_audio_tracks_sync(file_path: &Path) -> Vec<Value> {
         .collect()
 }
 
-fn ensure_audio_track_mp4_sync(
-    uploads_dir: &Path,
+fn track_cache_filename(
     file_path: &Path,
+    src_meta: &std::fs::Metadata,
     audio_track: usize,
-) -> Result<PathBuf, (StatusCode, &'static str)> {
-    let cache_dir = uploads_dir.join(".track_cache");
-    std::fs::create_dir_all(&cache_dir)
-        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Failed creating track cache"))?;
-    let stem = file_path
-        .file_stem()
+) -> String {
+    let fname = file_path
+        .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("media");
-    let cached = cache_dir.join(format!("{stem}.a{audio_track}.mp4"));
-
-    if let (Ok(src_meta), Ok(c_meta)) = (std::fs::metadata(file_path), std::fs::metadata(&cached)) {
-        if c_meta.len() > 0 {
-            if let (Ok(sm), Ok(cm)) = (src_meta.modified(), c_meta.modified()) {
-                if cm >= sm {
-                    return Ok(cached);
-                }
-            }
-        }
+    let mtime_nanos = src_meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in file_path.to_string_lossy().as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
     }
+    hash ^= src_meta.len();
+    hash = hash.wrapping_mul(0x100000001b3);
+    hash ^= mtime_nanos as u64;
+    hash = hash.wrapping_mul(0x100000001b3);
+    hash ^= (mtime_nanos >> 64) as u64;
+    hash = hash.wrapping_mul(0x100000001b3);
+    format!("{fname}.{hash:016x}.a{audio_track}.mp4")
+}
 
+fn acquire_track_remux_lock(cache_key: &str) -> Result<Arc<Mutex<()>>, (StatusCode, &'static str)> {
+    let map_mutex = TRACK_REMUX_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map_mutex
+        .lock()
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Track lock poisoned"))?;
+    if guard.len() > 256 {
+        guard.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+    Ok(Arc::clone(
+        guard
+            .entry(cache_key.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
+    ))
+}
+
+fn run_ffmpeg_audio_remux(
+    file_path: &Path,
+    tmp_out: &Path,
+    audio_track: usize,
+) -> Result<(), (StatusCode, &'static str)> {
     let Some(ffmpeg_bin) = locate_binary("ffmpeg") else {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
@@ -373,7 +401,7 @@ fn ensure_audio_track_mp4_sync(
         ));
     };
 
-    let status = Command::new(ffmpeg_bin)
+    let output = Command::new(ffmpeg_bin)
         .arg("-y")
         .arg("-i")
         .arg(file_path)
@@ -388,19 +416,89 @@ fn ensure_audio_track_mp4_sync(
             "192k",
             "-movflags",
             "+faststart",
+            "-f",
+            "mp4",
         ])
-        .arg(&cached)
+        .arg(tmp_out)
         .output();
 
-    let ok = status
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-        && std::fs::metadata(&cached).map(|m| m.len() > 0).unwrap_or(false);
-    if !ok {
-        let _ = std::fs::remove_file(&cached);
+    if !output.map(|o| o.status.success()).unwrap_or(false) {
         return Err((StatusCode::BAD_REQUEST, "Unable to select requested audio track"));
     }
+    Ok(())
+}
+
+fn is_valid_cached_track(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .map(|m| m.is_file() && m.len() > 0)
+        .unwrap_or(false)
+}
+
+fn ensure_audio_track_mp4_with_runner<F>(
+    uploads_dir: &Path,
+    file_path: &Path,
+    audio_track: usize,
+    remux_fn: F,
+) -> Result<PathBuf, (StatusCode, &'static str)>
+where
+    F: FnOnce(&Path, &Path, usize) -> Result<(), (StatusCode, &'static str)>,
+{
+    let src_meta = std::fs::metadata(file_path)
+        .map_err(|_| (StatusCode::NOT_FOUND, "Media file not found"))?;
+    let cache_dir = uploads_dir.join(".track_cache");
+    std::fs::create_dir_all(&cache_dir)
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Failed creating track cache"))?;
+    let cache_name = track_cache_filename(file_path, &src_meta, audio_track);
+    let cached = cache_dir.join(&cache_name);
+
+    // Pre-lock fast path is race-free because `cached` is only published via atomic rename.
+    if is_valid_cached_track(&cached) {
+        return Ok(cached);
+    }
+
+    let lock_key = cached.to_string_lossy().into_owned();
+    let per_key_mutex = acquire_track_remux_lock(&lock_key)?;
+    let _remux_guard = per_key_mutex
+        .lock()
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Track lock poisoned"))?;
+
+    // Re-check after acquiring per-key lock so concurrent callers reuse completed remux.
+    if is_valid_cached_track(&cached) {
+        return Ok(cached);
+    }
+
+    let seq = TRACK_CACHE_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = cache_dir.join(format!(
+        ".{cache_name}.{}.{}.tmp.mp4",
+        std::process::id(),
+        seq
+    ));
+
+    let remux_res = remux_fn(file_path, &tmp_path, audio_track);
+    if let Err(err) = remux_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if !is_valid_cached_track(&tmp_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err((StatusCode::BAD_REQUEST, "Unable to select requested audio track"));
+    }
+    if std::fs::rename(&tmp_path, &cached).is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed finalizing audio track cache",
+        ));
+    }
     Ok(cached)
+}
+
+fn ensure_audio_track_mp4_sync(
+    uploads_dir: &Path,
+    file_path: &Path,
+    audio_track: usize,
+) -> Result<PathBuf, (StatusCode, &'static str)> {
+    ensure_audio_track_mp4_with_runner(uploads_dir, file_path, audio_track, run_ffmpeg_audio_remux)
 }
 
 /// Streams uploaded multipart media files chunk-by-chunk to disk (`POST /api/media/upload`).
@@ -959,5 +1057,109 @@ pub async fn trim_media(State(state): State<AppState>, req: Request) -> Response
         Ok(Ok(val)) => Json(val).into_response(),
         Ok(Err(msg)) => Json(json!({ "success": false, "error": msg })).into_response(),
         Err(_) => Json(json!({ "success": false, "error": "Media trim task panicked" })).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Barrier;
+    use std::time::Duration;
+
+    #[test]
+    fn test_concurrent_audio_track_remux_serializes_atomic_rename_and_isolates_same_stem() {
+        let dir = tempfile::tempdir().unwrap();
+        let uploads_dir = dir.path().join("uploads");
+        std::fs::create_dir_all(&uploads_dir).unwrap();
+
+        let clip_mp4 = uploads_dir.join("clip.mp4");
+        let clip_mkv = uploads_dir.join("clip.mkv");
+        std::fs::write(&clip_mp4, b"MP4_SOURCE_DATA").unwrap();
+        std::fs::write(&clip_mkv, b"MKV_SOURCE_DATA").unwrap();
+
+        let expected_mp4_out = Arc::new(b"FTYP_FASTSTART_COMPLETE_TRACK_1_".repeat(512));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(Barrier::new(8));
+
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let uploads_c = uploads_dir.clone();
+            let src_c = clip_mp4.clone();
+            let runs_c = Arc::clone(&runs);
+            let bar_c = Arc::clone(&barrier);
+            let payload_c = Arc::clone(&expected_mp4_out);
+            let payload_verify = Arc::clone(&expected_mp4_out);
+
+            handles.push(std::thread::spawn(move || {
+                bar_c.wait();
+                let out_path = ensure_audio_track_mp4_with_runner(
+                    &uploads_c,
+                    &src_c,
+                    1,
+                    move |_src, tmp_out, _track| {
+                        runs_c.fetch_add(1, Ordering::SeqCst);
+                        let mut f = std::fs::File::create(tmp_out).unwrap();
+                        f.write_all(&payload_c[..64]).unwrap();
+                        f.flush().unwrap();
+                        // Simulate slow FFmpeg execution while sibling threads race.
+                        std::thread::sleep(Duration::from_millis(50));
+                        f.write_all(&payload_c[64..]).unwrap();
+                        f.flush().unwrap();
+                        Ok(())
+                    },
+                )
+                .expect("remux must succeed");
+                let actual = std::fs::read(&out_path).unwrap();
+                assert_eq!(actual, payload_verify.as_slice());
+                out_path
+            }));
+        }
+
+        let mp4_paths: Vec<PathBuf> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "expected exactly 1 remux run across 8 racers");
+        for p in &mp4_paths[1..] {
+            assert_eq!(p, &mp4_paths[0]);
+        }
+
+        // Same stem with different extension (`clip.mkv` vs `clip.mp4`) must not collide.
+        let mkv_out = ensure_audio_track_mp4_with_runner(
+            &uploads_dir,
+            &clip_mkv,
+            1,
+            |_src, tmp_out, _track| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                std::fs::write(tmp_out, b"MKV_REMUXED_TRACK_1").unwrap();
+                Ok(())
+            },
+        )
+        .expect("mkv remux must succeed");
+        assert_ne!(mkv_out, mp4_paths[0]);
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+        assert_eq!(std::fs::read(&mkv_out).unwrap(), b"MKV_REMUXED_TRACK_1");
+
+        // Failure must clean up partial temp file and never publish cached output.
+        let fail_res = ensure_audio_track_mp4_with_runner(
+            &uploads_dir,
+            &clip_mp4,
+            2,
+            |_src, tmp_out, _track| {
+                std::fs::write(tmp_out, b"CORRUPT_PARTIAL").unwrap();
+                Err((StatusCode::BAD_REQUEST, "ffmpeg failed"))
+            },
+        );
+        assert_eq!(fail_res, Err((StatusCode::BAD_REQUEST, "ffmpeg failed")));
+
+        let cache_entries: Vec<String> = std::fs::read_dir(uploads_dir.join(".track_cache"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !cache_entries.iter().any(|n| n.ends_with(".tmp.mp4")),
+            "leftover temp file in .track_cache: {cache_entries:?}"
+        );
+        assert_eq!(cache_entries.len(), 2);
     }
 }
