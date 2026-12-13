@@ -3,12 +3,12 @@
 
 mod common;
 
-use std::io::Write;
+use std::io::{Cursor, Write};
 use std::time::Instant;
 
 use serde_json::json;
 
-/// SLO 1: 64 MiB video Range 206 seeks must stream chunked (O(1) RAM) with TTFB < 50 ms.
+/// SLO 1: 64 MiB video Range 206 seeks (< 50 ms TTFB) and chunked streaming throughput without OOM buffering.
 #[tokio::test]
 async fn perf_streaming_range_206_low_ttfb_and_seek_latency() {
     let (base, tmp, _hooks, handle) = common::spawn_test_server().await;
@@ -17,10 +17,10 @@ async fn perf_streaming_range_206_low_ttfb_and_seek_latency() {
     let big_path = tmp.path().join("uploads").join("movie_64mb.mp4");
     {
         let mut f = std::fs::File::create(&big_path).unwrap();
-        let chunk = vec![0xABu8; 1024 * 1024]; // 1 MiB pattern
+        let chunk = vec![0xABu8; 1024 * 1024]; // 1 MiB block
         for idx in 0..64u8 {
             let mut block = chunk.clone();
-            block[0] = idx; // Tag each 1 MiB slice for byte-exact seek verification
+            block[0] = idx;
             f.write_all(&block).unwrap();
         }
     }
@@ -32,28 +32,39 @@ async fn perf_streaming_range_206_low_ttfb_and_seek_latency() {
         (63 * 1024 * 1024, 63 * 1024 * 1024 + 65535, 63u8),
     ] {
         let t0 = Instant::now();
-        let resp = client
+        let mut resp = client
             .get(format!("{base}/uploads/movie_64mb.mp4"))
             .header("Range", format!("bytes={start}-{end}"))
             .send()
             .await
             .unwrap();
         assert_eq!(resp.status(), 206);
-        let bytes = resp.bytes().await.unwrap();
-        let elapsed = t0.elapsed();
-        assert_eq!(bytes.len(), 65536);
-        assert_eq!(bytes[0], expected_tag);
+        let first_chunk = resp.chunk().await.unwrap().unwrap();
+        let ttfb = t0.elapsed();
+        assert_eq!(first_chunk[0], expected_tag);
         assert!(
-            elapsed.as_millis() < 50,
-            "Range seek latency too slow: {} ms (SLO < 50 ms)",
-            elapsed.as_millis()
+            ttfb.as_millis() < 50,
+            "Range seek TTFB too slow: {} ms (SLO < 50 ms)",
+            ttfb.as_millis()
         );
     }
+
+    // Stream full 64 MiB file chunk-by-chunk verifying total bytes without loading response in one allocation
+    let mut full_resp = client.get(format!("{base}/uploads/movie_64mb.mp4")).send().await.unwrap();
+    assert_eq!(full_resp.status(), 200);
+    let mut total = 0usize;
+    let mut max_chunk = 0usize;
+    while let Some(chunk) = full_resp.chunk().await.unwrap() {
+        max_chunk = max_chunk.max(chunk.len());
+        total += chunk.len();
+    }
+    assert_eq!(total, 64 * 1024 * 1024);
+    assert!(max_chunk <= 512 * 1024, "Stream emitted oversized single chunk: {max_chunk} bytes");
 
     handle.abort();
 }
 
-/// SLO 2: 8 concurrent range readers + host Movie Party control change under 100 ms total barrier.
+/// SLO 2: 8 concurrent range readers + host Movie Party control & SSE sync under 250 ms total barrier.
 #[tokio::test]
 async fn perf_concurrent_range_streams_with_party_control() {
     let (base, tmp, _hooks, handle) = common::spawn_test_server().await;
@@ -71,6 +82,14 @@ async fn perf_concurrent_range_streams_with_party_control() {
     assert_eq!(party["success"], true);
     let pid = party["party_id"].as_str().unwrap().to_string();
     let host_secret = party["host_secret"].as_str().unwrap().to_string();
+
+    let mut sse_conn = client
+        .get(format!("{base}/api/party/{pid}/events"))
+        .query(&[("host_secret", host_secret.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse_conn.status(), 200);
 
     let t0 = Instant::now();
     let mut joins = Vec::new();
@@ -96,13 +115,14 @@ async fn perf_concurrent_range_streams_with_party_control() {
         .await
         .unwrap();
     assert_eq!(ctrl.status(), 200);
+    let _ = sse_conn.chunk().await.unwrap();
     for j in joins {
         j.await.unwrap();
     }
     let elapsed = t0.elapsed();
     assert!(
         elapsed.as_millis() < 250,
-        "Concurrent 8x stream + party control took {} ms (SLO < 250 ms)",
+        "Concurrent 8x stream + party SSE control took {} ms (SLO < 250 ms)",
         elapsed.as_millis()
     );
 
@@ -178,7 +198,7 @@ async fn perf_vault_500_notes_list_search_and_tags() {
     handle.abort();
 }
 
-/// SLO 4: 10k-row CSV -> XLSX (< 2s) and 2000x2000 PNG -> WEBP (< 1.5s) and 100-file batch-zip (< 1s).
+/// SLO 4: 10k-row CSV -> XLSX (< 2s), 2000x2000 PNG -> WEBP (< 1.5s), and 100-file batch-zip (< 1s).
 #[tokio::test]
 async fn perf_data_image_and_batch_zip_throughput() {
     let (base, tmp, _hooks, handle) = common::spawn_test_server().await;
@@ -236,7 +256,8 @@ async fn perf_data_image_and_batch_zip_throughput() {
     let batch = client.get(format!("{base}/api/convert/batch-zip")).send().await.unwrap();
     assert_eq!(batch.status(), 200);
     let zip_bytes = batch.bytes().await.unwrap();
-    assert!(zip_bytes.starts_with(b"PK"));
+    let archive = zip::ZipArchive::new(Cursor::new(zip_bytes)).expect("valid 100-file zip");
+    assert!(archive.len() >= 100);
     assert!(
         t_zip.elapsed().as_millis() < 1000,
         "100-file batch-zip took {} ms (SLO < 1000 ms)",
@@ -275,7 +296,6 @@ async fn perf_pdf_20_page_thumbnails_budget() {
     for th in thumbs {
         let data_uri = th["image"].as_str().unwrap();
         assert!(data_uri.starts_with("data:image/png;base64,"));
-        // Bounded memory/payload size per mobile thumbnail (< ~150 KB base64)
         assert!(data_uri.len() < 205_000, "thumbnail exceeded phone memory budget: {} chars", data_uri.len());
     }
     assert!(

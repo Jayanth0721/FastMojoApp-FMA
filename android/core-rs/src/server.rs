@@ -1,7 +1,8 @@
-//! Axum router assembly, LAN privacy isolation guard, and WASM SPA asset server.
+//! Axum router assembly, fail-closed LAN privacy guard, and async WASM SPA asset server.
 
 use std::net::{IpAddr, SocketAddr};
 
+use axum::body::Body;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
@@ -9,11 +10,14 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde_json::json;
+use tokio_util::io::ReaderStream;
 
+use crate::config::safe_resolve;
 use crate::system::{self, AppState};
 
-/// Returns `501 Not Implemented` for endpoints scheduled in Tasks 3–6 until implemented.
-async fn not_implemented() -> impl IntoResponse {
+/// Returns `501 Not Implemented` for endpoints scheduled in Tasks 3–6, draining small request bodies cleanly.
+async fn not_implemented(req: Request) -> impl IntoResponse {
+    let _ = axum::body::to_bytes(req.into_body(), 8 * 1024 * 1024).await;
     (
         StatusCode::NOT_IMPLEMENTED,
         Json(json!({
@@ -23,20 +27,19 @@ async fn not_implemented() -> impl IntoResponse {
     )
 }
 
-/// Restricts non-loopback LAN clients to stream, watch, party, and static assets when locked.
+/// Restricts non-loopback LAN clients (and requests without peer address) to stream/watch/party/asset routes.
 async fn lan_privacy_guard(
     State(state): State<AppState>,
     req: Request,
     next: Next,
 ) -> Response {
     if !state.is_lan_full_access() {
-        let client_ip: IpAddr = req
+        let client_ip: Option<IpAddr> = req
             .extensions()
             .get::<ConnectInfo<SocketAddr>>()
-            .map(|c| c.0.ip())
-            .unwrap_or_else(|| IpAddr::from([127, 0, 0, 1]));
+            .map(|c| c.0.ip());
 
-        if !client_ip.is_loopback() {
+        if !matches!(client_ip, Some(ip) if ip.is_loopback()) {
             let path = req.uri().path();
             if path == "/health" || path == "/api/health" {
                 return Json(json!({
@@ -75,32 +78,53 @@ async fn lan_privacy_guard(
     next.run(req).await
 }
 
-/// Serves bundled Dioxus assets cleanly or falls back to SPA `index.html` for non-`/api/` paths.
+/// Serves bundled Dioxus assets asynchronously via `ReaderStream` or falls back cleanly to SPA/404.
 async fn spa_or_404(State(state): State<AppState>, req: Request) -> Response {
     let path = req.uri().path().to_string();
-    if path.starts_with("/api/") {
+    if path == "/api" || path.starts_with("/api/") {
         return (StatusCode::NOT_FOUND, Json(json!({ "detail": "Not Found" }))).into_response();
     }
+    if path.starts_with("/uploads/") {
+        return (StatusCode::NOT_FOUND, "Media file not found").into_response();
+    }
+
+    let is_static_path = path.starts_with("/assets/")
+        || path.starts_with("/static/")
+        || path.starts_with("/wasm/")
+        || path == "/sw.js"
+        || path == "/favicon.ico";
 
     let web_dir = state.inner.dirs.read().ok().and_then(|d| d.web_dir.clone());
     if let Some(dir) = web_dir {
         let trimmed = path.trim_start_matches('/');
-        if !trimmed.is_empty() && !trimmed.contains("..") {
-            let candidate = dir.join(trimmed);
-            if candidate.is_file() {
-                if let Ok(bytes) = std::fs::read(&candidate) {
-                    let mime = guess_mime(&candidate.to_string_lossy());
-                    return ([(header::CONTENT_TYPE, mime)], bytes).into_response();
+        if !trimmed.is_empty() {
+            if let Ok(candidate) = safe_resolve(&dir, trimmed) {
+                if let Ok(file) = tokio::fs::File::open(&candidate).await {
+                    if file
+                        .metadata()
+                        .await
+                        .map(|m| m.is_file())
+                        .unwrap_or(false)
+                    {
+                        let mime = guess_mime(&candidate.to_string_lossy());
+                        let stream = ReaderStream::new(file);
+                        return ([(header::CONTENT_TYPE, mime)], Body::from_stream(stream))
+                            .into_response();
+                    }
                 }
+            } else if is_static_path {
+                return (StatusCode::BAD_REQUEST, "Invalid asset path").into_response();
             }
-            if path.starts_with("/assets/") || path.starts_with("/wasm/") {
+            if is_static_path {
                 return (StatusCode::NOT_FOUND, "Asset not found").into_response();
             }
         }
         let index_path = dir.join("index.html");
-        if let Ok(html) = std::fs::read_to_string(index_path) {
+        if let Ok(html) = tokio::fs::read_to_string(index_path).await {
             return Html(html).into_response();
         }
+    } else if is_static_path {
+        return (StatusCode::NOT_FOUND, "Asset not found").into_response();
     }
 
     Html("<!DOCTYPE html><html><body><div id=\"main\">FastMojoApp Android Core</div></body></html>")
@@ -190,7 +214,7 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/convert/jobs", post(not_implemented))
         .route("/api/convert/jobs/{job_id}", get(not_implemented))
         .route("/api/convert/jobs/{job_id}/cancel", post(not_implemented))
-        // Task 6: PDF Studio 22 endpoints (TDD 501 stubs until Task 6)
+        // Task 6: PDF Studio 23 endpoints (TDD 501 stubs until Task 6)
         .route("/api/pdf/inspect", post(not_implemented))
         .route("/api/pdf/images-to-pdf", post(not_implemented))
         .route("/api/pdf/merge", post(not_implemented))

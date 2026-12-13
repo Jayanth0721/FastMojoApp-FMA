@@ -1,7 +1,9 @@
-//! Parity tests for Format Wheel / Convert Studio: Data, Subtitles, Archives, Images, Docs & Async Jobs.
+//! Parity tests for Format Wheel / Convert Studio: Data, Subtitles, Archives, Images, Docs, List/Delete & Async Jobs.
 //! Expected RED (`501`) until Task 5 implements `convert_data.rs` and `convert_docs_media.rs`.
 
 mod common;
+
+use std::io::Cursor;
 
 async fn upload_convert(
     client: &reqwest::Client,
@@ -28,19 +30,14 @@ async fn upload_convert(
 }
 
 #[tokio::test]
-async fn test_convert_formats_images_docs_batch_zip_and_traversal_parity() {
+async fn test_convert_formats_images_docs_list_delete_batch_zip_and_traversal_parity() {
     let (base, _tmp, _hooks, handle) = common::spawn_test_server().await;
     let client = reqwest::Client::new();
 
     // Format matrix parity
-    let fmts: serde_json::Value = client
-        .get(format!("{base}/api/convert/formats"))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let fmts_resp = client.get(format!("{base}/api/convert/formats")).send().await.unwrap();
+    assert_eq!(fmts_resp.status(), 200);
+    let fmts: serde_json::Value = fmts_resp.json().await.unwrap();
     for key in ["pdf", "docx", "txt", "png", "jpg", "webp", "json", "yaml", "toml", "srt", "vtt", "zip", "mp4a", "m4a", "pptx"] {
         assert!(fmts["formats"].get(key).is_some(), "missing format {key}");
     }
@@ -49,7 +46,7 @@ async fn test_convert_formats_images_docs_batch_zip_and_traversal_parity() {
     let bad = upload_convert(&client, &base, "notes.xyz", b"hello".to_vec(), "txt").await;
     assert_eq!(bad["success"], false);
 
-    // RGBA PNG -> JPG -> WEBP -> PNG roundtrip
+    // RGBA PNG -> JPG -> WEBP roundtrip
     let png = common::make_rgba_png(32, 32);
     let to_jpg = upload_convert(&client, &base, "sample.png", png, "jpg").await;
     assert_eq!(to_jpg["success"], true);
@@ -71,10 +68,9 @@ async fn test_convert_formats_images_docs_batch_zip_and_traversal_parity() {
         upload_convert(&client, &base, "slides.txt", b"# Title\nBullet".to_vec(), "pptx").await["success"],
         true
     );
-    assert_eq!(
-        upload_convert(&client, &base, "doc.txt", b"Hello PDF".to_vec(), "pdf").await["success"],
-        true
-    );
+    let doc_out = upload_convert(&client, &base, "doc.txt", b"Hello PDF".to_vec(), "pdf").await;
+    assert_eq!(doc_out["success"], true);
+    let doc_name = doc_out["filename"].as_str().unwrap();
     assert_eq!(
         upload_convert(&client, &base, "data.csv", b"Name,Age\nAda,30".to_vec(), "xlsx").await["success"],
         true
@@ -84,10 +80,25 @@ async fn test_convert_formats_images_docs_batch_zip_and_traversal_parity() {
         true
     );
 
-    // Batch ZIP download + download traversal guard
+    // List & Delete converted files
+    let list_resp = client.get(format!("{base}/api/convert/list")).send().await.unwrap();
+    assert_eq!(list_resp.status(), 200);
+    let listed: serde_json::Value = list_resp.json().await.unwrap();
+    assert!(listed["files"].as_array().unwrap().iter().any(|f| f["filename"] == doc_name));
+
+    let del_resp = client
+        .delete(format!("{base}/api/convert/delete/{doc_name}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), 200);
+
+    // Batch ZIP download validated via ZipArchive parser
     let zip_res = client.get(format!("{base}/api/convert/batch-zip")).send().await.unwrap();
     assert_eq!(zip_res.status(), 200);
-    assert!(zip_res.bytes().await.unwrap().starts_with(b"PK"));
+    let zip_bytes = zip_res.bytes().await.unwrap();
+    let archive = zip::ZipArchive::new(Cursor::new(zip_bytes)).expect("valid batch zip");
+    assert!(!archive.is_empty());
 
     let trav = client
         .get(format!("{base}/api/convert/download/..%2Fsettings.json"))

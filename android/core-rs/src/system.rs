@@ -4,6 +4,7 @@ use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -16,7 +17,8 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 
 use crate::config::{
-    load_settings, save_settings, AppSettings, StorageConfig, StoragePermissions, WorkspaceDirs,
+    has_unsafe_path_component, load_settings, save_settings, AppSettings, StorageConfig,
+    StoragePermissions, WorkspaceDirs,
 };
 
 /// Callback invoked when Projector / Movie Party keep-awake state changes.
@@ -40,14 +42,14 @@ pub struct AppStateInner {
 }
 
 impl AppState {
-    /// Constructs a new `AppState` rooted at `root` with optional JNI keep-awake callback.
+    /// Constructs a new `AppState` rooted at `config_home` with optional JNI keep-awake callback.
     pub fn new(
-        root: PathBuf,
+        config_home: PathBuf,
         web_dir: Option<PathBuf>,
         keep_awake_hook: Option<KeepAwakeHook>,
     ) -> std::io::Result<Self> {
-        let dirs = WorkspaceDirs::new(root.clone(), web_dir)?;
-        let settings = load_settings(&root);
+        let dirs = WorkspaceDirs::new(config_home.clone(), web_dir)?;
+        let settings = load_settings(&config_home);
         let (events_tx, _) = broadcast::channel(128);
         let hook = keep_awake_hook.unwrap_or_else(|| Arc::new(|_| {}));
         Ok(Self {
@@ -64,9 +66,14 @@ impl AppState {
         })
     }
 
-    /// Emits a JSON event on the `/api/events` SSE channel.
-    pub fn emit_event(&self, kind: &str, payload: Value) {
-        let msg = json!({ "event": kind, "data": payload }).to_string();
+    /// Emits a desktop-parity JSON event frame on the `/api/events` SSE channel.
+    pub fn emit_event(&self, event_type: &str, data: Value) {
+        let msg = json!({
+            "type": event_type,
+            "ts": unix_iso_now(),
+            "data": data,
+        })
+        .to_string();
         let _ = self.inner.events_tx.send(msg);
     }
 
@@ -81,6 +88,14 @@ impl AppState {
             .map(|s| s.lan_full_access)
             .unwrap_or(false)
     }
+}
+
+fn unix_iso_now() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    format!("{secs:.3}")
 }
 
 #[derive(Debug, Deserialize)]
@@ -132,15 +147,20 @@ pub struct HealthResponse {
 }
 
 /// Returns `/health` and `/api/health` payload matching `frontend/src/api/types.rs`.
-pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
+pub async fn health(State(state): State<AppState>) -> Result<Json<HealthResponse>, StatusCode> {
     let storage = state
         .inner
         .dirs
         .read()
-        .expect("dirs lock poisoned")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .to_storage_config();
-    let lan_ip = state.inner.local_ip.read().expect("ip lock").clone();
-    Json(HealthResponse {
+    let lan_ip = state
+        .inner
+        .local_ip
+        .read()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .clone();
+    Ok(Json(HealthResponse {
         status: "ok",
         version: "3.2.3.1",
         lan_ip,
@@ -160,57 +180,95 @@ pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
             ocr: true,
         },
         storage,
-    })
+    }))
 }
 
 /// Returns active storage paths (`GET /api/system/storage`).
-pub async fn get_storage(State(state): State<AppState>) -> Json<StorageConfig> {
+pub async fn get_storage(State(state): State<AppState>) -> Result<Json<StorageConfig>, StatusCode> {
     let cfg = state
         .inner
         .dirs
         .read()
-        .expect("dirs lock")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .to_storage_config();
-    Json(cfg)
+    Ok(Json(cfg))
 }
 
-/// Updates workspace directories (`POST /api/system/storage`), rejecting unsafe relative traversal.
+/// Updates workspace directories (`POST /api/system/storage`), validating before mutating state.
 pub async fn update_storage(
     State(state): State<AppState>,
     Json(req): Json<StorageUpdateRequest>,
 ) -> Result<Json<Value>, StatusCode> {
-    let mut dirs = state.inner.dirs.write().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     for candidate in [&req.workspace_root, &req.uploads, &req.converted, &req.vault]
         .into_iter()
         .flatten()
     {
-        if candidate.contains("..") {
+        if has_unsafe_path_component(candidate) {
             return Err(StatusCode::BAD_REQUEST);
         }
     }
-    if let Some(root) = req.workspace_root.filter(|s| !s.trim().is_empty()) {
-        dirs.root = PathBuf::from(root);
+
+    let mut candidate_dirs = state
+        .inner
+        .dirs
+        .read()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .clone();
+
+    if let Some(root) = req.workspace_root.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        candidate_dirs.root = PathBuf::from(root);
+        if req.uploads.as_ref().map(|s| s.trim().is_empty()).unwrap_or(true) {
+            candidate_dirs.uploads = candidate_dirs.root.join("uploads");
+        }
+        if req.converted.as_ref().map(|s| s.trim().is_empty()).unwrap_or(true) {
+            candidate_dirs.converted = candidate_dirs.root.join("converted");
+        }
+        if req.vault.as_ref().map(|s| s.trim().is_empty()).unwrap_or(true) {
+            candidate_dirs.vault = candidate_dirs.root.join("vault");
+        }
     }
     if let Some(uploads) = req.uploads.filter(|s| !s.trim().is_empty()) {
-        dirs.uploads = PathBuf::from(uploads);
+        candidate_dirs.uploads = PathBuf::from(uploads);
     }
     if let Some(converted) = req.converted.filter(|s| !s.trim().is_empty()) {
-        dirs.converted = PathBuf::from(converted);
+        candidate_dirs.converted = PathBuf::from(converted);
     }
     if let Some(vault) = req.vault.filter(|s| !s.trim().is_empty()) {
-        dirs.vault = PathBuf::from(vault);
+        candidate_dirs.vault = PathBuf::from(vault);
     }
     if let Some(done) = req.setup_completed {
-        dirs.setup_completed = done;
+        candidate_dirs.setup_completed = done;
     }
     if let Some(perms) = req.permissions {
-        dirs.permissions = perms;
+        candidate_dirs.permissions = perms;
     }
+
     if req.create_missing {
-        dirs.ensure_all().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        candidate_dirs.ensure_all().map_err(|_| StatusCode::BAD_REQUEST)?;
+    } else {
+        for p in [
+            &candidate_dirs.uploads,
+            &candidate_dirs.converted,
+            &candidate_dirs.vault,
+        ] {
+            if !p.exists() || !p.is_dir() {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+        }
     }
-    let _ = dirs.save_config();
-    Ok(Json(json!({ "success": true, "storage": dirs.to_storage_config() })))
+    candidate_dirs
+        .save_config()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let response_cfg = candidate_dirs.to_storage_config();
+    let mut active_dirs = state
+        .inner
+        .dirs
+        .write()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    *active_dirs = candidate_dirs;
+
+    Ok(Json(json!({ "success": true, "storage": response_cfg })))
 }
 
 /// Android folder picker fallback response (`POST /api/system/pick-folder`).
@@ -224,22 +282,27 @@ pub async fn pick_folder() -> Json<Value> {
 }
 
 /// Reads persisted settings (`GET /api/settings`).
-pub async fn get_settings(State(state): State<AppState>) -> Json<AppSettings> {
-    let s = state.inner.settings.read().expect("settings lock").clone();
-    Json(s)
+pub async fn get_settings(State(state): State<AppState>) -> Result<Json<AppSettings>, StatusCode> {
+    let s = state
+        .inner
+        .settings
+        .read()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .clone();
+    Ok(Json(s))
 }
 
-/// Patches persisted settings (`PATCH /api/settings`) and saves atomically.
+/// Patches persisted settings (`PATCH /api/settings`) and saves atomically to `<config_home>`.
 pub async fn patch_settings(
     State(state): State<AppState>,
     Json(patch): Json<Value>,
 ) -> Result<Json<Value>, StatusCode> {
-    let root = state
+    let config_home = state
         .inner
         .dirs
         .read()
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .root
+        .config_home
         .clone();
     let updated = {
         let mut settings = state
@@ -273,10 +336,10 @@ pub async fn patch_settings(
                 settings.lan_full_access = v;
             }
         }
-        save_settings(&root, &settings).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        save_settings(&config_home, &settings).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         settings.clone()
     };
-    state.emit_event("settings_updated", json!({ "theme": updated.theme }));
+    state.emit_event("settings.updated", json!({ "theme": updated.theme }));
     Ok(Json(json!({ "success": true, "settings": updated })))
 }
 
@@ -307,14 +370,19 @@ pub async fn toggle_projector(
     }))
 }
 
-/// Server-Sent Events stream (`GET /api/events`).
+/// Server-Sent Events stream (`GET /api/events`) emitting desktop-parity `connected` / `update` frames.
 pub async fn sse_events(
     State(state): State<AppState>,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
     let rx = state.inner.events_tx.subscribe();
-    let initial = tokio_stream::once(Ok(Event::default().data("{\"event\":\"connected\"}")));
+    let hello = json!({
+        "type": "connected",
+        "ts": unix_iso_now(),
+    })
+    .to_string();
+    let initial = tokio_stream::once(Ok(Event::default().event("connected").data(hello)));
     let updates = BroadcastStream::new(rx).filter_map(|msg| match msg {
-        Ok(text) => Some(Ok(Event::default().data(text))),
+        Ok(text) => Some(Ok(Event::default().event("update").data(text))),
         Err(_) => None,
     });
     Sse::new(initial.chain(updates)).keep_alive(KeepAlive::default())

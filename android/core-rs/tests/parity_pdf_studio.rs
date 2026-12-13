@@ -1,7 +1,9 @@
-//! Full 22-endpoint PDF Studio parity tests (MuPDF NDK + lopdf + ML Kit OCR bridge).
+//! Full 23-endpoint PDF Studio parity tests (MuPDF NDK + lopdf + ML Kit OCR bridge).
 //! Expected RED (`501`) until Task 6 implements `pdf_core.rs`, `pdf_edit.rs`, and `PdfOcrBridge.kt`.
 
 mod common;
+
+use std::io::Cursor;
 
 use serde_json::json;
 
@@ -26,7 +28,7 @@ async fn dl_converted(client: &reqwest::Client, base: &str, fname: &str) -> Vec<
 }
 
 #[tokio::test]
-async fn test_all_22_pdf_studio_endpoints_parity() {
+async fn test_all_23_pdf_studio_endpoints_parity() {
     let (base, _tmp, _hooks, handle) = common::spawn_test_server().await;
     let client = reqwest::Client::new();
     let img_a = common::make_rgba_png(680, 180);
@@ -106,7 +108,7 @@ async fn test_all_22_pdf_studio_endpoints_parity() {
     assert_eq!(r_num["success"], true);
     let numbered_bytes = dl_converted(&client, &base, r_num["filename"].as_str().unwrap()).await;
 
-    // 6. Stamp image + 7. Annotate text + 8. Cards Workbench + 9. Markup + Redaction search verification
+    // 6. Stamp image + 7. Annotate text + 8. Offline OCR
     let r_sig: serde_json::Value = client
         .post(format!("{base}/api/pdf/stamp-image"))
         .multipart(
@@ -134,6 +136,21 @@ async fn test_all_22_pdf_studio_endpoints_parity() {
     assert_eq!(r_ann["success"], true);
     let ann_bytes = dl_converted(&client, &base, r_ann["filename"].as_str().unwrap()).await;
 
+    let ocr_form = reqwest::multipart::Form::new()
+        .part("file", reqwest::multipart::Part::bytes(img_a).file_name("scan.png"))
+        .text("output_format", "pdf")
+        .text("output_name", "_and_ocr");
+    let ocr_resp = client
+        .post(format!("{base}/api/pdf/ocr"))
+        .multipart(ocr_form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ocr_resp.status(), 200);
+    let r_ocr: serde_json::Value = ocr_resp.json().await.unwrap();
+    assert_eq!(r_ocr["success"], true);
+
+    // 9. Cards Workbench + 10. Search & Structural Redaction
     let r_cards: serde_json::Value = client
         .post(format!("{base}/api/pdf/apply-cards"))
         .multipart(pdf_form("doc.pdf", text_pdf.clone()).text(
@@ -148,7 +165,6 @@ async fn test_all_22_pdf_studio_endpoints_parity() {
         .unwrap();
     assert_eq!(r_cards["pages"], 3);
 
-    // Search + Structural Redact -> verify hit disappears
     let srch: serde_json::Value = client
         .post(format!("{base}/api/pdf/search"))
         .multipart(pdf_form("num.pdf", numbered_bytes.clone()).text("query", "FASTMOJO PAGE ONE"))
@@ -191,7 +207,7 @@ async fn test_all_22_pdf_studio_endpoints_parity() {
         .unwrap();
     assert_eq!(srch_after["matches"].as_array().unwrap().len(), 0);
 
-    // 10. AES-256 lock -> inspect locked (0 pages) -> inspect unlocked (2 pages)
+    // 11. AES-256 lock -> inspect locked (0 pages) -> inspect unlocked (2 pages)
     let r_sec: serde_json::Value = client
         .post(format!("{base}/api/pdf/security-meta"))
         .multipart(pdf_form("doc.pdf", text_pdf.clone()).text("title", "Contract 2026").text("new_password", "secret123"))
@@ -225,7 +241,7 @@ async fn test_all_22_pdf_studio_endpoints_parity() {
     assert_eq!(unlocked["page_count"], 2);
     assert_eq!(unlocked["title"], "Contract 2026");
 
-    // 11. Split ZIP + Render Page + Thumbnails + Compress + Compare + Forms + Cert + Standards + Guided Pipeline
+    // 12. Split ZIP (verified via ZipArchive) + 13. Render Page + 14. Thumbnails + 15. Standalone Compress
     let r_split: serde_json::Value = client
         .post(format!("{base}/api/pdf/split-zip"))
         .multipart(pdf_form("doc.pdf", text_pdf.clone()).text("chunk_size", "1"))
@@ -236,6 +252,9 @@ async fn test_all_22_pdf_studio_endpoints_parity() {
         .await
         .unwrap();
     assert_eq!(r_split["pages"], 2);
+    let split_bytes = dl_converted(&client, &base, r_split["filename"].as_str().unwrap()).await;
+    let split_zip = zip::ZipArchive::new(Cursor::new(split_bytes)).expect("valid split zip");
+    assert_eq!(split_zip.len(), 2);
 
     let r_ren: serde_json::Value = client
         .post(format!("{base}/api/pdf/render-page"))
@@ -259,6 +278,19 @@ async fn test_all_22_pdf_studio_endpoints_parity() {
         .unwrap();
     assert_eq!(r_th["thumbnails"].as_array().unwrap().len(), 2);
 
+    let r_comp: serde_json::Value = client
+        .post(format!("{base}/api/pdf/compress"))
+        .multipart(pdf_form("num.pdf", numbered_bytes).text("output_name", "_and_comp"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(r_comp["success"], true);
+    assert!(r_comp["compressed_bytes"].as_u64().unwrap() > 0);
+
+    // 16. Compare + 17/18. Author & Fill Forms -> Inspect + 19/20. Cert Sign/Inspect + 21. Standards + 22. Guided Pipeline
     let r_cmp: serde_json::Value = client
         .post(format!("{base}/api/pdf/compare"))
         .multipart(
@@ -278,7 +310,7 @@ async fn test_all_22_pdf_studio_endpoints_parity() {
         .post(format!("{base}/api/pdf/forms/apply"))
         .multipart(pdf_form("doc.pdf", text_pdf.clone()).text(
             "new_fields_json",
-            r#"[{"name":"applicant","kind":"text","page":1,"x_pct":12,"y_pct":25,"w_pct":30,"h_pct":5,"value":"Ada"}]"#,
+            r#"[{"name":"applicant","kind":"text","page":1,"x_pct":12,"y_pct":25,"w_pct":30,"h_pct":5,"value":"Ada"},{"name":"agreed","kind":"checkbox","page":1,"x_pct":12,"y_pct":35,"w_pct":4,"h_pct":3.5,"value":"false"}]"#,
         ))
         .send()
         .await
@@ -286,17 +318,35 @@ async fn test_all_22_pdf_studio_endpoints_parity() {
         .json()
         .await
         .unwrap();
-    let form_bytes = dl_converted(&client, &base, r_form_new["filename"].as_str().unwrap()).await;
-    let r_form_insp: serde_json::Value = client
-        .post(format!("{base}/api/pdf/forms/inspect"))
-        .multipart(pdf_form("form.pdf", form_bytes))
+    let authored_bytes = dl_converted(&client, &base, r_form_new["filename"].as_str().unwrap()).await;
+
+    let r_form_fill: serde_json::Value = client
+        .post(format!("{base}/api/pdf/forms/apply"))
+        .multipart(pdf_form("form.pdf", authored_bytes).text(
+            "fill_values_json",
+            r#"{"applicant":"Grace Hopper","agreed":"true"}"#,
+        ))
         .send()
         .await
         .unwrap()
         .json()
         .await
         .unwrap();
-    assert_eq!(r_form_insp["fields"].as_array().unwrap().len(), 1);
+    assert_eq!(r_form_fill["fields_updated"], 2);
+    let filled_bytes = dl_converted(&client, &base, r_form_fill["filename"].as_str().unwrap()).await;
+
+    let r_form_insp: serde_json::Value = client
+        .post(format!("{base}/api/pdf/forms/inspect"))
+        .multipart(pdf_form("filled.pdf", filled_bytes))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let fields = r_form_insp["fields"].as_array().unwrap();
+    assert_eq!(fields.len(), 2);
+    assert!(fields.iter().any(|f| f["name"] == "applicant" && f["value"] == "Grace Hopper"));
 
     let r_cert: serde_json::Value = client
         .post(format!("{base}/api/pdf/cert/sign"))

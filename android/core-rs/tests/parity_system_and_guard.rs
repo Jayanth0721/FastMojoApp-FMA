@@ -1,4 +1,4 @@
-//! Parity tests for System, Storage, Settings persistence, SPA/404 routing, and LAN Isolation Guard.
+//! Parity tests for System, Storage/Settings persistence, SSE events, Traversal/Filename safety, SPA/404, and Fail-Closed LAN Guard.
 
 mod common;
 
@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode};
-use fastmojo_core::config::AppSettings;
+use fastmojo_core::config::{safe_filename, AppSettings};
 use fastmojo_core::server::build_app;
 use fastmojo_core::system::AppState;
 use http_body_util::BodyExt;
@@ -16,9 +16,23 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 
 #[tokio::test]
-async fn test_health_storage_and_settings_persistence_parity() {
+async fn test_health_storage_settings_persistence_and_sse_parity() {
     let (base, tmp, hook_events, handle) = common::spawn_test_server().await;
     let client = reqwest::Client::new();
+
+    // Verify desktop parity defaults before patching
+    let init_settings: AppSettings = client
+        .get(format!("{base}/api/settings"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(init_settings.theme, "dark");
+    assert_eq!(init_settings.default_export_fmt, "html");
+    assert_eq!(init_settings.ollama_url, "http://127.0.0.1:11434");
+    assert_eq!(init_settings.ollama_model, "llama3.2");
 
     for path in ["/health", "/api/health"] {
         let resp = client.get(format!("{base}{path}")).send().await.unwrap();
@@ -32,15 +46,22 @@ async fn test_health_storage_and_settings_persistence_parity() {
         assert!(body["capabilities"]["ocr"].as_bool().unwrap());
     }
 
-    // Dynamic storage directory reconfiguration + creation
+    // Reject missing subdirs when create_missing = false without mutating active dirs
+    let missing_dir = tmp.path().join("does_not_exist");
+    let bad_create_false = client
+        .post(format!("{base}/api/system/storage"))
+        .json(&json!({ "workspace_root": missing_dir.to_string_lossy(), "create_missing": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_create_false.status(), 400);
+
+    // Derive <new_root>/{uploads,converted,vault} automatically when omitted
     let custom_root = tmp.path().join("custom_ws");
     let upd = client
         .post(format!("{base}/api/system/storage"))
         .json(&json!({
             "workspace_root": custom_root.to_string_lossy(),
-            "uploads": custom_root.join("uploads").to_string_lossy(),
-            "converted": custom_root.join("converted").to_string_lossy(),
-            "vault": custom_root.join("vault").to_string_lossy(),
             "create_missing": true,
             "setup_completed": true,
             "permissions": {
@@ -58,7 +79,7 @@ async fn test_health_storage_and_settings_persistence_parity() {
     assert!(custom_root.join("converted").is_dir());
     assert!(custom_root.join("vault").is_dir());
 
-    // Traversal rejection on storage update
+    // Traversal + null-byte rejection on storage update
     let bad_storage = client
         .post(format!("{base}/api/system/storage"))
         .json(&json!({ "uploads": "../escape", "create_missing": false }))
@@ -66,8 +87,19 @@ async fn test_health_storage_and_settings_persistence_parity() {
         .await
         .unwrap();
     assert_eq!(bad_storage.status(), 400);
+    let nul_storage = client
+        .post(format!("{base}/api/system/storage"))
+        .json(&json!({ "uploads": "bad\0path", "create_missing": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(nul_storage.status(), 400);
 
-    // Settings patch & reload verification
+    // Benign double-dot filename works while path traversal fails
+    assert_eq!(safe_filename("report..final.pdf").unwrap(), "report..final.pdf");
+    assert_eq!(safe_filename("../secret.pdf"), Err(StatusCode::BAD_REQUEST));
+
+    // Settings patch survives fresh AppState reload from config_home despite workspace_root switch
     let patched = client
         .patch(format!("{base}/api/settings"))
         .json(&json!({
@@ -80,18 +112,24 @@ async fn test_health_storage_and_settings_persistence_parity() {
         .await
         .unwrap();
     assert_eq!(patched.status(), 200);
-    let get_settings: AppSettings = client
-        .get(format!("{base}/api/settings"))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(get_settings.theme, "flux");
-    assert_eq!(get_settings.media_language, "hin");
-    assert_eq!(get_settings.app_rating, 5);
-    assert!(!get_settings.vault_autosave);
+
+    let reloaded = AppState::new(tmp.path().to_path_buf(), None, None).unwrap();
+    let reloaded_settings = reloaded.inner.settings.read().unwrap().clone();
+    assert_eq!(reloaded_settings.theme, "flux");
+    assert_eq!(reloaded_settings.media_language, "hin");
+    assert_eq!(reloaded_settings.app_rating, 5);
+    assert!(!reloaded_settings.vault_autosave);
+    let reloaded_dirs = reloaded.inner.dirs.read().unwrap().clone();
+    assert_eq!(reloaded_dirs.root, custom_root);
+    assert_eq!(reloaded_dirs.uploads, custom_root.join("uploads"));
+
+    // SSE /api/events sends connected frame in desktop wire format
+    let mut sse_resp = client.get(format!("{base}/api/events")).send().await.unwrap();
+    assert_eq!(sse_resp.status(), 200);
+    assert!(sse_resp.headers()["content-type"].to_str().unwrap().contains("text/event-stream"));
+    let first_chunk = sse_resp.chunk().await.unwrap().unwrap();
+    let sse_text = String::from_utf8_lossy(&first_chunk);
+    assert!(sse_text.contains("event: connected") && sse_text.contains("\"type\":\"connected\""));
 
     // Projector WakeLock callback parity
     let proj_on = client
@@ -112,32 +150,36 @@ async fn test_health_storage_and_settings_persistence_parity() {
     assert_eq!(proj_off.status(), 200);
     assert_eq!(hook_events.lock().unwrap().as_slice(), &[true, false]);
 
-    // SPA routes + API 404 + static asset parity
+    // SPA routes + API 404 + missing static 404 parity
     for route in ["/", "/media", "/convert", "/vault", "/tutorial", "/settings"] {
         let res = client.get(format!("{base}{route}")).send().await.unwrap();
         assert_eq!(res.status(), 200);
         assert!(res.headers()["content-type"].to_str().unwrap().contains("text/html"));
     }
-    assert_eq!(
-        client.get(format!("{base}/api/nonexistent/route")).send().await.unwrap().status(),
-        404
-    );
+    for missing in ["/api", "/api/nonexistent/route", "/assets/missing.css", "/static/missing.js", "/uploads/nested/missing.mp4"] {
+        assert_eq!(
+            client.get(format!("{base}{missing}")).send().await.unwrap().status(),
+            404,
+            "expected 404 on {missing}"
+        );
+    }
+
     let css = client.get(format!("{base}/assets/app.css")).send().await.unwrap();
     assert_eq!(css.status(), 200);
     assert!(css.headers()["content-type"].to_str().unwrap().contains("text/css"));
-    assert_eq!(
-        client.get(format!("{base}/assets/missing.css")).send().await.unwrap().status(),
-        404
-    );
 
     handle.abort();
 }
 
 #[tokio::test]
-async fn test_lan_privacy_guard_blocks_remote_workspace_access() {
+async fn test_lan_privacy_guard_fail_closed_and_blocks_remote_workspace() {
     let dir = TempDir::new().unwrap();
     let state = AppState::new(dir.path().to_path_buf(), None, None).unwrap();
     let app = build_app(state);
+
+    // Missing ConnectInfo fails closed (403)
+    let bare_req = Request::builder().uri("/api/vault/list").body(Body::empty()).unwrap();
+    assert_eq!(app.clone().oneshot(bare_req).await.unwrap().status(), StatusCode::FORBIDDEN);
 
     let remote_ip = ConnectInfo(SocketAddr::from(([192, 168, 1, 77], 55000)));
     for blocked in ["/api/vault/list", "/api/settings", "/api/convert/formats", "/api/pdf/inspect"] {
