@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FastMojoApp</string>
+    <string name="streaming_channel_name">Wireless Cast &amp; Movie Party</string>
+    <string name="streaming_channel_desc">Keeps local streaming and projector wake lock active</string>
+    <string name="streaming_notif_title">FastMojoApp Streaming Active</string>
+    <string name="streaming_notif_text">Local server and projector keep-awake are active</string>
+    <string name="streaming_action_stop">Stop Streaming</string>
+</resources>

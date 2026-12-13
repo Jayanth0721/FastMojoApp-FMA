@@ -1,0 +1,17 @@
+# Gradle & Android Studio
+.gradle/
+local.properties
+.idea/
+*.iml
+build/
+app/build/
+.cxx/
+captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# CI / build-generated assets & native libs
+app/src/main/assets/web/
+app/src/main/jniLibs/

@@ -102,27 +102,67 @@ pub fn stop_local_server() {
 #[cfg(target_os = "android")]
 mod android_jni {
     use super::*;
-    use jni::objects::{JClass, JString};
-    use jni::sys::jint;
+    use jni::objects::{GlobalRef, JClass, JString, JValue};
+    use jni::sys::{jboolean, jint, JNI_FALSE, JNI_TRUE};
     use jni::JNIEnv;
+
+    /// Builds a `KeepAwakeHook` backed by a pinned `JavaVM` + `GlobalRef` to `CoreBridge`
+    /// so background Tokio threads can invoke `CoreBridge.onProjectorKeepAwakeChanged(boolean)`
+    /// without relying on the thread-local system ClassLoader.
+    fn build_keep_awake_hook(env: &JNIEnv, class: &JClass) -> Option<system::KeepAwakeHook> {
+        let jvm = env.get_java_vm().ok()?;
+        let class_ref: GlobalRef = env.new_global_ref(class).ok()?;
+        Some(std::sync::Arc::new(move |enabled: bool| {
+            if let Ok(mut guard) = jvm.attach_current_thread() {
+                let flag: jboolean = if enabled { JNI_TRUE } else { JNI_FALSE };
+                if guard
+                    .call_static_method(
+                        &class_ref,
+                        "onProjectorKeepAwakeChanged",
+                        "(Z)V",
+                        &[JValue::Bool(flag)],
+                    )
+                    .is_err()
+                {
+                    let _ = guard.exception_clear();
+                }
+            }
+        }))
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_com_fastmojo_app_CoreBridge_startServer(
         mut env: JNIEnv,
-        _class: JClass,
+        class: JClass,
         root_dir: JString,
         web_dir: JString,
         preferred_port: jint,
     ) -> jint {
-        let root: String = env.get_string(&root_dir).map(Into::into).unwrap_or_default();
-        let web: String = env.get_string(&web_dir).map(Into::into).unwrap_or_default();
+        if root_dir.is_null() {
+            return -1;
+        }
+        let root: String = match env.get_string(&root_dir) {
+            Ok(s) => s.into(),
+            Err(_) => return -1,
+        };
+        if root.trim().is_empty() {
+            return -1;
+        }
+
+        let web: String = if web_dir.is_null() {
+            String::new()
+        } else {
+            env.get_string(&web_dir).map(Into::into).unwrap_or_default()
+        };
         let web_opt = if web.trim().is_empty() {
             None
         } else {
             Some(PathBuf::from(web))
         };
+
         let port_u16 = u16::try_from(preferred_port).unwrap_or(8765);
-        match start_local_server(PathBuf::from(root), web_opt, port_u16, None) {
+        let hook = build_keep_awake_hook(&env, &class);
+        match start_local_server(PathBuf::from(root), web_opt, port_u16, hook) {
             Ok(p) => p as jint,
             Err(_) => -1,
         }
@@ -142,9 +182,42 @@ mod android_jni {
         _class: JClass,
         ip: JString,
     ) {
+        if ip.is_null() {
+            return;
+        }
         if let Ok(s) = env.get_string(&ip) {
             let ip_str: String = s.into();
             update_cached_lan_ip(&ip_str);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    #[test]
+    fn server_lifecycle_updates_lan_ip_and_releases_keep_awake_on_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let events: Arc<StdMutex<Vec<bool>>> = Arc::new(StdMutex::new(Vec::new()));
+        let events_cb = Arc::clone(&events);
+        let hook: system::KeepAwakeHook = Arc::new(move |enabled| {
+            events_cb.lock().unwrap().push(enabled);
+        });
+
+        let port = start_local_server(dir.path().to_path_buf(), None, 0, Some(hook)).unwrap();
+        assert!(port > 0);
+
+        update_cached_lan_ip("192.168.1.42");
+        {
+            let guard = slot().lock().unwrap();
+            let srv = guard.as_ref().unwrap();
+            assert_eq!(*srv.state.inner.local_ip.read().unwrap(), "192.168.1.42");
+        }
+
+        stop_local_server();
+        assert!(slot().lock().unwrap().is_none());
+        assert_eq!(events.lock().unwrap().as_slice(), &[false]);
     }
 }

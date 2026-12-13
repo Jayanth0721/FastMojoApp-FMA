@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.FastMojoApp" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/fastmojo_bg</item>
+        <item name="android:statusBarColor">@color/fastmojo_bg</item>
+        <item name="android:navigationBarColor">@color/fastmojo_bg</item>
+        <item name="colorPrimary">@color/fastmojo_accent</item>
+        <item name="colorPrimaryDark">@color/fastmojo_bg</item>
+        <item name="colorAccent">@color/fastmojo_accent</item>
+    </style>
+</resources>
