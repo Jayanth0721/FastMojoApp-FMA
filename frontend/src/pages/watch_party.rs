@@ -617,9 +617,7 @@ pub fn MoviePartyView(party_id: String) -> Element {
                         label { class: "field-label", "Enter 6-Digit Party OTP" }
                         input {
                             class: "party-otp-input",
-                            r#type: "text",
-                            inputmode: "numeric",
-                            maxlength: "6",
+                            r#type: "tel",
                             placeholder: "000000",
                             value: "{join_otp}",
                             oninput: move |e| {

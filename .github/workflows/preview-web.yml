@@ -55,8 +55,12 @@ jobs:
         run: |
           set -o pipefail
           if ! dx build --web --release 2>&1 | tee /tmp/dx.log; then
-            sed 's/\x1b\[[0-9;]*m//g' /tmp/dx.log | grep -E -A 4 "error(\[|: )|ERROR" | head -n 40 | while IFS= read -r line; do
+            echo "=== Running cargo check for crisp error lines ==="
+            cargo check --target wasm32-unknown-unknown --no-default-features --features web --message-format=short 2>&1 | tail -n 25 | while IFS= read -r line; do
               echo "::error::$line"
+            done
+            tail -n 20 /tmp/dx.log | while IFS= read -r line; do
+              echo "::warning::$line"
             done
             exit 1
           fi
