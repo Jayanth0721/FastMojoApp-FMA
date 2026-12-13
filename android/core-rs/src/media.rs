@@ -1,0 +1,963 @@
+//! Media CRUD, metadata probing, FFmpeg trim/audio-track helpers, and O(1) HTTP 206 byte-range streaming.
+
+use std::collections::HashMap;
+use std::io::SeekFrom;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::UNIX_EPOCH;
+
+use axum::body::Body;
+use axum::extract::{
+    ConnectInfo, Extension, FromRequest, Multipart, Path as AxumPath, Query, Request, State,
+};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::{Form, Json};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio_util::io::ReaderStream;
+
+use crate::config::{safe_filename, safe_resolve};
+use crate::party::extract_viewer_token_with_query;
+use crate::system::AppState;
+
+const STREAM_CHUNK_BYTES: usize = 65_536; // 64 KiB O(1) memory chunks (well below 512 KiB SLO cap)
+static UPLOAD_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+const VIDEO_EXTENSIONS: &[&str] = &["mp4", "avi", "mkv", "mov", "webm", "flv", "wmv", "m4v"];
+const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac", "wma"];
+const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "tiff"];
+
+#[derive(Debug, Deserialize)]
+pub struct ServeMediaQuery {
+    pub audio_track: Option<usize>,
+    pub a: Option<usize>,
+    pub party: Option<String>,
+    pub ptk: Option<String>,
+}
+
+enum RangeDecision {
+    Full,
+    Partial { start: u64, end: u64 },
+    Unsatisfiable,
+}
+
+fn json_error(status: StatusCode, detail: &str) -> Response {
+    (status, Json(json!({ "detail": detail }))).into_response()
+}
+
+/// Maps media file extensions to MIME types (matching desktop `backend/services/media.py`).
+pub fn media_mime_type(path: &Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match ext.as_str() {
+        "mp4" | "m4v" => "video/mp4",
+        "mkv" => "video/x-matroska",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "avi" => "video/x-msvideo",
+        "flv" => "video/x-flv",
+        "wmv" => "video/x-ms-wmv",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "flac" => "audio/flac",
+        "ogg" => "audio/ogg",
+        "m4a" | "mp4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "wma" => "audio/x-ms-wma",
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        "tiff" | "tif" => "image/tiff",
+        _ => "application/octet-stream",
+    }
+}
+
+fn locate_binary(name: &str) -> Option<PathBuf> {
+    if let Ok(native_dir) = std::env::var("FASTMOJO_NATIVE_LIB_DIR") {
+        let lib_candidate = Path::new(&native_dir).join(format!("lib{name}.so"));
+        if lib_candidate.is_file() {
+            return Some(lib_candidate);
+        }
+    }
+    let path_var = std::env::var_os("PATH")?;
+    let candidates: Vec<String> = if cfg!(windows) {
+        vec![format!("{name}.exe"), name.to_string()]
+    } else {
+        vec![name.to_string()]
+    };
+    for dir in std::env::split_paths(&path_var) {
+        for cand_name in &candidates {
+            let full = dir.join(cand_name);
+            if full.is_file() {
+                return Some(full);
+            }
+        }
+    }
+    None
+}
+
+fn parse_byte_range(headers: &HeaderMap, file_size: u64) -> RangeDecision {
+    let Some(raw) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) else {
+        return RangeDecision::Full;
+    };
+    let trimmed = raw.trim();
+    let Some(prefix) = trimmed.get(..6) else {
+        return RangeDecision::Full;
+    };
+    if !prefix.eq_ignore_ascii_case("bytes=") {
+        return RangeDecision::Full;
+    }
+    let spec = trimmed[6..].split(',').next().unwrap_or("").trim();
+    let Some((start_str, end_str)) = spec.split_once('-') else {
+        return RangeDecision::Unsatisfiable;
+    };
+    if file_size == 0 {
+        return RangeDecision::Unsatisfiable;
+    }
+
+    let start_str = start_str.trim();
+    let end_str = end_str.trim();
+
+    if start_str.is_empty() {
+        if end_str.is_empty() {
+            return RangeDecision::Unsatisfiable;
+        }
+        let Ok(suffix) = end_str.parse::<u64>() else {
+            return RangeDecision::Unsatisfiable;
+        };
+        if suffix == 0 {
+            return RangeDecision::Unsatisfiable;
+        }
+        let start = file_size.saturating_sub(suffix);
+        return RangeDecision::Partial {
+            start,
+            end: file_size - 1,
+        };
+    }
+
+    let Ok(start) = start_str.parse::<u64>() else {
+        return RangeDecision::Unsatisfiable;
+    };
+    if start >= file_size {
+        return RangeDecision::Unsatisfiable;
+    }
+
+    let end = if end_str.is_empty() {
+        file_size - 1
+    } else {
+        let Ok(parsed_end) = end_str.parse::<u64>() else {
+            return RangeDecision::Unsatisfiable;
+        };
+        if start > parsed_end {
+            return RangeDecision::Unsatisfiable;
+        }
+        parsed_end.min(file_size - 1)
+    };
+
+    RangeDecision::Partial { start, end }
+}
+
+/// Extracts key/value fields from either `multipart/form-data` or `application/x-www-form-urlencoded`.
+async fn extract_form_fields(
+    state: &AppState,
+    req: Request,
+) -> Result<HashMap<String, String>, StatusCode> {
+    let ct = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ct.starts_with("multipart/form-data") {
+        let mut mp = Multipart::from_request(req, state)
+            .await
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        let mut out = HashMap::new();
+        while let Some(field) = mp.next_field().await.map_err(|_| StatusCode::BAD_REQUEST)? {
+            if let Some(name) = field.name().map(str::to_string) {
+                let text = field.text().await.map_err(|_| StatusCode::BAD_REQUEST)?;
+                out.insert(name, text);
+            }
+        }
+        Ok(out)
+    } else {
+        let Form(map): Form<HashMap<String, String>> = Form::from_request(req, state)
+            .await
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        Ok(map)
+    }
+}
+
+fn probe_duration_sync(ffprobe_bin: &Path, file_path: &Path) -> Option<f64> {
+    let output = Command::new(ffprobe_bin)
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+        ])
+        .arg(file_path)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout).trim().parse::<f64>().ok()
+}
+
+fn probe_video_meta_sync(ffprobe_bin: &Path, file_path: &Path) -> Value {
+    let Ok(output) = Command::new(ffprobe_bin)
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height,codec_name,duration",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "json",
+        ])
+        .arg(file_path)
+        .output()
+    else {
+        return json!({});
+    };
+    if !output.status.success() {
+        return json!({});
+    }
+    let Ok(parsed) = serde_json::from_slice::<Value>(&output.stdout) else {
+        return json!({});
+    };
+    let mut meta = serde_json::Map::new();
+    if let Some(dur) = parsed
+        .pointer("/format/duration")
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.parse::<f64>().ok())
+    {
+        meta.insert("duration".to_string(), json!(dur));
+    }
+    if let Some(st) = parsed.pointer("/streams/0") {
+        if let (Some(w), Some(h)) = (st.get("width").and_then(|v| v.as_u64()), st.get("height").and_then(|v| v.as_u64())) {
+            if w > 0 && h > 0 {
+                meta.insert("width".to_string(), json!(w));
+                meta.insert("height".to_string(), json!(h));
+            }
+        }
+        if let Some(codec) = st.get("codec_name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            meta.insert("codec".to_string(), json!(codec.to_ascii_uppercase()));
+        }
+        if !meta.contains_key("duration") {
+            if let Some(dur) = st
+                .get("duration")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<f64>().ok())
+            {
+                meta.insert("duration".to_string(), json!(dur));
+            }
+        }
+    }
+    Value::Object(meta)
+}
+
+fn probe_audio_tracks_sync(file_path: &Path) -> Vec<Value> {
+    let Some(ffprobe_bin) = locate_binary("ffprobe") else {
+        return Vec::new();
+    };
+    let Ok(output) = Command::new(ffprobe_bin)
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a",
+            "-show_entries",
+            "stream=index,codec_name,channels:stream_tags=language,title",
+            "-of",
+            "json",
+        ])
+        .arg(file_path)
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let Ok(parsed) = serde_json::from_slice::<Value>(&output.stdout) else {
+        return Vec::new();
+    };
+    let Some(streams) = parsed.get("streams").and_then(|s| s.as_array()) else {
+        return Vec::new();
+    };
+
+    streams
+        .iter()
+        .enumerate()
+        .map(|(audio_idx, st)| {
+            let tags = st.get("tags");
+            let lang = tags
+                .and_then(|t| t.get("language").or_else(|| t.get("LANGUAGE")))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("und");
+            let title = tags
+                .and_then(|t| t.get("title").or_else(|| t.get("TITLE")))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            let codec = st
+                .get("codec_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_ascii_uppercase();
+            let channels = st.get("channels").and_then(|v| v.as_u64()).unwrap_or(0);
+            let stream_index = st
+                .get("index")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(audio_idx as u64);
+
+            json!({
+                "audio_index": audio_idx,
+                "stream_index": stream_index,
+                "language": lang,
+                "title": title,
+                "codec": codec,
+                "channels": channels,
+            })
+        })
+        .collect()
+}
+
+fn ensure_audio_track_mp4_sync(
+    uploads_dir: &Path,
+    file_path: &Path,
+    audio_track: usize,
+) -> Result<PathBuf, (StatusCode, &'static str)> {
+    let cache_dir = uploads_dir.join(".track_cache");
+    std::fs::create_dir_all(&cache_dir)
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Failed creating track cache"))?;
+    let stem = file_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("media");
+    let cached = cache_dir.join(format!("{stem}.a{audio_track}.mp4"));
+
+    if let (Ok(src_meta), Ok(c_meta)) = (std::fs::metadata(file_path), std::fs::metadata(&cached)) {
+        if c_meta.len() > 0 {
+            if let (Ok(sm), Ok(cm)) = (src_meta.modified(), c_meta.modified()) {
+                if cm >= sm {
+                    return Ok(cached);
+                }
+            }
+        }
+    }
+
+    let Some(ffmpeg_bin) = locate_binary("ffmpeg") else {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "ffmpeg is required to switch audio tracks",
+        ));
+    };
+
+    let status = Command::new(ffmpeg_bin)
+        .arg("-y")
+        .arg("-i")
+        .arg(file_path)
+        .args(["-map", "0:v:0?", "-map"])
+        .arg(format!("0:a:{audio_track}"))
+        .args([
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-movflags",
+            "+faststart",
+        ])
+        .arg(&cached)
+        .output();
+
+    let ok = status
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+        && std::fs::metadata(&cached).map(|m| m.len() > 0).unwrap_or(false);
+    if !ok {
+        let _ = std::fs::remove_file(&cached);
+        return Err((StatusCode::BAD_REQUEST, "Unable to select requested audio track"));
+    }
+    Ok(cached)
+}
+
+/// Streams uploaded multipart media files chunk-by-chunk to disk (`POST /api/media/upload`).
+pub async fn upload_media(
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> Response {
+    let uploads_dir = match state.inner.dirs.read() {
+        Ok(d) => d.uploads.clone(),
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Workspace lock poisoned"),
+    };
+    if tokio::fs::create_dir_all(&uploads_dir).await.is_err() {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Upload directory unavailable");
+    }
+
+    let mut uploaded = Vec::new();
+    loop {
+        let mut field = match multipart.next_field().await {
+            Ok(Some(f)) => f,
+            Ok(None) => break,
+            Err(_) => return json_error(StatusCode::BAD_REQUEST, "Malformed multipart upload"),
+        };
+        let Some(raw_name) = field
+            .file_name()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        let clean_name = match safe_filename(&raw_name) {
+            Ok(n) => n,
+            Err(status) => return json_error(status, "Invalid upload filename"),
+        };
+        let dest_path = match safe_resolve(&uploads_dir, &clean_name) {
+            Ok(p) => p,
+            Err(status) => return json_error(status, "Invalid upload path"),
+        };
+
+        let seq = UPLOAD_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = uploads_dir.join(format!(".upload.{}.{}.tmp", std::process::id(), seq));
+        let mut out_file = match tokio::fs::File::create(&tmp_path).await {
+            Ok(f) => f,
+            Err(_) => {
+                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed creating upload file")
+            }
+        };
+
+        let mut write_failed = false;
+        loop {
+            match field.chunk().await {
+                Ok(Some(chunk)) => {
+                    if out_file.write_all(&chunk).await.is_err() {
+                        write_failed = true;
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    write_failed = true;
+                    break;
+                }
+            }
+        }
+        if write_failed || out_file.flush().await.is_err() {
+            drop(out_file);
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed saving uploaded media");
+        }
+        drop(out_file);
+
+        if tokio::fs::rename(&tmp_path, &dest_path).await.is_err() {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed finalizing uploaded media");
+        }
+
+        uploaded.push(json!({
+            "filename": clean_name,
+            "url": format!("/uploads/{clean_name}"),
+        }));
+    }
+
+    if !uploaded.is_empty() {
+        state.emit_event("media.uploaded", json!({ "count": uploaded.len() }));
+    }
+    Json(json!({ "files": uploaded })).into_response()
+}
+
+/// Lists categorized media items from `uploads` (`GET /api/media/list`).
+pub async fn list_media(State(state): State<AppState>) -> Response {
+    let uploads_dir = match state.inner.dirs.read() {
+        Ok(d) => d.uploads.clone(),
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Workspace lock poisoned"),
+    };
+
+    let payload = tokio::task::spawn_blocking(move || {
+        let mut video = Vec::new();
+        let mut audio = Vec::new();
+        let mut image = Vec::new();
+
+        let Ok(read_dir) = std::fs::read_dir(&uploads_dir) else {
+            return json!({ "video": video, "audio": audio, "image": image });
+        };
+
+        let mut entries: Vec<(String, PathBuf, std::fs::Metadata)> = Vec::new();
+        for item in read_dir.flatten() {
+            let path = item.path();
+            let name = item.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            if let Ok(meta) = item.metadata() {
+                if meta.is_file() {
+                    entries.push((name, path, meta));
+                }
+            }
+        }
+        entries.sort_by_key(|a| a.0.to_ascii_lowercase());
+
+        let ffprobe_bin = locate_binary("ffprobe");
+
+        for (name, path, meta) in entries {
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default();
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs_f64());
+            let resolved_str = std::fs::canonicalize(&path)
+                .unwrap_or_else(|_| path.clone())
+                .to_string_lossy()
+                .into_owned();
+
+            let mut info = serde_json::Map::new();
+            info.insert("name".to_string(), json!(name));
+            info.insert("size".to_string(), json!(meta.len()));
+            if let Some(m) = modified {
+                info.insert("modified".to_string(), json!(m));
+            }
+            info.insert("path".to_string(), json!(resolved_str));
+
+            if VIDEO_EXTENSIONS.contains(&ext.as_str()) {
+                if let Some(ref probe) = ffprobe_bin {
+                    if let Value::Object(extra) = probe_video_meta_sync(probe, &path) {
+                        for (k, v) in extra {
+                            info.insert(k, v);
+                        }
+                    }
+                }
+                video.push(Value::Object(info));
+            } else if AUDIO_EXTENSIONS.contains(&ext.as_str()) {
+                if let Some(ref probe) = ffprobe_bin {
+                    if let Some(dur) = probe_duration_sync(probe, &path) {
+                        info.insert("duration".to_string(), json!(dur));
+                    }
+                }
+                audio.push(Value::Object(info));
+            } else if IMAGE_EXTENSIONS.contains(&ext.as_str()) {
+                image.push(Value::Object(info));
+            }
+        }
+
+        json!({ "video": video, "audio": audio, "image": image })
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "video": [], "audio": [], "image": [] }));
+
+    Json(payload).into_response()
+}
+
+/// Streams a media file with HTTP `206` byte-range seek and LAN privacy enforcement (`GET /uploads/{filename}`).
+pub async fn serve_media(
+    State(state): State<AppState>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    AxumPath(filename): AxumPath<String>,
+    Query(query): Query<ServeMediaQuery>,
+) -> Response {
+    if !state.is_lan_full_access() {
+        let is_loopback =
+            matches!(connect_info, Some(Extension(ConnectInfo(addr))) if addr.ip().is_loopback());
+        if !is_loopback {
+            let vtok = extract_viewer_token_with_query(&headers, query.ptk.as_deref());
+            if !state.inner.parties.is_file_authorized_for_remote(
+                &filename,
+                vtok.as_deref(),
+                query.party.as_deref(),
+            ) {
+                return json_error(StatusCode::FORBIDDEN, "Unauthorized stream access");
+            }
+        }
+    }
+
+    let clean_name = match safe_filename(&filename) {
+        Ok(n) => n,
+        Err(status) => return json_error(status, "Invalid filename"),
+    };
+    let uploads_dir = match state.inner.dirs.read() {
+        Ok(d) => d.uploads.clone(),
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Workspace lock poisoned"),
+    };
+    let file_path = match safe_resolve(&uploads_dir, &clean_name) {
+        Ok(p) => p,
+        Err(status) => return json_error(status, "Invalid media path"),
+    };
+    if !tokio::fs::metadata(&file_path)
+        .await
+        .map(|m| m.is_file())
+        .unwrap_or(false)
+    {
+        return json_error(StatusCode::NOT_FOUND, "File not found");
+    }
+
+    let track = query.audio_track.or(query.a);
+    let (serve_path, media_type) = if let Some(track_idx) = track.filter(|&i| i > 0) {
+        let uploads_c = uploads_dir.clone();
+        let src_c = file_path.clone();
+        match tokio::task::spawn_blocking(move || {
+            ensure_audio_track_mp4_sync(&uploads_c, &src_c, track_idx)
+        })
+        .await
+        {
+            Ok(Ok(cached)) => (cached, "video/mp4"),
+            Ok(Err((status, msg))) => return json_error(status, msg),
+            Err(_) => {
+                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Audio track remux failed")
+            }
+        }
+    } else {
+        let mime = media_mime_type(&file_path);
+        (file_path, mime)
+    };
+
+    let mut file = match tokio::fs::File::open(&serve_path).await {
+        Ok(f) => f,
+        Err(_) => return json_error(StatusCode::NOT_FOUND, "File not found"),
+    };
+    let file_size = match file.metadata().await {
+        Ok(m) if m.is_file() => m.len(),
+        _ => return json_error(StatusCode::NOT_FOUND, "File not found"),
+    };
+
+    match parse_byte_range(&headers, file_size) {
+        RangeDecision::Unsatisfiable => (
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            [(header::CONTENT_RANGE, format!("bytes */{file_size}"))],
+            Json(json!({ "detail": "Requested range not satisfiable" })),
+        )
+            .into_response(),
+        RangeDecision::Partial { start, end } => {
+            if file.seek(SeekFrom::Start(start)).await.is_err() {
+                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "File seek failed");
+            }
+            let content_length = end - start + 1;
+            let stream = ReaderStream::with_capacity(file.take(content_length), STREAM_CHUNK_BYTES);
+            (
+                StatusCode::PARTIAL_CONTENT,
+                [
+                    (header::CONTENT_RANGE, format!("bytes {start}-{end}/{file_size}")),
+                    (header::ACCEPT_RANGES, "bytes".to_string()),
+                    (header::CONTENT_LENGTH, content_length.to_string()),
+                    (header::CONTENT_TYPE, media_type.to_string()),
+                ],
+                Body::from_stream(stream),
+            )
+                .into_response()
+        }
+        RangeDecision::Full => {
+            let stream = ReaderStream::with_capacity(file, STREAM_CHUNK_BYTES);
+            (
+                StatusCode::OK,
+                [
+                    (header::ACCEPT_RANGES, "bytes".to_string()),
+                    (header::CONTENT_LENGTH, file_size.to_string()),
+                    (header::CONTENT_TYPE, media_type.to_string()),
+                ],
+                Body::from_stream(stream),
+            )
+                .into_response()
+        }
+    }
+}
+
+/// Deletes a media file from `uploads` (`DELETE /api/media/delete/{filename}`).
+pub async fn delete_media(
+    State(state): State<AppState>,
+    AxumPath(filename): AxumPath<String>,
+) -> Response {
+    let clean_name = match safe_filename(&filename) {
+        Ok(n) => n,
+        Err(status) => return json_error(status, "Invalid filename"),
+    };
+    let uploads_dir = match state.inner.dirs.read() {
+        Ok(d) => d.uploads.clone(),
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Workspace lock poisoned"),
+    };
+    let file_path = match safe_resolve(&uploads_dir, &clean_name) {
+        Ok(p) => p,
+        Err(status) => return json_error(status, "Invalid media path"),
+    };
+    if !tokio::fs::metadata(&file_path)
+        .await
+        .map(|m| m.is_file())
+        .unwrap_or(false)
+    {
+        return json_error(StatusCode::NOT_FOUND, "File not found");
+    }
+    if tokio::fs::remove_file(&file_path).await.is_err() {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed deleting file");
+    }
+    let _ = state.inner.parties.disable_normal(&clean_name);
+    state.emit_event("media.deleted", json!({ "filename": clean_name }));
+    Json(json!({ "success": true, "filename": clean_name })).into_response()
+}
+
+/// Renames a media file inside `uploads` (`POST /api/media/rename/{old_name}`).
+pub async fn rename_media(
+    State(state): State<AppState>,
+    AxumPath(old_name): AxumPath<String>,
+    req: Request,
+) -> Response {
+    let fields = match extract_form_fields(&state, req).await {
+        Ok(m) => m,
+        Err(status) => return json_error(status, "Invalid form payload"),
+    };
+    let Some(new_name_raw) = fields.get("new_name") else {
+        return json_error(StatusCode::BAD_REQUEST, "Missing new_name");
+    };
+    let clean_old = match safe_filename(&old_name) {
+        Ok(n) => n,
+        Err(status) => return json_error(status, "Invalid old filename"),
+    };
+    let clean_new = match safe_filename(new_name_raw) {
+        Ok(n) => n,
+        Err(status) => return json_error(status, "Invalid new filename"),
+    };
+
+    let uploads_dir = match state.inner.dirs.read() {
+        Ok(d) => d.uploads.clone(),
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Workspace lock poisoned"),
+    };
+    let old_path = match safe_resolve(&uploads_dir, &clean_old) {
+        Ok(p) => p,
+        Err(status) => return json_error(status, "Invalid source path"),
+    };
+    if !tokio::fs::metadata(&old_path)
+        .await
+        .map(|m| m.is_file())
+        .unwrap_or(false)
+    {
+        return json_error(StatusCode::NOT_FOUND, "File not found");
+    }
+    let new_path = match safe_resolve(&uploads_dir, &clean_new) {
+        Ok(p) => p,
+        Err(status) => return json_error(status, "Invalid destination path"),
+    };
+    if tokio::fs::metadata(&new_path).await.is_ok() {
+        return json_error(StatusCode::BAD_REQUEST, "A file with that name already exists");
+    }
+    if tokio::fs::rename(&old_path, &new_path).await.is_err() {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed renaming file");
+    }
+
+    state.emit_event(
+        "media.renamed",
+        json!({ "old_name": clean_old, "new_name": clean_new }),
+    );
+    Json(json!({
+        "success": true,
+        "old_name": clean_old,
+        "new_name": clean_new,
+    }))
+    .into_response()
+}
+
+/// Probes audio stream tracks via `ffprobe` if installed (`GET /api/media/tracks/{filename}`).
+pub async fn get_media_tracks(
+    State(state): State<AppState>,
+    AxumPath(filename): AxumPath<String>,
+) -> Response {
+    let clean_name = match safe_filename(&filename) {
+        Ok(n) => n,
+        Err(status) => return json_error(status, "Invalid filename"),
+    };
+    let uploads_dir = match state.inner.dirs.read() {
+        Ok(d) => d.uploads.clone(),
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Workspace lock poisoned"),
+    };
+    let file_path = match safe_resolve(&uploads_dir, &clean_name) {
+        Ok(p) => p,
+        Err(status) => return json_error(status, "Invalid media path"),
+    };
+    if !tokio::fs::metadata(&file_path)
+        .await
+        .map(|m| m.is_file())
+        .unwrap_or(false)
+    {
+        return json_error(StatusCode::NOT_FOUND, "File not found");
+    }
+
+    let tracks = tokio::task::spawn_blocking(move || probe_audio_tracks_sync(&file_path))
+        .await
+        .unwrap_or_default();
+
+    Json(json!({
+        "filename": clean_name,
+        "tracks": tracks,
+    }))
+    .into_response()
+}
+
+/// Trims a media clip into `converted` via `ffmpeg` (`POST /api/media/trim`), accepting both form and multipart.
+pub async fn trim_media(State(state): State<AppState>, req: Request) -> Response {
+    let fields = match extract_form_fields(&state, req).await {
+        Ok(m) => m,
+        Err(_) => {
+            return Json(json!({
+                "success": false,
+                "error": "Invalid trim request payload"
+            }))
+            .into_response()
+        }
+    };
+
+    let filename = fields.get("filename").cloned().unwrap_or_default();
+    let source_area = fields
+        .get("source_area")
+        .cloned()
+        .unwrap_or_else(|| "uploads".to_string());
+    let start_sec = fields
+        .get("start_sec")
+        .and_then(|s| s.trim().parse::<f64>().ok())
+        .unwrap_or(0.0);
+    let end_sec = fields
+        .get("end_sec")
+        .and_then(|s| s.trim().parse::<f64>().ok())
+        .unwrap_or(10.0);
+    let output_name = fields.get("output_name").cloned().unwrap_or_default();
+
+    let (uploads_dir, converted_dir) = match state.inner.dirs.read() {
+        Ok(d) => (d.uploads.clone(), d.converted.clone()),
+        Err(_) => {
+            return Json(json!({ "success": false, "error": "Workspace lock poisoned" }))
+                .into_response()
+        }
+    };
+
+    let res = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+        let clean_name = safe_filename(&filename).map_err(|_| "Invalid filename".to_string())?;
+        let base_dir = if source_area.trim().eq_ignore_ascii_case("converted") {
+            &converted_dir
+        } else {
+            &uploads_dir
+        };
+        let src_path =
+            safe_resolve(base_dir, &clean_name).map_err(|_| "Invalid source path".to_string())?;
+        if !src_path.is_file() {
+            return Err("Source media file not found".to_string());
+        }
+
+        let s = start_sec.max(0.0);
+        let e = end_sec;
+        if !s.is_finite() || !e.is_finite() || e <= s {
+            return Err("End time must be greater than start time.".to_string());
+        }
+
+        std::fs::create_dir_all(&converted_dir)
+            .map_err(|err| format!("Failed creating converted directory: {err}"))?;
+        let ext = src_path
+            .extension()
+            .and_then(|x| x.to_str())
+            .filter(|x| !x.is_empty())
+            .unwrap_or("mp4");
+        let src_stem = src_path
+            .file_stem()
+            .and_then(|x| x.to_str())
+            .unwrap_or("clip");
+        let default_stem = format!("{src_stem}_clip_{}s_{}s", s as u64, e as u64);
+        let raw_out = if output_name.trim().is_empty() {
+            default_stem.clone()
+        } else {
+            safe_filename(&output_name).map_err(|_| "Invalid output filename".to_string())?
+        };
+        let out_stem = Path::new(&raw_out)
+            .file_stem()
+            .and_then(|x| x.to_str())
+            .filter(|x| !x.is_empty())
+            .unwrap_or(&default_stem);
+        let out_filename = format!("{out_stem}.{ext}");
+        let out_path = safe_resolve(&converted_dir, &out_filename)
+            .map_err(|_| "Invalid output path".to_string())?;
+
+        let Some(ffmpeg_bin) = locate_binary("ffmpeg") else {
+            return Err("FFmpeg is not available in this environment.".to_string());
+        };
+
+        let s_str = format!("{s:.3}");
+        let e_str = format!("{e:.3}");
+        let copy_out = Command::new(&ffmpeg_bin)
+            .args(["-y", "-ss", &s_str, "-to", &e_str, "-i"])
+            .arg(&src_path)
+            .args(["-c", "copy", "-avoid_negative_ts", "make_zero"])
+            .arg(&out_path)
+            .output()
+            .map_err(|err| format!("Failed launching FFmpeg: {err}"))?;
+
+        let mut mode = "lossless-copy";
+        let copy_ok = copy_out.status.success()
+            && std::fs::metadata(&out_path).map(|m| m.len() > 0).unwrap_or(false);
+        if !copy_ok {
+            let reenc = Command::new(&ffmpeg_bin)
+                .args(["-y", "-ss", &s_str, "-to", &e_str, "-i"])
+                .arg(&src_path)
+                .arg(&out_path)
+                .output()
+                .map_err(|err| format!("Failed launching FFmpeg fallback: {err}"))?;
+            let reenc_ok = reenc.status.success()
+                && std::fs::metadata(&out_path).map(|m| m.len() > 0).unwrap_or(false);
+            if !reenc_ok {
+                let _ = std::fs::remove_file(&out_path);
+                let err_msg = String::from_utf8_lossy(&reenc.stderr).trim().to_string();
+                let tail = err_msg
+                    .chars()
+                    .rev()
+                    .take(240)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect::<String>();
+                return Err(if tail.is_empty() {
+                    "FFmpeg trim failed".to_string()
+                } else {
+                    tail
+                });
+            }
+            mode = "re-encoded";
+        }
+
+        let size = std::fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+        let duration = ((e - s) * 1000.0).round() / 1000.0;
+        Ok(json!({
+            "success": true,
+            "filename": out_filename,
+            "mode": mode,
+            "duration": duration,
+            "size": size,
+        }))
+    })
+    .await;
+
+    match res {
+        Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Err(msg)) => Json(json!({ "success": false, "error": msg })).into_response(),
+        Err(_) => Json(json!({ "success": false, "error": "Media trim task panicked" })).into_response(),
+    }
+}

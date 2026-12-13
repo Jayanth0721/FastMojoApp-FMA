@@ -3,7 +3,7 @@
 use std::net::{IpAddr, SocketAddr};
 
 use axum::body::Body;
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
@@ -13,6 +13,7 @@ use serde_json::json;
 use tokio_util::io::ReaderStream;
 
 use crate::config::safe_resolve;
+use crate::{media, party};
 use crate::system::{self, AppState};
 
 /// Returns `501 Not Implemented` for endpoints scheduled in Tasks 3–6, draining small request bodies cleanly.
@@ -56,7 +57,7 @@ async fn lan_privacy_guard(
             let allowed = path.starts_with("/watch/")
                 || path.starts_with("/party/")
                 || path.starts_with("/api/watch/")
-                || path.starts_with("/api/party/")
+                || (path.starts_with("/api/party/") && path != "/api/party/create")
                 || path.starts_with("/uploads/")
                 || path.starts_with("/assets/")
                 || path.starts_with("/static/")
@@ -163,23 +164,26 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/settings", get(system::get_settings).patch(system::patch_settings))
         .route("/api/system/projector", get(system::get_projector).post(system::toggle_projector))
         .route("/api/events", get(system::sse_events))
-        // Task 3: Media & Movie Party routes (TDD 501 stubs until Task 3)
-        .route("/api/media/upload", post(not_implemented))
-        .route("/api/media/list", get(not_implemented))
-        .route("/api/media/tracks/{filename}", get(not_implemented))
-        .route("/uploads/{filename}", get(not_implemented))
-        .route("/api/media/delete/{filename}", delete(not_implemented))
-        .route("/api/media/rename/{old_name}", post(not_implemented))
-        .route("/api/media/trim", post(not_implemented))
-        .route("/api/stream/normal/enable", post(not_implemented))
-        .route("/api/stream/normal/disable", post(not_implemented))
-        .route("/api/watch/{filename}", get(not_implemented))
-        .route("/api/party/create", post(not_implemented))
-        .route("/api/party/{party_id}/info", get(not_implemented))
-        .route("/api/party/{party_id}/join", post(not_implemented))
-        .route("/api/party/{party_id}/state", get(not_implemented))
-        .route("/api/party/{party_id}/control", post(not_implemented))
-        .route("/api/party/{party_id}/events", get(not_implemented))
+        // Task 3: Media & Movie Party routes
+        .route(
+            "/api/media/upload",
+            post(media::upload_media).layer(DefaultBodyLimit::disable()),
+        )
+        .route("/api/media/list", get(media::list_media))
+        .route("/api/media/tracks/{filename}", get(media::get_media_tracks))
+        .route("/uploads/{filename}", get(media::serve_media))
+        .route("/api/media/delete/{filename}", delete(media::delete_media))
+        .route("/api/media/rename/{old_name}", post(media::rename_media))
+        .route("/api/media/trim", post(media::trim_media))
+        .route("/api/stream/normal/enable", post(party::enable_normal_stream))
+        .route("/api/stream/normal/disable", post(party::disable_normal_stream))
+        .route("/api/watch/{filename}", get(party::watch_stream_meta))
+        .route("/api/party/create", post(party::create_party))
+        .route("/api/party/{party_id}/info", get(party::party_info))
+        .route("/api/party/{party_id}/join", post(party::party_join))
+        .route("/api/party/{party_id}/state", get(party::party_state))
+        .route("/api/party/{party_id}/control", post(party::party_control))
+        .route("/api/party/{party_id}/events", get(party::party_events))
         // Task 4: Knowledge Vault, Backup & Cloud routes (TDD 501 stubs until Task 4)
         .route("/api/backup/export", get(not_implemented))
         .route("/api/vault/list", get(not_implemented))

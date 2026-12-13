@@ -1,9 +1,18 @@
 //! Parity tests for Media CRUD, HTTP 206 Byte-Range streaming, Audio Tracks, Trim, Normal Cast, and Movie Party.
-//! Expected RED (`501`) until Task 3 implements `media.rs`, `party.rs`, and `qr_svg.rs`.
 
 mod common;
 
+use std::net::SocketAddr;
+
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::{header, Request, StatusCode};
+use fastmojo_core::server::build_app;
+use fastmojo_core::system::AppState;
+use http_body_util::BodyExt;
 use serde_json::json;
+use tempfile::TempDir;
+use tower::ServiceExt;
 
 #[tokio::test]
 async fn test_media_upload_list_tracks_range206_rename_delete_parity() {
@@ -76,7 +85,7 @@ async fn test_media_upload_list_tracks_range206_rename_delete_parity() {
         .unwrap();
     assert_eq!(del.status(), 200);
 
-    // Media trim missing-file graceful error JSON
+    // Media trim missing-file graceful error JSON (both urlencoded & multipart forms)
     let trim_missing = client
         .post(format!("{base}/api/media/trim"))
         .form(&[
@@ -90,6 +99,21 @@ async fn test_media_upload_list_tracks_range206_rename_delete_parity() {
         .unwrap();
     assert_eq!(trim_missing.status(), 200);
     assert_eq!(trim_missing.json::<serde_json::Value>().await.unwrap()["success"], false);
+
+    let trim_mp = reqwest::multipart::Form::new()
+        .text("filename", "missing.mp4")
+        .text("source_area", "uploads")
+        .text("start_sec", "0")
+        .text("end_sec", "2")
+        .text("output_name", "");
+    let trim_mp_resp = client
+        .post(format!("{base}/api/media/trim"))
+        .multipart(trim_mp)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(trim_mp_resp.status(), 200);
+    assert_eq!(trim_mp_resp.json::<serde_json::Value>().await.unwrap()["success"], false);
 
     handle.abort();
 }
@@ -202,7 +226,7 @@ async fn test_normal_cast_and_movie_party_5min_qr_otp_state_sse_sync_parity() {
     assert_eq!(state_resp.status(), 200);
     assert!(state_resp.json::<serde_json::Value>().await.unwrap()["position_sec"].as_f64().unwrap() >= 360.0);
 
-    let party_sse = guest
+    let mut party_sse = guest
         .get(format!("{base}/api/party/{pid}/events"))
         .header("X-Party-Token", &viewer_tok)
         .send()
@@ -210,6 +234,9 @@ async fn test_normal_cast_and_movie_party_5min_qr_otp_state_sse_sync_parity() {
         .unwrap();
     assert_eq!(party_sse.status(), 200);
     assert!(party_sse.headers()["content-type"].to_str().unwrap().contains("text/event-stream"));
+    let sse_connected = party_sse.chunk().await.unwrap().unwrap();
+    let sse_connected_txt = String::from_utf8_lossy(&sse_connected);
+    assert!(sse_connected_txt.contains("event: connected") && sse_connected_txt.contains(&pid));
 
     // Guest cannot hijack host controls (403)
     let hijack = guest
@@ -229,6 +256,9 @@ async fn test_normal_cast_and_movie_party_5min_qr_otp_state_sse_sync_parity() {
         .unwrap();
     assert_eq!(seek.status(), 200);
     assert_eq!(seek.json::<serde_json::Value>().await.unwrap()["is_playing"], false);
+    let sse_update = party_sse.chunk().await.unwrap().unwrap();
+    let sse_update_txt = String::from_utf8_lossy(&sse_update);
+    assert!(sse_update_txt.contains("event: update") && sse_update_txt.contains("500.0"));
 
     let stop = host
         .post(format!("{base}/api/party/{pid}/control"))
@@ -240,7 +270,242 @@ async fn test_normal_cast_and_movie_party_5min_qr_otp_state_sse_sync_parity() {
     assert_eq!(stop.json::<serde_json::Value>().await.unwrap()["stopped"], true);
 
     let evs = hook_events.lock().unwrap();
-    assert!(evs.contains(&true) && *evs.last().unwrap() == false);
+    assert!(evs.contains(&true) && !*evs.last().unwrap());
 
     handle.abort();
+}
+
+#[tokio::test]
+async fn test_movie_party_300s_expiry_returns_410_for_new_guest_and_200_for_joined_guest() {
+    let dir = TempDir::new().unwrap();
+    let state = AppState::new(dir.path().to_path_buf(), None, None).unwrap();
+    std::fs::write(dir.path().join("uploads").join("film.mp4"), b"MP4_300S_TEST_DATA").unwrap();
+    let app = build_app(state.clone());
+    let local_ip = ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 41000)));
+
+    let mut create_req = Request::builder()
+        .method("POST")
+        .uri("/api/party/create")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({
+                "filename": "film.mp4",
+                "auth_mode": "otp",
+                "position_sec": 100.0,
+                "is_playing": true
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    create_req.extensions_mut().insert(local_ip);
+    let create_resp = app.clone().oneshot(create_req).await.unwrap();
+    assert_eq!(create_resp.status(), StatusCode::OK);
+    let create_bytes = create_resp.into_body().collect().await.unwrap().to_bytes();
+    let created: serde_json::Value = serde_json::from_slice(&create_bytes).unwrap();
+    let pid = created["party_id"].as_str().unwrap();
+    let otp = created["otp"].as_str().unwrap();
+    let qr_token = created["qr_token"].as_str().unwrap();
+
+    // Guest 1 joins inside 300s window and receives fastmojo_party_token cookie
+    let mut join1_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/party/{pid}/join"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "otp": otp }).to_string()))
+        .unwrap();
+    join1_req.extensions_mut().insert(local_ip);
+    let join1_resp = app.clone().oneshot(join1_req).await.unwrap();
+    assert_eq!(join1_resp.status(), StatusCode::OK);
+    let set_cookie = join1_resp
+        .headers()
+        .get(header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(set_cookie.contains("fastmojo_party_token="));
+    assert!(set_cookie.contains("HttpOnly"));
+    let join1_bytes = join1_resp.into_body().collect().await.unwrap().to_bytes();
+    let join1_json: serde_json::Value = serde_json::from_slice(&join1_bytes).unwrap();
+    let guest1_tok = join1_json["viewer_token"].as_str().unwrap().to_string();
+
+    // Advance party clock past the 300-second join TTL
+    state.inner.parties.advance_clock_secs(301.0);
+
+    // New guest 2 cannot join after 300s even with valid OTP or QR token -> 410 Gone
+    let mut late_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/party/{pid}/join"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "qr_token": qr_token }).to_string()))
+        .unwrap();
+    late_req.extensions_mut().insert(local_ip);
+    assert_eq!(app.clone().oneshot(late_req).await.unwrap().status(), StatusCode::GONE);
+
+    // Existing joined Guest 1 keeps watching -> 200 OK on state & reconnect
+    let mut state_req = Request::builder()
+        .method("GET")
+        .uri(format!("/api/party/{pid}/state"))
+        .header("X-Party-Token", &guest1_tok)
+        .body(Body::empty())
+        .unwrap();
+    state_req.extensions_mut().insert(local_ip);
+    let state_resp = app.clone().oneshot(state_req).await.unwrap();
+    assert_eq!(state_resp.status(), StatusCode::OK);
+
+    let mut reconnect_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/party/{pid}/join"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, format!("fastmojo_party_token={guest1_tok}"))
+        .body(Body::from("{}"))
+        .unwrap();
+    reconnect_req.extensions_mut().insert(local_ip);
+    assert_eq!(app.clone().oneshot(reconnect_req).await.unwrap().status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_non_loopback_uploads_403_isolation_and_range_edge_cases() {
+    let dir = TempDir::new().unwrap();
+    let state = AppState::new(dir.path().to_path_buf(), None, None).unwrap();
+    let media_bytes = b"0123456789ABCDEF".repeat(8); // 128 bytes
+    std::fs::write(dir.path().join("uploads").join("private.mp4"), &media_bytes).unwrap();
+    std::fs::write(dir.path().join("uploads").join("other.mp4"), b"OTHER_FILE").unwrap();
+
+    let app = build_app(state);
+    let local_ip = ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 42000)));
+    let remote_ip = ConnectInfo(SocketAddr::from(([192, 168, 1, 88], 55100)));
+
+    // 1. Non-loopback client cannot read /uploads/* or /api/watch/* or create parties when lan_full_access=false
+    let mut unauth_media = Request::builder().uri("/uploads/private.mp4").body(Body::empty()).unwrap();
+    unauth_media.extensions_mut().insert(remote_ip);
+    assert_eq!(app.clone().oneshot(unauth_media).await.unwrap().status(), StatusCode::FORBIDDEN);
+
+    let mut unauth_watch = Request::builder().uri("/api/watch/private.mp4").body(Body::empty()).unwrap();
+    unauth_watch.extensions_mut().insert(remote_ip);
+    assert_eq!(app.clone().oneshot(unauth_watch).await.unwrap().status(), StatusCode::FORBIDDEN);
+
+    let mut remote_create = Request::builder()
+        .method("POST")
+        .uri("/api/party/create")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "filename": "private.mp4" }).to_string()))
+        .unwrap();
+    remote_create.extensions_mut().insert(remote_ip);
+    assert_eq!(app.clone().oneshot(remote_create).await.unwrap().status(), StatusCode::FORBIDDEN);
+
+    // 2. Host enables Normal Cast -> remote peer can stream /uploads/private.mp4 + Range 206 (including suffix/open-end/HEAD/416)
+    let mut en_req = Request::builder()
+        .method("POST")
+        .uri("/api/stream/normal/enable")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "filename": "private.mp4" }).to_string()))
+        .unwrap();
+    en_req.extensions_mut().insert(local_ip);
+    assert_eq!(app.clone().oneshot(en_req).await.unwrap().status(), StatusCode::OK);
+
+    let mut head_req = Request::builder()
+        .method("HEAD")
+        .uri("/uploads/private.mp4")
+        .body(Body::empty())
+        .unwrap();
+    head_req.extensions_mut().insert(remote_ip);
+    let head_resp = app.clone().oneshot(head_req).await.unwrap();
+    assert_eq!(head_resp.status(), StatusCode::OK);
+    assert_eq!(head_resp.headers()[header::ACCEPT_RANGES], "bytes");
+    assert_eq!(head_resp.headers()[header::CONTENT_LENGTH], "128");
+
+    let mut suffix_req = Request::builder()
+        .uri("/uploads/private.mp4")
+        .header(header::RANGE, "bytes=-16")
+        .body(Body::empty())
+        .unwrap();
+    suffix_req.extensions_mut().insert(remote_ip);
+    let suffix_resp = app.clone().oneshot(suffix_req).await.unwrap();
+    assert_eq!(suffix_resp.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(suffix_resp.headers()[header::CONTENT_RANGE], "bytes 112-127/128");
+    assert_eq!(suffix_resp.into_body().collect().await.unwrap().to_bytes().as_ref(), &media_bytes[112..128]);
+
+    let mut bad_range_req = Request::builder()
+        .uri("/uploads/private.mp4")
+        .header(header::RANGE, "bytes=9999-")
+        .body(Body::empty())
+        .unwrap();
+    bad_range_req.extensions_mut().insert(remote_ip);
+    let bad_range_resp = app.clone().oneshot(bad_range_req).await.unwrap();
+    assert_eq!(bad_range_resp.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(bad_range_resp.headers()[header::CONTENT_RANGE], "bytes */128");
+
+    // Other unshared file remains 403
+    let mut other_req = Request::builder().uri("/uploads/other.mp4").body(Body::empty()).unwrap();
+    other_req.extensions_mut().insert(remote_ip);
+    assert_eq!(app.clone().oneshot(other_req).await.unwrap().status(), StatusCode::FORBIDDEN);
+
+    // 3. Disable Normal Cast -> remote access returns 403 again
+    let mut dis_req = Request::builder()
+        .method("POST")
+        .uri("/api/stream/normal/disable")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "filename": "private.mp4" }).to_string()))
+        .unwrap();
+    dis_req.extensions_mut().insert(local_ip);
+    assert_eq!(app.clone().oneshot(dis_req).await.unwrap().status(), StatusCode::OK);
+
+    let mut blocked_again = Request::builder().uri("/uploads/private.mp4").body(Body::empty()).unwrap();
+    blocked_again.extensions_mut().insert(remote_ip);
+    assert_eq!(app.clone().oneshot(blocked_again).await.unwrap().status(), StatusCode::FORBIDDEN);
+
+    // 4. Movie Party viewer cookie grants /uploads/private.mp4 until host stops party
+    let mut pc_req = Request::builder()
+        .method("POST")
+        .uri("/api/party/create")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "filename": "private.mp4", "auth_mode": "qr" }).to_string()))
+        .unwrap();
+    pc_req.extensions_mut().insert(local_ip);
+    let pc_body = app.clone().oneshot(pc_req).await.unwrap().into_body().collect().await.unwrap().to_bytes();
+    let party: serde_json::Value = serde_json::from_slice(&pc_body).unwrap();
+    let pid = party["party_id"].as_str().unwrap();
+    let qr_tok = party["qr_token"].as_str().unwrap();
+    let hsec = party["host_secret"].as_str().unwrap();
+
+    let mut join_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/party/{pid}/join"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "qr_token": qr_tok }).to_string()))
+        .unwrap();
+    join_req.extensions_mut().insert(remote_ip);
+    let join_body = app.clone().oneshot(join_req).await.unwrap().into_body().collect().await.unwrap().to_bytes();
+    let vtok = serde_json::from_slice::<serde_json::Value>(&join_body).unwrap()["viewer_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let mut party_stream = Request::builder()
+        .uri(format!("/uploads/private.mp4?party={pid}"))
+        .header(header::COOKIE, format!("fastmojo_party_token={vtok}"))
+        .header(header::RANGE, "bytes=100-")
+        .body(Body::empty())
+        .unwrap();
+    party_stream.extensions_mut().insert(remote_ip);
+    let party_stream_resp = app.clone().oneshot(party_stream).await.unwrap();
+    assert_eq!(party_stream_resp.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(party_stream_resp.into_body().collect().await.unwrap().to_bytes().as_ref(), &media_bytes[100..128]);
+
+    // Host stops party -> remote stream access immediately returns 403
+    let mut stop_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/party/{pid}/control"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "host_secret": hsec, "action": "stop" }).to_string()))
+        .unwrap();
+    stop_req.extensions_mut().insert(local_ip);
+    assert_eq!(app.clone().oneshot(stop_req).await.unwrap().status(), StatusCode::OK);
+
+    let mut post_stop_stream = Request::builder()
+        .uri(format!("/uploads/private.mp4?party={pid}"))
+        .header(header::COOKIE, format!("fastmojo_party_token={vtok}"))
+        .body(Body::empty())
+        .unwrap();
+    post_stop_stream.extensions_mut().insert(remote_ip);
+    assert_eq!(app.clone().oneshot(post_stop_stream).await.unwrap().status(), StatusCode::FORBIDDEN);
 }

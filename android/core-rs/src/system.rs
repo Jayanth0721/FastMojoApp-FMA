@@ -34,11 +34,13 @@ pub struct AppStateInner {
     pub dirs: RwLock<WorkspaceDirs>,
     pub settings: RwLock<AppSettings>,
     pub projector_enabled: AtomicBool,
+    pub manual_projector_enabled: AtomicBool,
     pub keep_awake_active: AtomicBool,
     pub lan_lock_enabled: AtomicBool,
     pub events_tx: broadcast::Sender<String>,
     pub keep_awake_hook: KeepAwakeHook,
     pub local_ip: RwLock<String>,
+    pub parties: crate::party::PartyRegistry,
 }
 
 impl AppState {
@@ -57,11 +59,13 @@ impl AppState {
                 dirs: RwLock::new(dirs),
                 settings: RwLock::new(settings),
                 projector_enabled: AtomicBool::new(false),
+                manual_projector_enabled: AtomicBool::new(false),
                 keep_awake_active: AtomicBool::new(false),
                 lan_lock_enabled: AtomicBool::new(true),
                 events_tx,
                 keep_awake_hook: hook,
                 local_ip: RwLock::new("127.0.0.1".to_string()),
+                parties: crate::party::PartyRegistry::new(),
             }),
         })
     }
@@ -87,6 +91,26 @@ impl AppState {
         self.emit_event("projector", json!({ "enabled": enabled }));
     }
 
+    /// Recomputes keep-awake state from manual projector flag OR any active Movie Party projector.
+    pub fn sync_projector_keep_awake(&self) -> bool {
+        let needed = self.inner.manual_projector_enabled.load(Ordering::SeqCst)
+            || self.inner.parties.any_active_projector();
+        let current = self.inner.keep_awake_active.load(Ordering::SeqCst);
+        if needed != current {
+            self.set_projector_state(needed, true);
+        }
+        needed
+    }
+
+    /// Clears manual and Movie Party projector flags from native notification Stop without hook recursion.
+    pub fn clear_projector_from_native(&self) {
+        self.inner
+            .manual_projector_enabled
+            .store(false, Ordering::SeqCst);
+        self.inner.parties.clear_projector_modes();
+        self.set_projector_state(false, false);
+    }
+
     /// Checks whether a remote client IP is permitted to access arbitrary non-stream workspace routes.
     pub fn is_lan_full_access(&self) -> bool {
         if !self.inner.lan_lock_enabled.load(Ordering::Relaxed) {
@@ -100,7 +124,7 @@ impl AppState {
     }
 }
 
-fn unix_iso_now() -> String {
+pub(crate) fn unix_iso_now() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
@@ -355,9 +379,12 @@ pub async fn patch_settings(
 
 /// Reads Projector Mode / Keep-Awake status (`GET /api/system/projector`).
 pub async fn get_projector(State(state): State<AppState>) -> Json<Value> {
+    let manual = state.inner.manual_projector_enabled.load(Ordering::SeqCst);
+    let enabled = state.inner.projector_enabled.load(Ordering::SeqCst);
     Json(json!({
         "success": true,
-        "enabled": state.inner.projector_enabled.load(Ordering::SeqCst),
+        "enabled": enabled,
+        "manual_enabled": manual,
         "windows_supported": false,
         "keep_awake_active": state.inner.keep_awake_active.load(Ordering::SeqCst),
     }))
@@ -368,12 +395,17 @@ pub async fn toggle_projector(
     State(state): State<AppState>,
     Json(req): Json<ProjectorToggleRequest>,
 ) -> Json<Value> {
-    state.set_projector_state(req.enabled, true);
+    state
+        .inner
+        .manual_projector_enabled
+        .store(req.enabled, Ordering::SeqCst);
+    let needed = req.enabled || state.inner.parties.any_active_projector();
+    state.set_projector_state(needed, true);
     Json(json!({
         "success": true,
-        "enabled": req.enabled,
+        "enabled": needed,
         "windows_supported": false,
-        "keep_awake_active": req.enabled,
+        "keep_awake_active": needed,
     }))
 }
 

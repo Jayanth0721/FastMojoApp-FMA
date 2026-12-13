@@ -1,6 +1,9 @@
 //! FastMojoApp Android native core library entrypoint and JNI bindings.
 
 pub mod config;
+pub mod media;
+pub mod party;
+pub mod qr_svg;
 pub mod server;
 pub mod system;
 
@@ -46,9 +49,11 @@ pub fn start_local_server(
 
     let state = system::AppState::new(root_dir, web_dir, keep_awake_hook)
         .map_err(|e| format!("Workspace init error: {e}"))?;
-    let app = server::build_app(state.clone());
+    let state_for_srv = state.clone();
+    let app = server::build_app(state_for_srv);
     let (tx, rx) = oneshot::channel::<()>();
 
+    let state_for_port = state.clone();
     let port = runtime().block_on(async move {
         let listener = match tokio::net::TcpListener::bind(("0.0.0.0", preferred_port)).await {
             Ok(l) => l,
@@ -57,6 +62,7 @@ pub fn start_local_server(
                 .map_err(|e| format!("Bind failed: {e}"))?,
         };
         let bound_port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        state_for_port.inner.parties.set_default_port(bound_port);
         tokio::spawn(async move {
             let make_svc = app.into_make_service_with_connect_info::<SocketAddr>();
             let _ = axum::serve(listener, make_svc)
@@ -92,19 +98,31 @@ pub fn update_cached_lan_ip(ip: &str) {
 pub fn disable_projector_keep_awake() {
     if let Ok(guard) = slot().lock() {
         if let Some(srv) = guard.as_ref() {
-            srv.state.set_projector_state(false, false);
+            srv.state.clear_projector_from_native();
         }
     }
 }
 
 /// Stops the running embedded Axum server cleanly.
 pub fn stop_local_server() {
-    if let Ok(mut guard) = slot().lock() {
-        if let Some(mut srv) = guard.take() {
-            (srv.state.inner.keep_awake_hook)(false);
-            if let Some(tx) = srv.shutdown_tx.take() {
-                let _ = tx.send(());
-            }
+    let srv_opt = slot().lock().ok().and_then(|mut guard| guard.take());
+    if let Some(mut srv) = srv_opt {
+        srv.state
+            .inner
+            .manual_projector_enabled
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        srv.state.inner.parties.clear_projector_modes();
+        srv.state
+            .inner
+            .projector_enabled
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        srv.state
+            .inner
+            .keep_awake_active
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        (srv.state.inner.keep_awake_hook)(false);
+        if let Some(tx) = srv.shutdown_tx.take() {
+            let _ = tx.send(());
         }
     }
 }
