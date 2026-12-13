@@ -9,9 +9,11 @@ from fastapi import APIRouter, Body
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
+from backend.config import BASE_DIR
 import backend.config as cfg
 from backend.services.converter import get_converter_capabilities
 from backend.services.media import has_ffprobe, has_pillow
+from backend.services.party import detect_lan_ip, get_projector_status, set_manual_projector_mode
 from backend.services.pdf_studio import WIN_OCR_SCRIPT
 from backend.services.storage_db import (
     build_full_backup_zip,
@@ -31,6 +33,10 @@ class StorageUpdateRequest(BaseModel):
     create_missing: bool = True
     setup_completed: Optional[bool] = None
     permissions: Optional[dict[str, bool]] = None
+
+
+class ProjectorToggleRequest(BaseModel):
+    enabled: bool = True
 
 
 def _has_pdf_editor() -> bool:
@@ -56,6 +62,7 @@ def _build_health_payload() -> dict:
     return {
         "status": "ok",
         "version": "3.2.0",
+        "lan_ip": detect_lan_ip(),
         "features": ["media", "convert", "vault"],
         "capabilities": {
             **get_converter_capabilities(),
@@ -147,3 +154,13 @@ async def sse_events() -> StreamingResponse:
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.get("/api/system/projector")
+def get_projector_state() -> dict[str, Any]:
+    return get_projector_status()
+
+
+@router.post("/api/system/projector")
+def toggle_projector_state(req: ProjectorToggleRequest) -> dict[str, Any]:
+    return set_manual_projector_mode(req.enabled)

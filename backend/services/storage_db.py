@@ -22,10 +22,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "ollama_model": "llama3.2",
     "media_language": "",
     "app_rating": 0,
+    "lan_full_access": False,
 }
 
 _DB_LOCK = threading.Lock()
-_SUBSCRIBERS: set[asyncio.Queue[str]] = set()
+_SUBSCRIBERS: set[tuple[asyncio.AbstractEventLoop | None, asyncio.Queue[str]]] = set()
 _SUB_LOCK = threading.Lock()
 DB_DIR = cfg.BASE_DIR
 
@@ -88,37 +89,68 @@ def update_settings(patch: dict[str, Any]) -> dict[str, Any]:
 
 
 def publish_event(event_type: str, data: dict[str, Any] | None = None) -> None:
-    """Broadcast a JSON event to connected SSE subscribers."""
+    """Broadcast a JSON event thread-safely to connected SSE subscribers."""
     payload = json.dumps({
         "type": event_type,
         "ts": datetime.now(timezone.utc).isoformat(),
         "data": data or {},
     })
+
+    def _safe_put(q: asyncio.Queue[str], msg: str) -> None:
+        try:
+            q.put_nowait(msg)
+        except asyncio.QueueFull:
+            pass
+
     with _SUB_LOCK:
-        for q in list(_SUBSCRIBERS):
-            try:
-                q.put_nowait(payload)
-            except asyncio.QueueFull:
-                pass
+        for loop, q in list(_SUBSCRIBERS):
+            if loop is not None and not loop.is_closed():
+                try:
+                    loop.call_soon_threadsafe(_safe_put, q, payload)
+                    continue
+                except RuntimeError:
+                    pass
+            _safe_put(q, payload)
 
 
-async def subscribe_events() -> AsyncIterator[str]:
-    """Yield SSE-formatted event frames with periodic keepalive comments."""
+async def subscribe_events(
+    event_type_filter: str | None = None,
+    initial_data: dict[str, Any] | None = None,
+) -> AsyncIterator[str]:
+    """Yield SSE-formatted event frames with optional type filtering and initial snapshot."""
     queue: asyncio.Queue[str] = asyncio.Queue(maxsize=64)
-    with _SUB_LOCK:
-        _SUBSCRIBERS.add(queue)
     try:
-        hello = json.dumps({"type": "connected", "ts": datetime.now(timezone.utc).isoformat()})
+        loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    entry = (loop, queue)
+    with _SUB_LOCK:
+        _SUBSCRIBERS.add(entry)
+    try:
+        hello_payload: dict[str, Any] = {
+            "type": event_type_filter or "connected",
+            "ts": datetime.now(timezone.utc).isoformat(),
+        }
+        if initial_data is not None:
+            hello_payload["data"] = initial_data
+        hello = json.dumps(hello_payload)
         yield f"event: connected\ndata: {hello}\n\n"
         while True:
             try:
-                msg = await asyncio.wait_for(queue.get(), timeout=20.0)
+                msg = await asyncio.wait_for(queue.get(), timeout=15.0)
+                if event_type_filter:
+                    try:
+                        parsed = json.loads(msg)
+                        if parsed.get("type") != event_type_filter:
+                            continue
+                    except Exception:
+                        continue
                 yield f"event: update\ndata: {msg}\n\n"
             except asyncio.TimeoutError:
                 yield ": keepalive\n\n"
     finally:
         with _SUB_LOCK:
-            _SUBSCRIBERS.discard(queue)
+            _SUBSCRIBERS.discard(entry)
 
 
 def build_full_backup_zip() -> bytes:

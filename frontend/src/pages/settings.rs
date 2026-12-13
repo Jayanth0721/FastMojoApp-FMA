@@ -28,6 +28,7 @@ pub fn Settings() -> Element {
     let mut ollama_url = use_signal(|| "http://127.0.0.1:11434".to_string());
     let mut ollama_model = use_signal(|| "llama3.2".to_string());
     let mut media_language = use_signal(String::new);
+    let mut lan_full_access = use_signal(|| false);
     let mut app_rating = use_signal(|| 0u8);
     let mut saving_prefs = use_signal(|| false);
     let backup_url = api.backup_export_url();
@@ -51,6 +52,7 @@ pub fn Settings() -> Element {
                         ollama_model.set(s.ollama_model);
                     }
                     media_language.set(s.media_language);
+                    lan_full_access.set(s.lan_full_access);
                     app_rating.set(s.app_rating);
                 }
             });
@@ -500,6 +502,17 @@ pub fn Settings() -> Element {
                                 option { value: "zho", "Chinese (zho)" }
                             }
                         }
+                        div { class: "setting-row",
+                            div {
+                                strong { "Allow Full Workspace Over Wi-Fi / LAN" }
+                                p { class: "muted", "Off (recommended on Desktop): Wi-Fi guests can access only shared Wireless Cast & Movie Party streams, keeping Vault, Convert, and Settings private on this PC." }
+                            }
+                            button {
+                                class: if lan_full_access() { "button primary sm" } else { "button secondary sm" },
+                                onclick: move |_| lan_full_access.set(!lan_full_access()),
+                                if lan_full_access() { "Full LAN Open" } else { "Stream / Party Only" }
+                            }
+                        }
                         div { style: "display: flex; justify-content: flex-end;",
                             button {
                                 class: "button secondary sm",
@@ -513,6 +526,7 @@ pub fn Settings() -> Element {
                                             "ollama_url": ollama_url(),
                                             "ollama_model": ollama_model(),
                                             "media_language": media_language(),
+                                            "lan_full_access": lan_full_access(),
                                         });
                                         saving_prefs.set(true);
                                         spawn(async move {
@@ -603,15 +617,15 @@ pub fn Settings() -> Element {
                     div { class: "about-grid", style: "display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-top: 14px;",
                         div { class: "diag-item",
                             span { class: "diag-label", "User Interface" }
-                            span { style: "font-size: 0.88rem; font-weight: 600; color: var(--text-primary);", "Dioxus 0.6 (Rust / WASM)" }
+                            span { style: "font-size: 0.88rem; font-weight: 600; color: var(--text-primary);", "Dioxus 0.7 (Rust / WASM)" }
                         }
                         div { class: "diag-item",
                             span { class: "diag-label", "Backend Engine" }
                             span { style: "font-size: 0.88rem; font-weight: 600; color: var(--text-primary);", "FastAPI (Async Python 3.12)" }
                         }
                         div { class: "diag-item",
-                            span { class: "diag-label", "Media Playback" }
-                            span { style: "font-size: 0.88rem; font-weight: 600; color: var(--text-primary);", "0-Transcode Bit-for-Bit GPU Direct" }
+                            span { class: "diag-label", "Media & Movie Party" }
+                            span { style: "font-size: 0.88rem; font-weight: 600; color: var(--text-primary);", "0-Auth Wireless Cast + 5-Min QR/OTP Sync Party + Projector Mode" }
                         }
                         div { class: "diag-item",
                             span { class: "diag-label", "Converter Core" }
@@ -622,8 +636,8 @@ pub fn Settings() -> Element {
                             span { style: "font-size: 0.88rem; font-weight: 600; color: var(--text-primary);", "1.43:1 IMAX, 16:9, 21:9, 4:3" }
                         }
                         div { class: "diag-item",
-                            span { class: "diag-label", "Privacy Pledge" }
-                            span { style: "font-size: 0.88rem; font-weight: 600; color: var(--accent-emerald);", "100% Local & Offline • 0 Cloud Leak" }
+                            span { class: "diag-label", "Privacy & Offline UX" }
+                            span { style: "font-size: 0.88rem; font-weight: 600; color: var(--accent-emerald);", "100% Local LAN • Interactive Lost-at-Sea Fallback" }
                         }
                     }
 

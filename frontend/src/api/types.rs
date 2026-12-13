@@ -256,7 +256,6 @@ pub struct CloudImportResponse {
     pub message: Option<String>,
 }
 
-
 // ==========================================
 // File & PDF Studio Types
 // ==========================================
@@ -691,6 +690,108 @@ pub struct AppSettings {
     pub media_language: String,
     #[serde(default)]
     pub app_rating: u8,
+    #[serde(default)]
+    pub lan_full_access: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct NormalStreamEnableResponse {
+    pub success: bool,
+    pub filename: String,
+    pub lan_ip: String,
+    pub watch_url: String,
+    pub stream_url: String,
+    pub qr_svg: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WatchStreamInfo {
+    pub filename: String,
+    pub stream_url: String,
+    pub watch_url: String,
+    pub lan_ip: String,
+    #[serde(default)]
+    pub auth_required: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PartySyncState {
+    pub party_id: String,
+    pub filename: String,
+    #[serde(default)]
+    pub auth_mode: String,
+    pub is_playing: bool,
+    pub position_sec: f64,
+    #[serde(default)]
+    pub playback_rate: f64,
+    #[serde(default)]
+    pub duration_sec: f64,
+    #[serde(default)]
+    pub audio_track: usize,
+    #[serde(default)]
+    pub projector_mode: bool,
+    #[serde(default)]
+    pub stopped: bool,
+    #[serde(default)]
+    pub expires_in_sec: i64,
+    #[serde(default)]
+    pub viewer_count: usize,
+    #[serde(default)]
+    pub server_ts: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PartyCreateResponse {
+    pub success: bool,
+    pub party_id: String,
+    pub filename: String,
+    pub auth_mode: String,
+    pub otp: String,
+    pub qr_token: String,
+    pub host_secret: String,
+    pub join_url: String,
+    pub qr_url: String,
+    pub otp_url: String,
+    pub qr_svg: String,
+    pub expires_at: f64,
+    pub expires_in_sec: i64,
+    pub lan_ip: String,
+    pub projector_mode: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PartyPublicInfo {
+    pub party_id: String,
+    pub filename: String,
+    pub auth_mode: String,
+    pub stopped: bool,
+    pub join_open: bool,
+    pub expires_in_sec: i64,
+    pub authorized: bool,
+    pub stream_url: String,
+    #[serde(default)]
+    pub sync: Option<PartySyncState>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PartyJoinResponse {
+    pub success: bool,
+    pub viewer_token: String,
+    pub party_id: String,
+    pub filename: String,
+    pub stream_url: String,
+    pub sync: PartySyncState,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProjectorStateResponse {
+    #[serde(default)]
+    pub success: bool,
+    pub enabled: bool,
+    #[serde(default)]
+    pub windows_supported: bool,
+    #[serde(default)]
+    pub keep_awake_active: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

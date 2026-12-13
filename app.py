@@ -1,5 +1,7 @@
 """FastMojoApp FastAPI application entrypoint."""
 
+import os
+
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -14,6 +16,7 @@ from backend.config import (
     safe_resolve,
 )
 from backend.routers import cloud, convert, media, pdf, system, vault
+from backend.services.storage_db import get_settings
 
 ensure_directories()
 
@@ -22,11 +25,57 @@ app = FastAPI(title="FastMojoApp", version="3.2.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    allow_origin_regex=(
+        r"^https?://(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|"
+        r"192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+|[\w-]+\.local)(:\d+)?$"
+    ),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def desktop_lan_stream_guard(request: Request, call_next):
+    """Restrict remote Wi-Fi clients to stream/party routes when launched via desktop.py."""
+    if os.environ.get("FASTMOJO_DESKTOP_LAN_LOCK") == "1" and not get_settings().get("lan_full_access", False):
+        client_host = request.client.host if request.client else ""
+        if client_host not in ("127.0.0.1", "::1", "localhost", "testclient", ""):
+            path = request.url.path or "/"
+            if path in ("/health", "/api/health"):
+                return JSONResponse({
+                    "status": "ok",
+                    "version": "3.2.0",
+                    "lan_locked": True,
+                    "features": ["stream"],
+                    "capabilities": {},
+                    "storage": {"setup_completed": True, "permissions": {}},
+                })
+            allowed_prefixes = (
+                "/watch/",
+                "/party/",
+                "/api/watch/",
+                "/api/party/",
+                "/uploads/",
+                "/assets/",
+                "/static/",
+                "/wasm/",
+            )
+            allowed_exact = ("/sw.js", "/favicon.ico")
+            if not (path in allowed_exact or any(path.startswith(pfx) for pfx in allowed_prefixes)):
+                if path.startswith("/api/"):
+                    return JSONResponse(
+                        {"detail": "Workspace routes are locked to the local desktop PC. Use /watch or /party links."},
+                        status_code=403,
+                    )
+                for p in (
+                    DIOXUS_WEB_DIR / "assets" / "offline.html",
+                    BASE_DIR / "frontend" / "assets" / "offline.html",
+                ):
+                    if p.exists():
+                        return FileResponse(p, media_type="text/html", status_code=403)
+                return JSONResponse({"detail": "Stream access only"}, status_code=403)
+    return await call_next(request)
 
 app.include_router(system.router)
 app.include_router(media.router)

@@ -7,6 +7,7 @@ mod pdf_workbench;
 mod settings;
 mod tutorial;
 mod vault;
+mod watch_party;
 
 pub use convert::Convert;
 pub use home::Home;
@@ -15,3 +16,4 @@ pub use not_found::{LostAtSeaView, NotFound};
 pub use settings::Settings;
 pub use tutorial::Tutorial;
 pub use vault::Vault;
+pub use watch_party::{MoviePartyView, WatchStream};

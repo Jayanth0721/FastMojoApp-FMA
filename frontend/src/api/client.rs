@@ -61,7 +61,10 @@ impl ApiClient {
     }
 
     pub async fn get_media_tracks(&self, filename: &str) -> Result<Vec<MediaAudioTrack>, String> {
-        let url = self.url(&format!("/api/media/tracks/{}", encode_uri_component(filename)));
+        let url = self.url(&format!(
+            "/api/media/tracks/{}",
+            encode_uri_component(filename)
+        ));
         let resp = self
             .client
             .get(url)
@@ -71,8 +74,10 @@ impl ApiClient {
         if !resp.status().is_success() {
             return Err(format!("HTTP error: {}", resp.status()));
         }
-        let parsed: MediaTracksResponse =
-            resp.json().await.map_err(|e| format!("JSON parse error: {e}"))?;
+        let parsed: MediaTracksResponse = resp
+            .json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))?;
         Ok(parsed.tracks)
     }
 
@@ -115,7 +120,10 @@ impl ApiClient {
             .map_err(|e| format!("Network error: {e}"))?;
 
         if !resp.status().is_success() {
-            let err_txt = resp.text().await.unwrap_or_else(|_| "Storage update failed".to_string());
+            let err_txt = resp
+                .text()
+                .await
+                .unwrap_or_else(|_| "Storage update failed".to_string());
             return Err(err_txt);
         }
 
@@ -178,43 +186,44 @@ impl ApiClient {
             .map_err(|e| format!("JSON parse error: {e}"))
     }
 
-#[cfg(target_arch = "wasm32")]
-async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<String, String> {
-    use wasm_bindgen::JsCast;
-    use wasm_bindgen_futures::JsFuture;
-    use web_sys::{Request, RequestInit, RequestMode, Response};
+    #[cfg(target_arch = "wasm32")]
+    async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<String, String> {
+        use wasm_bindgen::JsCast;
+        use wasm_bindgen_futures::JsFuture;
+        use web_sys::{Request, RequestInit, RequestMode, Response};
 
-    let window = web_sys::window().ok_or("No browser window available")?;
-    let opts = RequestInit::new();
-    opts.set_method("POST");
-    opts.set_body(form_data);
-    opts.set_mode(RequestMode::Cors);
+        let window = web_sys::window().ok_or("No browser window available")?;
+        let opts = RequestInit::new();
+        opts.set_method("POST");
+        opts.set_body(form_data);
+        opts.set_mode(RequestMode::Cors);
 
-    let request = Request::new_with_str_and_init(url, &opts)
-        .map_err(|e| format!("Failed to create request: {e:?}"))?;
+        let request = Request::new_with_str_and_init(url, &opts)
+            .map_err(|e| format!("Failed to create request: {e:?}"))?;
 
-    let resp_val = JsFuture::from(window.fetch_with_request(&request))
+        let resp_val = JsFuture::from(window.fetch_with_request(&request))
+            .await
+            .map_err(|e| format!("Network error: {e:?}"))?;
+
+        let resp: Response = resp_val
+            .dyn_into()
+            .map_err(|e| format!("Failed to parse response: {e:?}"))?;
+
+        if !resp.ok() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+
+        let text_val = JsFuture::from(
+            resp.text()
+                .map_err(|e| format!("Failed reading response text: {e:?}"))?,
+        )
         .await
-        .map_err(|e| format!("Network error: {e:?}"))?;
+        .map_err(|e| format!("Failed reading text: {e:?}"))?;
 
-    let resp: Response = resp_val
-        .dyn_into()
-        .map_err(|e| format!("Failed to parse response: {e:?}"))?;
-
-    if !resp.ok() {
-        return Err(format!("HTTP error: {}", resp.status()));
+        text_val
+            .as_string()
+            .ok_or_else(|| "Response text was not a string".to_string())
     }
-
-    let text_val = JsFuture::from(
-        resp.text().map_err(|e| format!("Failed reading response text: {e:?}"))?,
-    )
-    .await
-    .map_err(|e| format!("Failed reading text: {e:?}"))?;
-
-    text_val
-        .as_string()
-        .ok_or_else(|| "Response text was not a string".to_string())
-}
 
     pub async fn upload_media_files(
         &self,
@@ -390,7 +399,8 @@ async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<Stri
         bytes: Vec<u8>,
         target_format: Option<String>,
     ) -> Result<ConvertResponse, String> {
-        self.convert_file_with_options(filename, bytes, target_format, None, None, None).await
+        self.convert_file_with_options(filename, bytes, target_format, None, None, None)
+            .await
     }
 
     pub async fn list_converted(&self) -> Result<ConvertListResponse, String> {
@@ -642,10 +652,17 @@ async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<Stri
             .map_err(|e| format!("JSON parse error: {e}"))
     }
 
-    pub async fn browse_cloud(&self, provider: &str, path: &str) -> Result<CloudBrowseResponse, String> {
+    pub async fn browse_cloud(
+        &self,
+        provider: &str,
+        path: &str,
+    ) -> Result<CloudBrowseResponse, String> {
         let resp = self
             .client
-            .get(self.url(&format!("/api/cloud/browse/{provider}?path={}", encode_uri_component(path))))
+            .get(self.url(&format!(
+                "/api/cloud/browse/{provider}?path={}",
+                encode_uri_component(path)
+            )))
             .send()
             .await
             .map_err(|e| format!("Network error: {e}"))?;
@@ -659,7 +676,11 @@ async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<Stri
             .map_err(|e| format!("JSON parse error: {e}"))
     }
 
-    pub async fn import_cloud(&self, provider: &str, remote_path: &str) -> Result<CloudImportResponse, String> {
+    pub async fn import_cloud(
+        &self,
+        provider: &str,
+        remote_path: &str,
+    ) -> Result<CloudImportResponse, String> {
         let payload = serde_json::json!({
             "provider": provider,
             "remote_path": remote_path,
@@ -738,9 +759,17 @@ async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<Stri
         }
     }
 
-    pub async fn pdf_inspect(&self, filename: &str, bytes: Vec<u8>) -> Result<PdfInspectResponse, String> {
-        self.post_multipart("/api/pdf/inspect", vec![("file", filename.to_string(), bytes)], vec![])
-            .await
+    pub async fn pdf_inspect(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+    ) -> Result<PdfInspectResponse, String> {
+        self.post_multipart(
+            "/api/pdf/inspect",
+            vec![("file", filename.to_string(), bytes)],
+            vec![],
+        )
+        .await
     }
 
     pub async fn pdf_inspect_with_password(
@@ -766,11 +795,15 @@ async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<Stri
     ) -> Result<PdfOpResponse, String> {
         let files = images.into_iter().map(|(n, b)| ("files", n, b)).collect();
         let fields = vec![
-            ("scan_enhance", if scan_enhance { "true" } else { "false" }.to_string()),
+            (
+                "scan_enhance",
+                if scan_enhance { "true" } else { "false" }.to_string(),
+            ),
             ("page_size", page_size.to_string()),
             ("output_name", output_name.to_string()),
         ];
-        self.post_multipart("/api/pdf/images-to-pdf", files, fields).await
+        self.post_multipart("/api/pdf/images-to-pdf", files, fields)
+            .await
     }
 
     pub async fn pdf_merge(
@@ -779,8 +812,12 @@ async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<Stri
         output_name: &str,
     ) -> Result<PdfOpResponse, String> {
         let files = pdfs.into_iter().map(|(n, b)| ("files", n, b)).collect();
-        self.post_multipart("/api/pdf/merge", files, vec![("output_name", output_name.to_string())])
-            .await
+        self.post_multipart(
+            "/api/pdf/merge",
+            files,
+            vec![("output_name", output_name.to_string())],
+        )
+        .await
     }
 
     pub async fn pdf_organize(
@@ -853,13 +890,17 @@ async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<Stri
             ("y_pct", y_pct.to_string()),
             ("width_pct", width_pct.to_string()),
             ("caption", caption.to_string()),
-            ("remove_white_bg", if remove_white_bg { "true" } else { "false" }.to_string()),
+            (
+                "remove_white_bg",
+                if remove_white_bg { "true" } else { "false" }.to_string(),
+            ),
             ("output_name", output_name.to_string()),
         ];
         if let Some(sig) = signature_data_url {
             fields.push(("signature_data_url", sig));
         }
-        self.post_multipart("/api/pdf/stamp-image", files, fields).await
+        self.post_multipart("/api/pdf/stamp-image", files, fields)
+            .await
     }
 
     pub async fn pdf_annotate_text(
@@ -885,7 +926,10 @@ async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<Stri
                 ("y_pct", y_pct.to_string()),
                 ("font_size", font_size.to_string()),
                 ("color_hex", color_hex.to_string()),
-                ("whiteout_bg", if whiteout_bg { "true" } else { "false" }.to_string()),
+                (
+                    "whiteout_bg",
+                    if whiteout_bg { "true" } else { "false" }.to_string(),
+                ),
                 ("output_name", output_name.to_string()),
             ],
         )
@@ -974,8 +1018,14 @@ async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<Stri
                 ("subject", subject.to_string()),
                 ("current_password", current_password.to_string()),
                 ("new_password", new_password.to_string()),
-                ("remove_password", if remove_password { "true" } else { "false" }.to_string()),
-                ("clean_rewrite", if clean_rewrite { "true" } else { "false" }.to_string()),
+                (
+                    "remove_password",
+                    if remove_password { "true" } else { "false" }.to_string(),
+                ),
+                (
+                    "clean_rewrite",
+                    if clean_rewrite { "true" } else { "false" }.to_string(),
+                ),
                 ("output_name", output_name.to_string()),
             ],
         )
@@ -1123,7 +1173,8 @@ async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<Stri
         password: &str,
         output_name: &str,
     ) -> Result<PdfOpResponse, String> {
-        let fill_json = serde_json::to_string(fill_values).map_err(|e| format!("JSON error: {e}"))?;
+        let fill_json =
+            serde_json::to_string(fill_values).map_err(|e| format!("JSON error: {e}"))?;
         let new_json = serde_json::to_string(new_fields).map_err(|e| format!("JSON error: {e}"))?;
         self.post_multipart(
             "/api/pdf/forms/apply",
@@ -1131,7 +1182,10 @@ async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<Stri
             vec![
                 ("fill_values_json", fill_json),
                 ("new_fields_json", new_json),
-                ("flatten", if flatten { "true" } else { "false" }.to_string()),
+                (
+                    "flatten",
+                    if flatten { "true" } else { "false" }.to_string(),
+                ),
                 ("password", password.to_string()),
                 ("output_name", output_name.to_string()),
             ],
@@ -1169,7 +1223,10 @@ async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<Stri
         .await
     }
 
-    pub async fn convert_job_status(&self, job_id: &str) -> Result<ConvertJobStatusResponse, String> {
+    pub async fn convert_job_status(
+        &self,
+        job_id: &str,
+    ) -> Result<ConvertJobStatusResponse, String> {
         let resp = self
             .client
             .get(self.url(&format!(
@@ -1187,7 +1244,10 @@ async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<Stri
             .map_err(|e| format!("JSON parse error: {e}"))
     }
 
-    pub async fn convert_cancel_job(&self, job_id: &str) -> Result<ConvertJobStatusResponse, String> {
+    pub async fn convert_cancel_job(
+        &self,
+        job_id: &str,
+    ) -> Result<ConvertJobStatusResponse, String> {
         let resp = self
             .client
             .post(self.url(&format!(
@@ -1286,7 +1346,10 @@ async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<Stri
             "/api/pdf/standards",
             vec![("file", filename.to_string(), bytes)],
             vec![
-                ("fix_issues", if fix_issues { "true" } else { "false" }.to_string()),
+                (
+                    "fix_issues",
+                    if fix_issues { "true" } else { "false" }.to_string(),
+                ),
                 ("password", password.to_string()),
                 ("output_name", output_name.to_string()),
             ],
@@ -1367,7 +1430,10 @@ async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<Stri
             .await
             .map_err(|e| format!("Network error: {e}"))?;
         if !resp.status().is_success() {
-            let err_txt = resp.text().await.unwrap_or_else(|_| "Snapshot restore failed".to_string());
+            let err_txt = resp
+                .text()
+                .await
+                .unwrap_or_else(|_| "Snapshot restore failed".to_string());
             return Err(err_txt);
         }
         resp.json()
@@ -1397,7 +1463,9 @@ async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<Stri
         if !resp.status().is_success() {
             return Err(format!("HTTP error: {}", resp.status()));
         }
-        resp.json().await.map_err(|e| format!("JSON parse error: {e}"))
+        resp.json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
     }
 
     pub async fn patch_settings(&self, patch: &serde_json::Value) -> Result<AppSettings, String> {
@@ -1411,8 +1479,10 @@ async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<Stri
         if !resp.status().is_success() {
             return Err(format!("HTTP error: {}", resp.status()));
         }
-        let parsed: AppSettingsPatchResponse =
-            resp.json().await.map_err(|e| format!("JSON parse error: {e}"))?;
+        let parsed: AppSettingsPatchResponse = resp
+            .json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))?;
         Ok(parsed.settings)
     }
 
@@ -1426,8 +1496,10 @@ async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<Stri
         if !resp.status().is_success() {
             return Err(format!("HTTP error: {}", resp.status()));
         }
-        let parsed: VaultTagsResponse =
-            resp.json().await.map_err(|e| format!("JSON parse error: {e}"))?;
+        let parsed: VaultTagsResponse = resp
+            .json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))?;
         Ok(parsed.tags)
     }
 
@@ -1442,7 +1514,9 @@ async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<Stri
         if !resp.status().is_success() {
             return Err(format!("HTTP error: {}", resp.status()));
         }
-        resp.json().await.map_err(|e| format!("JSON parse error: {e}"))
+        resp.json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
     }
 
     pub async fn list_vault_templates(&self) -> Result<Vec<VaultTemplateItem>, String> {
@@ -1455,8 +1529,10 @@ async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<Stri
         if !resp.status().is_success() {
             return Err(format!("HTTP error: {}", resp.status()));
         }
-        let parsed: VaultTemplatesResponse =
-            resp.json().await.map_err(|e| format!("JSON parse error: {e}"))?;
+        let parsed: VaultTemplatesResponse = resp
+            .json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))?;
         Ok(parsed.templates)
     }
 
@@ -1469,14 +1545,20 @@ async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<Stri
         let resp = self
             .client
             .post(self.url("/api/vault/templates/apply"))
-            .form(&[("templateId", template_id), ("title", title), ("path", path)])
+            .form(&[
+                ("templateId", template_id),
+                ("title", title),
+                ("path", path),
+            ])
             .send()
             .await
             .map_err(|e| format!("Network error: {e}"))?;
         if !resp.status().is_success() {
             return Err(format!("HTTP error: {}", resp.status()));
         }
-        resp.json().await.map_err(|e| format!("JSON parse error: {e}"))
+        resp.json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
     }
 
     pub async fn import_vault_bundle(
@@ -1508,7 +1590,255 @@ async fn wasm_post_form(url: &str, form_data: &web_sys::FormData) -> Result<Stri
         if !resp.status().is_success() {
             return Err(format!("HTTP error: {}", resp.status()));
         }
-        resp.json().await.map_err(|e| format!("JSON parse error: {e}"))
+        resp.json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    // ---- Normal Wireless Streaming, Movie Party & Projector Mode ----
+
+    pub async fn enable_normal_stream(
+        &self,
+        filename: &str,
+    ) -> Result<NormalStreamEnableResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/stream/normal/enable"))
+            .json(&serde_json::json!({ "filename": filename }))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn disable_normal_stream(&self, filename: &str) -> Result<(), String> {
+        let _ = self
+            .client
+            .post(self.url("/api/stream/normal/disable"))
+            .json(&serde_json::json!({ "filename": filename }))
+            .send()
+            .await;
+        Ok(())
+    }
+
+    pub async fn get_watch_stream(&self, filename: &str) -> Result<WatchStreamInfo, String> {
+        let resp = self
+            .client
+            .get(self.url(&format!("/api/watch/{}", encode_uri_component(filename))))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let msg = resp.text().await.unwrap_or_default();
+            return Err(format!("{status}: {msg}"));
+        }
+        resp.json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn create_party(
+        &self,
+        filename: &str,
+        auth_mode: &str,
+        position_sec: f64,
+        is_playing: bool,
+        duration_sec: f64,
+        audio_track: usize,
+        projector_mode: bool,
+    ) -> Result<PartyCreateResponse, String> {
+        let body = serde_json::json!({
+            "filename": filename,
+            "auth_mode": auth_mode,
+            "position_sec": position_sec,
+            "is_playing": is_playing,
+            "duration_sec": duration_sec,
+            "audio_track": audio_track,
+            "projector_mode": projector_mode,
+        });
+        let resp = self
+            .client
+            .post(self.url("/api/party/create"))
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn get_party_info(&self, party_id: &str) -> Result<PartyPublicInfo, String> {
+        let resp = self
+            .client
+            .get(self.url(&format!(
+                "/api/party/{}/info",
+                encode_uri_component(party_id)
+            )))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let msg = resp.text().await.unwrap_or_default();
+            return Err(format!("{status}: {msg}"));
+        }
+        resp.json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn join_party(
+        &self,
+        party_id: &str,
+        otp: &str,
+        qr_token: &str,
+    ) -> Result<PartyJoinResponse, String> {
+        let body = serde_json::json!({
+            "otp": otp,
+            "qr_token": qr_token,
+        });
+        let resp = self
+            .client
+            .post(self.url(&format!(
+                "/api/party/{}/join",
+                encode_uri_component(party_id)
+            )))
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let msg = resp.text().await.unwrap_or_default();
+            return Err(format!("{status}: {msg}"));
+        }
+        resp.json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn get_party_state(
+        &self,
+        party_id: &str,
+        host_secret: Option<&str>,
+    ) -> Result<PartySyncState, String> {
+        let mut path = format!("/api/party/{}/state", encode_uri_component(party_id));
+        if let Some(sec) = host_secret {
+            if !sec.is_empty() {
+                path.push_str(&format!("?host_secret={}", encode_uri_component(sec)));
+            }
+        }
+        let resp = self
+            .client
+            .get(self.url(&path))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn control_party(
+        &self,
+        party_id: &str,
+        host_secret: &str,
+        action: &str,
+        position_sec: Option<f64>,
+        playback_rate: Option<f64>,
+        audio_track: Option<usize>,
+        duration_sec: Option<f64>,
+        projector_mode: Option<bool>,
+        auth_mode: Option<&str>,
+    ) -> Result<PartySyncState, String> {
+        let mut body = serde_json::Map::new();
+        body.insert(
+            "host_secret".into(),
+            serde_json::Value::String(host_secret.to_string()),
+        );
+        body.insert(
+            "action".into(),
+            serde_json::Value::String(action.to_string()),
+        );
+        if let Some(p) = position_sec {
+            body.insert("position_sec".into(), serde_json::json!(p));
+        }
+        if let Some(r) = playback_rate {
+            body.insert("playback_rate".into(), serde_json::json!(r));
+        }
+        if let Some(a) = audio_track {
+            body.insert("audio_track".into(), serde_json::json!(a));
+        }
+        if let Some(d) = duration_sec {
+            body.insert("duration_sec".into(), serde_json::json!(d));
+        }
+        if let Some(pm) = projector_mode {
+            body.insert("projector_mode".into(), serde_json::json!(pm));
+        }
+        if let Some(am) = auth_mode {
+            body.insert(
+                "auth_mode".into(),
+                serde_json::Value::String(am.to_string()),
+            );
+        }
+        let resp = self
+            .client
+            .post(self.url(&format!(
+                "/api/party/{}/control",
+                encode_uri_component(party_id)
+            )))
+            .json(&serde_json::Value::Object(body))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub fn party_events_url(&self, party_id: &str, host_secret: Option<&str>) -> String {
+        let mut path = format!("/api/party/{}/events", encode_uri_component(party_id));
+        if let Some(sec) = host_secret {
+            if !sec.is_empty() {
+                path.push_str(&format!("?host_secret={}", encode_uri_component(sec)));
+            }
+        }
+        self.url(&path)
+    }
+
+    pub async fn set_projector_mode(
+        &self,
+        enabled: bool,
+    ) -> Result<ProjectorStateResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/system/projector"))
+            .json(&serde_json::json!({ "enabled": enabled }))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
     }
 }
 

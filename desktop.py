@@ -52,7 +52,7 @@ def start_server(port: int) -> None:
         sys.stdout = open(os.devnull, "w", encoding="utf-8")
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")
-    uvicorn.run(fastapi_app, host="127.0.0.1", port=port, log_level="warning", log_config=None)
+    uvicorn.run(fastapi_app, host="0.0.0.0", port=port, log_level="warning", log_config=None)
 
 
 def wait_for_server(port: int, timeout: float = 30.0) -> bool:
@@ -70,6 +70,7 @@ def wait_for_server(port: int, timeout: float = 30.0) -> bool:
 
 
 def main() -> None:
+    os.environ.setdefault("FASTMOJO_DESKTOP_LAN_LOCK", "1")
     port = get_preferred_port(8000)
     server_thread = threading.Thread(target=start_server, args=(port,), daemon=True)
     server_thread.start()
@@ -96,6 +97,13 @@ def main() -> None:
     except Exception as exc:
         print(f"PyWebView unavailable ({exc}); launching browser app window...", file=sys.stderr)
         _launch_app_window(url)
+    finally:
+        try:
+            from backend.services.party import set_manual_projector_mode
+
+            set_manual_projector_mode(False)
+        except Exception:
+            pass
 
 
 def _launch_app_window(url: str) -> None:

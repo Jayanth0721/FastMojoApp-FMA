@@ -54,7 +54,9 @@ FastMojoApp grew out of a simple goal: replace three separate everyday desktop t
 - **Scan & Image → PDF**: Combine multiple photos or document scans into a clean PDF with optional B&W/contrast enhancement.
 
 ### 2. Media Theatre & Photo Viewer
-- **Zero-Upload Direct Play**: Streams local videos, audio (`MP3`, `WAV`, `FLAC`, `OGG`, `M4A`, `MP4A`, `AAC`, `WMA`), and images straight from disk via `URL.createObjectURL` with HTTP `206 Partial Content` / `Accept-Ranges: bytes` support for server files.
+- **Zero-Upload Direct Play & Wireless Cast (No Auth)**: Streams local files straight from disk via `URL.createObjectURL` or server media via HTTP `206 Partial Content` byte-ranges (`0 GB` ISP internet used over home Wi-Fi). Open **Cast** in the video player for Chrome/Edge wireless TV casting (`RemotePlayback`) or an open `/watch/<file>` LAN QR link for phones/Smart TVs.
+- **Movie Party (5-Min QR / OTP Synced Watch Party + Projector Mode)**: Start a synchronized host-controlled **Movie Party** (`/party/<code>`) with a switchable **5-minute expiring QR Code or 6-digit OTP**, one-tap sharing via **WhatsApp**, **Telegram**, and **Arattai** (OS Share Sheet / invite copy), locked stream-only guest view (host owns Play/Pause/Seek; guests adjust local device volume + local pause and click YouTube-style **`● LIVE`** / **`-MM:SS`** catch-up), and **Projector Mode** (dims/mutes the host PC locally and keeps Windows awake until **Stop Streaming** is clicked).
+- **Unified Lost at Sea Error & Offline Experience**: Interactive Pure-Rust (`Dioxus WASM` + HTML5 offline fallback) **Lost at Sea** ocean/ice physics page displayed on `/404`, server disconnection, expired/stopped Movie Party links, or failed media streams.
 - **Theatre Video Player**: Click & drag timeline scrubbing with customizable seekbar themes (**Circle**, **Vertical Bar**, **F1 Car + Road**, **Bus**, or **Custom Photo/Sticker**), **Multi-Audio Language Track Switcher** with persisted default language preference, **Graphical Aspect Ratio Comparison View** (`Fit`, `Fill`, `1.43:1 IMAX`, `16:9`, `4:3`, `21:9`), centered rounded-box transport controls, categorized toolbar (`Audio & Subs`, `Playback`, `View`, `Tools`), HW/HW+/SW modes, Web Audio 5-band Equalizer + volume boost, lip-sync & subtitle offset/styling, screenshot capture, lossless FFmpeg clip trim, and kid Screen Lock.
 - **Windows 11–Style Photo Viewer**: Zoom, rotate, flip, vivid/mono/warm filters, slideshow, direct **Delete** inside the viewer, **Info (`i`) Drawer** (quick actions, inline file rename, formatted date/time, pixel dimensions, DPI/bit depth, copyable folder location), and **Share** dialog (Nearby/System Share, Copy Link, Copy Image bitmap, Email, New Tab, Download, send to File Studio).
 
@@ -66,7 +68,8 @@ FastMojoApp grew out of a simple goal: replace three separate everyday desktop t
 ### 4. Workspace Setup Wizard, Custom Storage & UI Shell
 - **Installer-Style Setup Wizard**: On first launch (or anytime from Settings), pick a custom destination folder via native OS folder browser, configure local module permissions, and auto-create `uploads/`, `converted/`, and `vault/`.
 - **Edit Storage Directories Live**: Change `Workspace Root`, `Uploads`, `Converted`, or `Vault` paths right inside **Settings** without restarting.
-- **Shell & Motion**: Fixed full-height sidebar navigation with collapse-to-fullscreen workspace expansion, dedicated Settings gear & menu-bar Refresh, `Inter` + `Plus Jakarta Sans` typography, Light/Dark themes, `Ctrl+K` Command Palette, and GPU-composited **Anime.js** choreography (`prefers-reduced-motion` aware).
+- **LAN Privacy Lock**: When launched on Windows Desktop (`desktop.py`), remote Wi-Fi guests can access only shared Wireless Cast & Movie Party streams while Vault, Converter, and Settings stay locked to localhost unless **Full LAN** is toggled on in Settings.
+- **Shell & Motion**: Fixed full-height sidebar navigation with collapse-to-fullscreen workspace expansion, dedicated Settings gear & menu-bar Refresh, `Inter` + `Plus Jakarta Sans` typography, Light / Dark / Flux themes, `Ctrl+K` Command Palette, and GPU-composited **Anime.js** choreography (`prefers-reduced-motion` aware).
 
 ### 5. Cloud & Home Server / NAS Integrations
 - Connect **CasaOS**, **TrueNAS**, **WebDAV**, or pre-configured **Google Drive** / **Dropbox** profiles, inspect status pings, and browse/import media cleanly over LAN.
@@ -153,20 +156,25 @@ FastMojoApp-FMA/
 │       ├── cloud.py             # WebDAV client & remote browse/import service
 │       ├── converter.py         # Multi-format document, image & FFmpeg media converter
 │       ├── media.py             # FFprobe / Pillow metadata inspection & range streaming
+│       ├── party.py             # Movie Party, auth-free LAN Cast & Windows Projector keep-awake
+│       ├── qr_svg.py            # Zero-dependency ISO QR Code SVG generator
 │       ├── pdf_studio.py        # ReportLab / pypdf / OCR document engine
 │       ├── _win_ocr.ps1         # Local Windows WinRT OCR bridge
 │       └── vault.py             # Vault tree, wikilinks, backlinks & quick notes storage
 ├── frontend/                    # Dioxus 0.7 Rust/WASM Frontend
 │   ├── Cargo.toml
 │   ├── assets/
-│   │   ├── app.css              # Design system, dark/light tokens & responsive layouts
+│   │   ├── app.css              # Design system, dark/light/flux tokens & responsive layouts
 │   │   ├── anime.min.js         # Vendored Anime.js v3.2.2 (offline)
 │   │   ├── motion.js            # Reduced-motion-aware choreography controller
+│   │   ├── offline.html         # Full-screen standalone Lost at Sea fallback
+│   │   ├── lost_at_sea.js       # Canvas2D physics engine for offline fallback
+│   │   ├── sw.js                # Service Worker cache
 │   │   └── logo.jpeg
 │   └── src/
 │       ├── api/                 # Typed reqwest/web-sys client & API models
 │       ├── components/          # AppShell, SetupWizardModal, Icons, Logo, ToastViewport
-│       └── pages/               # Home, Media, Convert, PdfWorkbenchPanel, PdfTools, Vault, Settings, Tutorial
+│       └── pages/               # Home, Media, WatchStream, MoviePartyView, Convert, PdfWorkbenchPanel, PdfTools, Vault, Settings, Tutorial, NotFound (LostAtSeaView)
 ├── tests/
 │   ├── test_app.py              # Core FastAPI integration & security tests
 │   └── test_pdf_studio.py       # End-to-end PDF Workbench, Stamp, Text, Security & OCR tests
@@ -201,24 +209,21 @@ FastMojoApp-FMA/
 
 ---
 
-## 📺 Android TV Connection, Installation & Screen Casting Guide
+## 📺 Wireless TV Cast, Movie Party & Projector Mode Guide
 
-### Option A — Connect Android TV Directly via Home Wi-Fi (Recommended)
-1. **Start FastMojoApp on your PC** listening on your local network:
-   ```bash
-   uv run uvicorn app:app --host 0.0.0.0 --port 8000
-   ```
-   *(If Windows Defender Firewall prompts, allow access on **Private Networks**.)*
-2. **Find your PC's local IP address** (run `ipconfig` in PowerShell → look for `IPv4 Address`, e.g. `192.168.1.25`).
-3. **On your Android TV**, install a TV web browser from the Google Play Store (**TV Bro** or **BrowseHere**).
-4. Open `http://192.168.1.25:8000` in the TV browser and bookmark it — you can now stream your movies, photos, and PDFs directly on your TV!
+### Option A — Normal Wireless Streaming (Zero Auth, 0 GB Internet on Wi-Fi)
+1. Open any server video in **Media Library** and click **Cast** inside the player toolbar.
+2. Either click **Wireless Nearby TV Picker** (`RemotePlayback` / Chromecast) or scan/open the zero-auth `http://<PC-IP>:8000/watch/<filename>` link in your Android TV browser (**TV Bro** / **BrowseHere**) or phone.
+3. Streaming stays 100% inside your home Wi-Fi router (`0 GB` ISP broadband data used).
 
-### Option B — Screen Casting from Laptop or Mobile to TV
-- **From Windows Laptop**:
-  - Press **`Win + K`** to cast your screen wirelessly to any Miracast-enabled TV, **or**
-  - Open FastMojoApp in **Chrome / Edge** → click **`⋮` → Cast, save, and share → Cast…** → select your Chromecast / Android TV.
-- **From Android Mobile**:
-  - Swipe down Quick Settings → tap **Cast / Smart View / Screen Cast** → choose your Android TV (or open FastMojoApp in Chrome and cast the tab).
+### Option B — Movie Party (5-Min QR / OTP + YouTube-Style LIVE Sync + Projector Mode)
+1. Click **Movie Party** in the video player, pick **QR Code** or **6-Digit OTP** (each join ticket stays valid for **5 minutes**), and optionally turn on **Projector Mode** so Windows stays awake silently while your local screen/audio dims.
+2. Share the party invite directly via **WhatsApp**, **Telegram**, **Arattai** (OS share sheet / clipboard), or **Copy Invite**.
+3. Guests open the stream-only `/party/<code>` player (Vault, Convert, and Settings remain hidden). Only the **Host** controls Play, Pause, and Seek; guests control their own device volume (plus optional local break pause) and click **`○ -MM:SS · LIVE`** anytime to snap straight back to the host's live timestamp. Click **Stop Streaming** to end the party and restore Windows sleep settings.
+
+### Option C — Full Screen Casting from Laptop or Mobile
+- **Windows Laptop**: Press **`Win + K`** for Miracast, or Chrome/Edge **`⋮ -> Cast…`**.
+- **Android Mobile**: Swipe Quick Settings -> **Cast / Smart View**, or cast from Chrome.
 
 ---
 

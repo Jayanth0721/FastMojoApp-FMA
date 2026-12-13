@@ -1,11 +1,54 @@
 use dioxus::prelude::*;
 
-use crate::api::types::MediaAudioTrack;
-use crate::api::{use_api_client, MediaFile, MediaListResponse};
+use crate::api::types::{MediaAudioTrack, NormalStreamEnableResponse, PartyCreateResponse};
+use crate::api::{use_api_client, ApiClient, MediaFile, MediaListResponse};
 use crate::app::{HandoffState, Route};
 use crate::components::blueprint::{BlueprintGraphic, BlueprintKind};
 use crate::components::icons::{Icon, IconKind};
 use crate::components::toast::use_toast;
+use crate::pages::LostAtSeaView;
+
+fn stop_active_streaming_session(
+    api: &ApiClient,
+    filename: &str,
+    active_party: Signal<Option<PartyCreateResponse>>,
+    normal_cast_info: Signal<Option<NormalStreamEnableResponse>>,
+    projector_mode: Signal<bool>,
+) {
+    let party_opt = active_party.peek().clone();
+    let norm_opt = normal_cast_info.peek().clone();
+    let proj_on = *projector_mode.peek();
+    let _ = document::eval(
+        "if (window.__fastmojo_host_sync_cleanup) window.__fastmojo_host_sync_cleanup();",
+    );
+    if party_opt.is_some() || norm_opt.is_some() || proj_on {
+        let api = api.clone();
+        let fn_c = filename.to_string();
+        spawn(async move {
+            if let Some(p) = party_opt {
+                let _ = api
+                    .control_party(
+                        &p.party_id,
+                        &p.host_secret,
+                        "stop",
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some(false),
+                        None,
+                    )
+                    .await;
+            }
+            if norm_opt.is_some() {
+                let _ = api.disable_normal_stream(&fn_c).await;
+            }
+            if proj_on {
+                let _ = api.set_projector_mode(false).await;
+            }
+        });
+    }
+}
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct ActivePlayItem {
@@ -257,7 +300,9 @@ pub fn Media() -> Element {
 
     // Sort entries
     match *sort_by.read() {
-        SortBy::Name => all_entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+        SortBy::Name => {
+            all_entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        }
         SortBy::SizeDesc => all_entries.sort_by(|a, b| b.size.cmp(&a.size)),
         SortBy::Type => all_entries.sort_by_key(|e| category_rank(e.category)),
     }
@@ -1348,7 +1393,12 @@ pub fn Media() -> Element {
 }
 
 #[component]
-fn FilterTab(label: &'static str, count: usize, active: bool, onclick: EventHandler<MouseEvent>) -> Element {
+fn FilterTab(
+    label: &'static str,
+    count: usize,
+    active: bool,
+    onclick: EventHandler<MouseEvent>,
+) -> Element {
     rsx! {
         button {
             class: if active { "filter-tab active" } else { "filter-tab" },
@@ -1412,7 +1462,8 @@ fn MediaPlayerModal(
     let ext = filename.rsplit('.').next().unwrap_or("").to_lowercase();
     let is_video =
         ["mp4", "avi", "mkv", "mov", "webm", "flv", "wmv", "m4v"].contains(&ext.as_str());
-    let is_audio = ["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac", "wma"].contains(&ext.as_str());
+    let is_audio =
+        ["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac", "wma"].contains(&ext.as_str());
     let is_image =
         ["jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "tiff"].contains(&ext.as_str());
 
@@ -1428,7 +1479,10 @@ fn MediaPlayerModal(
     let mut night_mode = use_signal(|| false);
     let mut loop_mode = use_signal(|| false);
     let mut is_muted = use_signal(|| false);
-    let size_badge_text = item.size.map(format_file_size).unwrap_or_else(|| "Local File".to_string());
+    let size_badge_text = item
+        .size
+        .map(format_file_size)
+        .unwrap_or_else(|| "Local File".to_string());
     let ext_badge_text = ext.to_uppercase();
 
     // Audio Sync & Equalizer
@@ -1490,7 +1544,7 @@ fn MediaPlayerModal(
                         }
                     } catch (_) {
                         dioxus.send('');
-                    }"
+                    }",
                 );
                 if let Ok(frame) = ev.recv::<String>().await {
                     aspect_frame_url.set(frame);
@@ -1518,6 +1572,17 @@ fn MediaPlayerModal(
     let mut confirm_delete = use_signal(|| false);
     let mut share_feedback = use_signal(|| None::<String>);
 
+    // Streaming Error -> Lost at Sea Fallback + Wireless Cast + Movie Party + Projector Mode
+    let mut media_error = use_signal(|| None::<String>);
+    let mut normal_cast_info = use_signal(|| None::<NormalStreamEnableResponse>);
+    let mut normal_cast_busy = use_signal(|| false);
+    let mut active_party = use_signal(|| None::<PartyCreateResponse>);
+    let mut party_auth_mode = use_signal(|| "qr".to_string());
+    let mut party_join_rem = use_signal(|| 300_i64);
+    let mut party_viewers = use_signal(|| 0_usize);
+    let mut party_busy = use_signal(|| false);
+    let mut projector_mode = use_signal(|| false);
+
     // Sync inspector fields whenever active item updates
     let mod_stamp_sec = item.modified;
     let init_dims = if let (Some(w), Some(h)) = (item.width, item.height) {
@@ -1527,47 +1592,53 @@ fn MediaPlayerModal(
     };
     let item_name_sync = filename.clone();
     let api_tracks = api.clone();
-    use_effect(use_reactive((&item_name_sync, &mod_stamp_sec), move |(cur_name, mod_sec)| {
-        rename_draft.set(cur_name.clone());
-        renaming_info.set(false);
-        confirm_delete.set(false);
-        share_feedback.set(None);
-        audio_tracks.set(Vec::new());
-        selected_audio_track.set(None);
-        if !is_local && is_video {
-            let api = api_tracks.clone();
-            let track_file = cur_name.clone();
-            spawn(async move {
-                let pref = match api.get_settings().await {
-                    Ok(s) => {
-                        preferred_language.set(s.media_language.clone());
-                        s.media_language
-                    }
-                    Err(_) => preferred_language.read().clone(),
-                };
-                if let Ok(tracks) = api.get_media_tracks(&track_file).await {
-                    let matched = match_preferred_audio_track(&tracks, &pref);
-                    if let Some(idx) = matched {
-                        if idx > 0 {
-                            selected_audio_track.set(Some(idx));
-                        } else {
+    use_effect(use_reactive(
+        (&item_name_sync, &mod_stamp_sec),
+        move |(cur_name, mod_sec)| {
+            rename_draft.set(cur_name.clone());
+            renaming_info.set(false);
+            confirm_delete.set(false);
+            share_feedback.set(None);
+            media_error.set(None);
+            normal_cast_info.set(None);
+            active_party.set(None);
+            projector_mode.set(false);
+            audio_tracks.set(Vec::new());
+            selected_audio_track.set(None);
+            if !is_local && is_video {
+                let api = api_tracks.clone();
+                let track_file = cur_name.clone();
+                spawn(async move {
+                    let pref = match api.get_settings().await {
+                        Ok(s) => {
+                            preferred_language.set(s.media_language.clone());
+                            s.media_language
+                        }
+                        Err(_) => preferred_language.read().clone(),
+                    };
+                    if let Ok(tracks) = api.get_media_tracks(&track_file).await {
+                        let matched = match_preferred_audio_track(&tracks, &pref);
+                        if let Some(idx) = matched {
+                            if idx > 0 {
+                                selected_audio_track.set(Some(idx));
+                            } else {
+                                selected_audio_track.set(Some(0));
+                            }
+                        } else if !tracks.is_empty() {
                             selected_audio_track.set(Some(0));
                         }
-                    } else if !tracks.is_empty() {
-                        selected_audio_track.set(Some(0));
+                        audio_tracks.set(tracks);
                     }
-                    audio_tracks.set(tracks);
-                }
-            });
-        }
-        if let Some(d) = init_dims.clone() {
-            photo_dims.set(d);
-        }
-        if let Some(sec) = mod_sec {
-            let mut date_sig = photo_date_str;
-            let mut time_sig = photo_time_str;
-            spawn(async move {
-                let mut ev = document::eval(&format!(
+                });
+            }
+            if let Some(d) = init_dims.clone() {
+                photo_dims.set(d);
+            }
+            if let Some(sec) = mod_sec {
+                let mut date_sig = photo_date_str;
+                let mut time_sig = photo_time_str;
+                spawn(async move {
+                    let mut ev = document::eval(&format!(
                     "let d = new Date({sec} * 1000);
                      if (!isNaN(d.getTime())) {{
                          let dateStr = d.toLocaleDateString(undefined, {{ day: 'numeric', month: 'long', year: 'numeric' }});
@@ -1575,32 +1646,35 @@ fn MediaPlayerModal(
                          dioxus.send(dateStr + '\\n' + timeStr);
                      }}"
                 ));
-                if let Ok(res) = ev.recv::<String>().await {
-                    let mut sp = res.splitn(2, '\n');
-                    date_sig.set(sp.next().unwrap_or("—").to_string());
-                    time_sig.set(sp.next().unwrap_or("").to_string());
-                }
-            });
-        } else {
-            photo_date_str.set("Session file".to_string());
-            photo_time_str.set(String::new());
-        }
-    }));
+                    if let Ok(res) = ev.recv::<String>().await {
+                        let mut sp = res.splitn(2, '\n');
+                        date_sig.set(sp.next().unwrap_or("—").to_string());
+                        time_sig.set(sp.next().unwrap_or("").to_string());
+                    }
+                });
+            } else {
+                photo_date_str.set("Session file".to_string());
+                photo_time_str.set(String::new());
+            }
+        },
+    ));
 
-    use_effect(move || {
-        match drawer() {
-            Some("info") => {
-                spawn(async move {
-                    let _ = document::eval("if (window.__fastmojo_motion) window.__fastmojo_motion.springDrawerRight();");
-                });
-            }
-            Some("share") => {
-                spawn(async move {
-                    let _ = document::eval("if (window.__fastmojo_motion) window.__fastmojo_motion.springShareModal();");
-                });
-            }
-            _ => {}
+    use_effect(move || match drawer() {
+        Some("info") => {
+            spawn(async move {
+                let _ = document::eval(
+                    "if (window.__fastmojo_motion) window.__fastmojo_motion.springDrawerRight();",
+                );
+            });
         }
+        Some("share") => {
+            spawn(async move {
+                let _ = document::eval(
+                    "if (window.__fastmojo_motion) window.__fastmojo_motion.springShareModal();",
+                );
+            });
+        }
+        _ => {}
     });
 
     let mut queue = use_signal(|| playlist.clone());
@@ -1612,13 +1686,13 @@ fn MediaPlayerModal(
     let prev_name = current_idx
         .and_then(|idx| idx.checked_sub(1))
         .and_then(|idx| queue.read().get(idx).cloned());
-    let next_name = current_idx
-        .and_then(|idx| queue.read().get(idx + 1).cloned());
+    let next_name = current_idx.and_then(|idx| queue.read().get(idx + 1).cloned());
 
     // Initialize Web Audio Engine (Gain 200%, DelayNode, BiquadFilter 5-Band EQ) on mount
     use_effect(move || {
         spawn(async move {
-            let _ = document::eval(r#"
+            let _ = document::eval(
+                r#"
                 window.__fastmojo_player = window.__fastmojo_player || {
                     audioCtx: null,
                     sourceNode: null,
@@ -1916,7 +1990,8 @@ fn MediaPlayerModal(
                     window.addEventListener('resize', updateFs);
                     updateFs();
                 }
-            "#);
+            "#,
+            );
         });
     });
 
@@ -1937,10 +2012,22 @@ fn MediaPlayerModal(
 
     let (video_object_fit, video_aspect_style) = match aspect_ratio().as_str() {
         "cover" => ("cover", "width: 100%; height: 100%;"),
-        "1.43" => ("fill", "aspect-ratio: 1.43 / 1; max-width: 100%; max-height: 100%; width: auto; height: auto;"),
-        "16:9" => ("fill", "aspect-ratio: 16 / 9; max-width: 100%; max-height: 100%; width: auto; height: auto;"),
-        "4:3" => ("fill", "aspect-ratio: 4 / 3; max-width: 100%; max-height: 100%; width: auto; height: auto;"),
-        "21:9" => ("fill", "aspect-ratio: 21 / 9; max-width: 100%; max-height: 100%; width: auto; height: auto;"),
+        "1.43" => (
+            "fill",
+            "aspect-ratio: 1.43 / 1; max-width: 100%; max-height: 100%; width: auto; height: auto;",
+        ),
+        "16:9" => (
+            "fill",
+            "aspect-ratio: 16 / 9; max-width: 100%; max-height: 100%; width: auto; height: auto;",
+        ),
+        "4:3" => (
+            "fill",
+            "aspect-ratio: 4 / 3; max-width: 100%; max-height: 100%; width: auto; height: auto;",
+        ),
+        "21:9" => (
+            "fill",
+            "aspect-ratio: 21 / 9; max-width: 100%; max-height: 100%; width: auto; height: auto;",
+        ),
         _ => ("contain", "width: 100%; height: 100%;"),
     };
 
@@ -1958,7 +2045,11 @@ fn MediaPlayerModal(
         sub_size(), sub_color(), bg_alpha, preview_shadow, weight_val
     );
 
-    let apply_sub_style = move |size: i32, color: String, opacity: i32, outline: String, weight: String| {
+    let apply_sub_style = move |size: i32,
+                                color: String,
+                                opacity: i32,
+                                outline: String,
+                                weight: String| {
         spawn(async move {
             let _ = document::eval(&format!(
                 "if (window.__fastmojo_player && window.__fastmojo_player.updateSubStyle) window.__fastmojo_player.updateSubStyle({size}, '{color}', {opacity}, '{outline}', '{weight}');"
@@ -1969,6 +2060,123 @@ fn MediaPlayerModal(
     let key_prev = prev_name.clone();
     let key_next = next_name.clone();
     let slideshow_next = next_name.clone();
+
+    // Sync Host Play / Pause / Seek / Rate -> Movie Party backend via JS event listeners
+    use_effect(move || {
+        let Some(party) = active_party.read().clone() else {
+            let _ = document::eval("if (window.__fastmojo_host_sync_cleanup) { window.__fastmojo_host_sync_cleanup(); }");
+            return;
+        };
+        let pid = party.party_id.clone();
+        let hsec = party.host_secret.clone();
+        spawn(async move {
+            let _ = document::eval(&format!(
+                r#"(function() {{
+                    if (window.__fastmojo_host_sync_cleanup) window.__fastmojo_host_sync_cleanup();
+                    const v = document.querySelector('.player-video');
+                    if (!v) return;
+                    const url = '/api/party/' + encodeURIComponent({pid:?}) + '/control';
+                    const hsec = {hsec:?};
+                    let lastSentAt = 0;
+                    function pushSync(action, force) {{
+                        const now = Date.now();
+                        if (!force && now - lastSentAt < 650) return;
+                        lastSentAt = now;
+                        fetch(url, {{
+                            method: 'POST',
+                            headers: {{ 'Content-Type': 'application/json' }},
+                            body: JSON.stringify({{
+                                host_secret: hsec,
+                                action: action,
+                                position_sec: isFinite(v.currentTime) ? v.currentTime : 0,
+                                playback_rate: v.playbackRate || 1.0,
+                                duration_sec: isFinite(v.duration) ? v.duration : 0
+                            }})
+                        }}).catch(function(){{}});
+                    }}
+                    const onPlay = function() {{ pushSync('play', true); }};
+                    const onPause = function() {{ pushSync('pause', true); }};
+                    const onSeeked = function() {{ pushSync(v.paused ? 'pause' : 'play', true); }};
+                    const onRate = function() {{ pushSync(v.paused ? 'pause' : 'play', true); }};
+                    v.addEventListener('play', onPlay);
+                    v.addEventListener('pause', onPause);
+                    v.addEventListener('seeked', onSeeked);
+                    v.addEventListener('ratechange', onRate);
+                    const iv = setInterval(function() {{ pushSync(v.paused ? 'pause' : 'play', false); }}, 4000);
+                    pushSync(v.paused ? 'pause' : 'play', true);
+                    window.__fastmojo_host_sync_cleanup = function() {{
+                        clearInterval(iv);
+                        v.removeEventListener('play', onPlay);
+                        v.removeEventListener('pause', onPause);
+                        v.removeEventListener('seeked', onSeeked);
+                        v.removeEventListener('ratechange', onRate);
+                    }};
+                }})();"#
+            ));
+        });
+    });
+
+    // Periodic countdown + viewer counter for active Movie Party
+    {
+        let api_poll = api.clone();
+        use_effect(move || {
+            let Some(party) = active_party.read().clone() else {
+                return;
+            };
+            let api = api_poll.clone();
+            let pid = party.party_id.clone();
+            let hsec = party.host_secret.clone();
+            spawn(async move {
+                loop {
+                    let _ = document::eval("new Promise(r => setTimeout(r, 1000))").await;
+                    if active_party.peek().is_none() {
+                        break;
+                    }
+                    let cur = party_join_rem();
+                    if cur > 0 {
+                        party_join_rem.set(cur - 1);
+                    }
+                    if cur % 4 == 0 {
+                        if let Ok(st) = api.get_party_state(&pid, Some(&hsec)).await {
+                            party_viewers.set(st.viewer_count);
+                            party_join_rem.set(st.expires_in_sec);
+                            if st.stopped {
+                                active_party.set(None);
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    if let Some(err_txt) = media_error.read().clone() {
+        let retry_fn = filename.clone();
+        return rsx! {
+            LostAtSeaView {
+                is_fullscreen: true,
+                digits: "404".to_string(),
+                heading_tag: "Lost at Sea".to_string(),
+                path_hint: retry_fn,
+                subtitle: err_txt,
+                cta_label: "Retry Stream".to_string(),
+                on_cta: move |_| {
+                    media_error.set(None);
+                },
+                secondary_label: Some("Back to Media".to_string()),
+                on_secondary: move |_| {
+                    media_error.set(None);
+                    on_close.call(());
+                },
+            }
+        };
+    }
+
+    let api_esc = api.clone();
+    let fn_esc = filename.clone();
+    let api_back = api.clone();
+    let fn_back = filename.clone();
 
     rsx! {
         div {
@@ -2006,15 +2214,19 @@ fn MediaPlayerModal(
                                 );
                             });
                         } else {
+                            let api_e = api_esc.clone();
+                            let fn_e = fn_esc.clone();
                             spawn(async move {
                                 let mut eval = document::eval(
                                     "if (document.fullscreenElement) { document.exitFullscreen(); return true; } return false;"
                                 );
                                 if let Ok(was_fs) = eval.recv::<bool>().await {
                                     if !was_fs {
+                                        stop_active_streaming_session(&api_e, &fn_e, active_party, normal_cast_info, projector_mode);
                                         on_close.call(());
                                     }
                                 } else {
+                                    stop_active_streaming_session(&api_e, &fn_e, active_party, normal_cast_info, projector_mode);
                                     on_close.call(());
                                 }
                             });
@@ -2189,6 +2401,10 @@ fn MediaPlayerModal(
                                         if selected_audio_track().unwrap_or(0) > 0 {
                                             selected_audio_track.set(Some(0));
                                             toast.info("Selected audio track unavailable — playing default video audio");
+                                        } else {
+                                            media_error.set(Some(
+                                                "Unable to play or stream this media file right now. Check connection or format compatibility.".to_string()
+                                            ));
                                         }
                                     },
                                     onloadedmetadata: move |_| {
@@ -2236,6 +2452,73 @@ fn MediaPlayerModal(
                                 }
                             },
                         }
+                            }
+                        }
+
+                        if projector_mode() {
+                            div {
+                                class: "projector-silent-overlay",
+                                onclick: move |e| e.stop_propagation(),
+                                div { class: "projector-silent-card",
+                                    span { class: "stream-mode-chip", "Projector Mode • Silent Background" }
+                                    h3 { "Host Streaming Silently" }
+                                    p {
+                                        "Local audio/video dimmed and Windows idle sleep is inhibited. TV & Movie Party viewers keep watching uninterrupted."
+                                    }
+                                    div { class: "projector-silent-actions",
+                                        if active_party.read().is_some() {
+                                            span { class: "theatre-pill-badge", "{party_viewers()} watching" }
+                                        }
+                                        button {
+                                            class: "button danger sm",
+                                            onclick: {
+                                                let api = api.clone();
+                                                let fn_stop = filename.clone();
+                                                move |_| {
+                                                    let api = api.clone();
+                                                    let fn_s = fn_stop.clone();
+                                                    let party_opt = active_party.read().clone();
+                                                    let norm_opt = normal_cast_info.read().clone();
+                                                    projector_mode.set(false);
+                                                    active_party.set(None);
+                                                    normal_cast_info.set(None);
+                                                    spawn(async move {
+                                                        let _ = document::eval("let v = document.querySelector('.player-video'); if (v) { v.muted = false; v.style.opacity = '1'; }");
+                                                        if let Some(p) = party_opt {
+                                                            let _ = api.control_party(&p.party_id, &p.host_secret, "stop", None, None, None, None, Some(false), None).await;
+                                                        }
+                                                        if norm_opt.is_some() {
+                                                            let _ = api.disable_normal_stream(&fn_s).await;
+                                                        }
+                                                        let _ = api.set_projector_mode(false).await;
+                                                    });
+                                                    toast.info("Streaming & Projector Mode stopped; Windows sleep restored.");
+                                                }
+                                            },
+                                            "Stop Streaming"
+                                        }
+                                        button {
+                                            class: "button secondary sm",
+                                            onclick: {
+                                                let api = api.clone();
+                                                move |_| {
+                                                    let api = api.clone();
+                                                    let party_opt = active_party.read().clone();
+                                                    projector_mode.set(false);
+                                                    spawn(async move {
+                                                        let _ = document::eval("let v = document.querySelector('.player-video'); if (v) { v.muted = false; v.style.opacity = '1'; }");
+                                                        if let Some(p) = party_opt {
+                                                            let _ = api.control_party(&p.party_id, &p.host_secret, "projector", None, None, None, None, Some(false), None).await;
+                                                        } else {
+                                                            let _ = api.set_projector_mode(false).await;
+                                                        }
+                                                    });
+                                                }
+                                            },
+                                            "Show Local Video"
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -2332,6 +2615,7 @@ fn MediaPlayerModal(
                                                 );
                                             });
                                         } else {
+                                            stop_active_streaming_session(&api_back, &fn_back, active_party, normal_cast_info, projector_mode);
                                             on_close.call(());
                                         }
                                     },
@@ -2521,8 +2805,57 @@ fn MediaPlayerModal(
                                     }
                                 }
 
-                                // Right cluster: Graphical Aspect View, Seekbar Style, Aspect Cycle, Snapshot Camera & Fullscreen
+                                // Right cluster: Wireless Cast (No Auth), Movie Party (QR/OTP Sync), Aspect View, Seekbar Style, Aspect Cycle, Snapshot Camera & Fullscreen
                                 div { class: "playback-right-cluster",
+                                    if !is_local {
+                                        button {
+                                            class: if drawer() == Some("wireless_cast") || normal_cast_info.read().is_some() { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                            title: "Normal Wireless Cast / LAN Stream (No Password)",
+                                            onclick: {
+                                                let api = api.clone();
+                                                let fn_cast = filename.clone();
+                                                move |_| {
+                                                    if drawer() == Some("wireless_cast") {
+                                                        drawer.set(None);
+                                                        return;
+                                                    }
+                                                    drawer.set(Some("wireless_cast"));
+                                                    if normal_cast_info.read().is_none() {
+                                                        let api = api.clone();
+                                                        let fn_c = fn_cast.clone();
+                                                        normal_cast_busy.set(true);
+                                                        spawn(async move {
+                                                            match api.enable_normal_stream(&fn_c).await {
+                                                                Ok(res) => normal_cast_info.set(Some(res)),
+                                                                Err(e) => toast.error(e),
+                                                            }
+                                                            normal_cast_busy.set(false);
+                                                        });
+                                                    }
+                                                }
+                                            },
+                                            Icon { kind: IconKind::ArrowUpRight, size: 15 }
+                                            span { "Cast" }
+                                        }
+                                        button {
+                                            class: if drawer() == Some("movie_party") || active_party.read().is_some() { "theatre-pill-btn active" } else { "theatre-pill-btn" },
+                                            title: "Host Movie Party (5-min QR / OTP + Live Sync)",
+                                            onclick: move |_| {
+                                                if drawer() == Some("movie_party") {
+                                                    drawer.set(None);
+                                                } else {
+                                                    drawer.set(Some("movie_party"));
+                                                }
+                                            },
+                                            span {
+                                                if let Some(p) = active_party.read().as_ref() {
+                                                    "● Party #{p.party_id}"
+                                                } else {
+                                                    "Movie Party"
+                                                }
+                                            }
+                                        }
+                                    }
                                     button {
                                         class: if drawer() == Some("aspect") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
                                         title: "Aspect Ratio Preview & Screen Coverage",
@@ -4538,6 +4871,415 @@ fn MediaPlayerModal(
                 }
             }
 
+            // Drawers & Modals
+            if drawer() == Some("wireless_cast") {
+                div {
+                    class: "player-drawer-backdrop",
+                    onclick: move |_| drawer.set(None),
+                    div {
+                        class: "player-drawer-modal party-modal",
+                        onclick: move |e| e.stop_propagation(),
+                        div { class: "player-drawer-header",
+                            h4 {
+                                Icon { kind: IconKind::ArrowUpRight, size: 17 }
+                                span { "Wireless Cast (No Auth)" }
+                            }
+                            button {
+                                class: "icon-button sm",
+                                onclick: move |_| drawer.set(None),
+                                Icon { kind: IconKind::Close, size: 16 }
+                            }
+                        }
+                        div { class: "player-drawer-body",
+                            if normal_cast_busy() {
+                                p { "Preparing zero-auth Wi-Fi stream…" }
+                            } else if let Some(cast) = normal_cast_info.read().clone() {
+                                div { class: "party-qr-wrap",
+                                    div { class: "party-qr-box", dangerous_inner_html: "{cast.qr_svg}" }
+                                    p { class: "muted", "Scan with Phone or Smart TV on same Wi-Fi — opens straight into stream without password." }
+                                }
+                                div { class: "party-link-box",
+                                    code { "{cast.watch_url}" }
+                                    button {
+                                        class: "button secondary sm",
+                                        onclick: {
+                                            let u = cast.watch_url.clone();
+                                            move |_| {
+                                                let u = u.clone();
+                                                spawn(async move {
+                                                    let _ = document::eval(&format!("navigator.clipboard && navigator.clipboard.writeText({u:?}).catch(function(){{}});"));
+                                                });
+                                                toast.success("LAN Cast URL copied");
+                                            }
+                                        },
+                                        "Copy"
+                                    }
+                                }
+                                div { class: "party-actions-row",
+                                    button {
+                                        class: "button primary sm",
+                                        onclick: move |_| {
+                                            let mut toast = toast;
+                                            spawn(async move {
+                                                let mut ev = document::eval(
+                                                    r#"(async function() {
+                                                        try {
+                                                            const v = document.querySelector('.player-video');
+                                                            if (v && v.remote && typeof v.remote.prompt === 'function') {
+                                                                await v.remote.prompt();
+                                                                dioxus.send('OK');
+                                                            } else {
+                                                                dioxus.send('NO_REMOTE');
+                                                            }
+                                                        } catch (_) {
+                                                            dioxus.send('CANCEL');
+                                                        }
+                                                    })();"#
+                                                );
+                                                if let Ok(r) = ev.recv::<String>().await {
+                                                    if r == "NO_REMOTE" {
+                                                        toast.info("Open the Watch URL above in TV browser, or use Chrome Menu -> Cast.");
+                                                    }
+                                                }
+                                            });
+                                        },
+                                        "Wireless Nearby TV Picker"
+                                    }
+                                    button {
+                                        class: if projector_mode() { "button primary sm" } else { "button secondary sm" },
+                                        onclick: {
+                                            let api = api.clone();
+                                            move |_| {
+                                                let next = !projector_mode();
+                                                let api = api.clone();
+                                                projector_mode.set(next);
+                                                spawn(async move {
+                                                    let _ = document::eval(&format!(
+                                                        "let v = document.querySelector('.player-video'); if (v) {{ v.muted = {next}; v.style.opacity = {}; }}",
+                                                        if next { "'0.06'" } else { "'1'" }
+                                                    ));
+                                                    let _ = api.set_projector_mode(next).await;
+                                                });
+                                            }
+                                        },
+                                        if projector_mode() { "Projector Silent: ON" } else { "Projector Silent Mode" }
+                                    }
+                                    button {
+                                        class: "button danger sm",
+                                        onclick: {
+                                            let api = api.clone();
+                                            let fn_stop = filename.clone();
+                                            move |_| {
+                                                let api = api.clone();
+                                                let fn_s = fn_stop.clone();
+                                                normal_cast_info.set(None);
+                                                projector_mode.set(false);
+                                                drawer.set(None);
+                                                spawn(async move {
+                                                    let _ = document::eval("let v = document.querySelector('.player-video'); if (v) { v.muted = false; v.style.opacity = '1'; }");
+                                                    let _ = api.disable_normal_stream(&fn_s).await;
+                                                    let _ = api.set_projector_mode(false).await;
+                                                });
+                                                toast.info("Wireless cast stopped");
+                                            }
+                                        },
+                                        "Stop Streaming"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if drawer() == Some("movie_party") {
+                div {
+                    class: "player-drawer-backdrop",
+                    onclick: move |_| drawer.set(None),
+                    div {
+                        class: "player-drawer-modal party-modal",
+                        onclick: move |e| e.stop_propagation(),
+                        div { class: "player-drawer-header",
+                            h4 {
+                                span { class: "live-dot-red" }
+                                span { "Movie Party" }
+                            }
+                            button {
+                                class: "icon-button sm",
+                                onclick: move |_| drawer.set(None),
+                                Icon { kind: IconKind::Close, size: 16 }
+                            }
+                        }
+                        div { class: "player-drawer-body",
+                            if let Some(party) = active_party.read().clone() {
+                                {
+                                    let rem = party_join_rem();
+                                    let mins = rem / 60;
+                                    let secs = rem % 60;
+                                    let is_qr = party_auth_mode() == "qr";
+                                    let share_url = if is_qr { party.qr_url.clone() } else { party.otp_url.clone() };
+                                    let invite_text = if is_qr {
+                                        format!("Join my FastMojoApp Movie Party for {} (5-min link): {}", party.filename, party.qr_url)
+                                    } else {
+                                        format!("Join my FastMojoApp Movie Party for {}: {}  |  6-digit OTP (5-min validity): {}", party.filename, party.otp_url, party.otp)
+                                    };
+                                    let wa_href = format!("https://wa.me/?text={}", crate::api::encode_uri_component(&invite_text));
+                                    let tg_href = format!(
+                                        "https://t.me/share/url?url={}&text={}",
+                                        crate::api::encode_uri_component(&share_url),
+                                        crate::api::encode_uri_component(&invite_text)
+                                    );
+                                    let arattai_txt = invite_text.clone();
+                                    let arattai_url = share_url.clone();
+                                    let copy_txt = invite_text.clone();
+                                    let api_mode = api.clone();
+                                    let pid_mode = party.party_id.clone();
+                                    let hsec_mode = party.host_secret.clone();
+
+                                    rsx! {
+                                        div { class: "party-status-strip",
+                                            span { class: "party-id-pill", "Room #{party.party_id}" }
+                                            span { class: "party-timer-pill",
+                                                if rem > 0 { "Join valid {mins:02}:{secs:02}" } else { "Join window closed (watching continues)" }
+                                            }
+                                            span { class: "party-viewers-pill", "{party_viewers()} guests" }
+                                        }
+
+                                        div { class: "segmented-control", style: "margin: 10px 0;",
+                                            button {
+                                                class: if is_qr { "selected" } else { "" },
+                                                onclick: {
+                                                    let api = api_mode.clone();
+                                                    let pid = pid_mode.clone();
+                                                    let hs = hsec_mode.clone();
+                                                    move |_| {
+                                                        party_auth_mode.set("qr".to_string());
+                                                        let api = api.clone();
+                                                        let pid = pid.clone();
+                                                        let hs = hs.clone();
+                                                        spawn(async move {
+                                                            let _ = api.control_party(&pid, &hs, "auth_mode", None, None, None, None, None, Some("qr")).await;
+                                                        });
+                                                    }
+                                                },
+                                                "QR Code Mode"
+                                            }
+                                            button {
+                                                class: if !is_qr { "selected" } else { "" },
+                                                onclick: {
+                                                    let api = api_mode.clone();
+                                                    let pid = pid_mode.clone();
+                                                    let hs = hsec_mode.clone();
+                                                    move |_| {
+                                                        party_auth_mode.set("otp".to_string());
+                                                        let api = api.clone();
+                                                        let pid = pid.clone();
+                                                        let hs = hs.clone();
+                                                        spawn(async move {
+                                                            let _ = api.control_party(&pid, &hs, "auth_mode", None, None, None, None, None, Some("otp")).await;
+                                                        });
+                                                    }
+                                                },
+                                                "6-Digit OTP Mode"
+                                            }
+                                        }
+
+                                        if is_qr {
+                                            div { class: "party-qr-wrap",
+                                                div { class: "party-qr-box", dangerous_inner_html: "{party.qr_svg}" }
+                                                p { class: "muted", "Guest scans once within 5 min. Only host controls Play/Pause/Seek." }
+                                            }
+                                        } else {
+                                            div { class: "party-otp-display",
+                                                span { class: "muted", "Share Party Link + 6-Digit OTP (valid 5 min)" }
+                                                div { class: "party-otp-digits", "{party.otp}" }
+                                                code { "{party.otp_url}" }
+                                            }
+                                        }
+
+                                        div { class: "share-section-title", "Share Movie Party via" }
+                                        div { class: "party-share-row",
+                                            a {
+                                                class: "party-social-btn wa",
+                                                href: "{wa_href}",
+                                                target: "_blank",
+                                                rel: "noopener noreferrer",
+                                                "WhatsApp"
+                                            }
+                                            a {
+                                                class: "party-social-btn tg",
+                                                href: "{tg_href}",
+                                                target: "_blank",
+                                                rel: "noopener noreferrer",
+                                                "Telegram"
+                                            }
+                                            button {
+                                                class: "party-social-btn arattai",
+                                                onclick: move |_| {
+                                                    let t = arattai_txt.clone();
+                                                    let u = arattai_url.clone();
+                                                    let mut toast = toast;
+                                                    spawn(async move {
+                                                        let mut ev = document::eval(&format!(
+                                                            r#"(async function() {{
+                                                                try {{
+                                                                    if (navigator.clipboard) await navigator.clipboard.writeText({t:?});
+                                                                    if (navigator.share) {{
+                                                                        await navigator.share({{ title: 'FastMojoApp Movie Party', text: {t:?}, url: {u:?} }});
+                                                                        dioxus.send('SHARED');
+                                                                    }} else {{
+                                                                        dioxus.send('COPIED');
+                                                                    }}
+                                                                }} catch (_) {{
+                                                                    dioxus.send('COPIED');
+                                                                }}
+                                                            }})();"#
+                                                        ));
+                                                        if let Ok(st) = ev.recv::<String>().await {
+                                                            if st == "COPIED" {
+                                                                toast.success("Invite copied! Paste in Arattai to send.");
+                                                            }
+                                                        }
+                                                    });
+                                                },
+                                                "Arattai"
+                                            }
+                                            button {
+                                                class: "party-social-btn",
+                                                onclick: move |_| {
+                                                    let t = copy_txt.clone();
+                                                    spawn(async move {
+                                                        let _ = document::eval(&format!("navigator.clipboard && navigator.clipboard.writeText({t:?}).catch(function(){{}});"));
+                                                    });
+                                                    toast.success("Party invite copied");
+                                                },
+                                                "Copy Invite"
+                                            }
+                                        }
+
+                                        div { class: "party-actions-row", style: "margin-top: 12px;",
+                                            button {
+                                                class: if projector_mode() { "button primary sm" } else { "button secondary sm" },
+                                                onclick: {
+                                                    let api = api.clone();
+                                                    let pid = party.party_id.clone();
+                                                    let hs = party.host_secret.clone();
+                                                    move |_| {
+                                                        let next = !projector_mode();
+                                                        projector_mode.set(next);
+                                                        let api = api.clone();
+                                                        let pid = pid.clone();
+                                                        let hs = hs.clone();
+                                                        spawn(async move {
+                                                            let _ = document::eval(&format!(
+                                                                "let v = document.querySelector('.player-video'); if (v) {{ v.muted = {next}; v.style.opacity = {}; }}",
+                                                                if next { "'0.06'" } else { "'1'" }
+                                                            ));
+                                                            let _ = api.control_party(&pid, &hs, "projector", None, None, None, None, Some(next), None).await;
+                                                        });
+                                                    }
+                                                },
+                                                if projector_mode() { "Projector Silent: ON" } else { "Projector Mode (Silent Background)" }
+                                            }
+                                            button {
+                                                class: "button danger sm",
+                                                onclick: {
+                                                    let api = api.clone();
+                                                    let pid = party.party_id.clone();
+                                                    let hs = party.host_secret.clone();
+                                                    move |_| {
+                                                        let api = api.clone();
+                                                        let pid = pid.clone();
+                                                        let hs = hs.clone();
+                                                        active_party.set(None);
+                                                        projector_mode.set(false);
+                                                        drawer.set(None);
+                                                        spawn(async move {
+                                                            let _ = document::eval("let v = document.querySelector('.player-video'); if (v) { v.muted = false; v.style.opacity = '1'; }");
+                                                            let _ = api.control_party(&pid, &hs, "stop", None, None, None, None, Some(false), None).await;
+                                                            let _ = api.set_projector_mode(false).await;
+                                                        });
+                                                        toast.info("Movie Party stopped; Windows sleep restored.");
+                                                    }
+                                                },
+                                                "Stop Streaming"
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                div { class: "stack-gap-sm",
+                                    p { class: "muted",
+                                        "Create a host-controlled Movie Party. Guests join within 5 minutes via QR Code or 6-digit OTP and stay synced with your YouTube-style LIVE bar."
+                                    }
+                                    label { class: "field-label", "Authentication Mode" }
+                                    div { class: "segmented-control",
+                                        button {
+                                            class: if party_auth_mode() == "qr" { "selected" } else { "" },
+                                            onclick: move |_| party_auth_mode.set("qr".to_string()),
+                                            "QR Code (5 min)"
+                                        }
+                                        button {
+                                            class: if party_auth_mode() == "otp" { "selected" } else { "" },
+                                            onclick: move |_| party_auth_mode.set("otp".to_string()),
+                                            "6-Digit OTP (5 min)"
+                                        }
+                                    }
+                                    div { class: "setting-row", style: "margin-top: 8px;",
+                                        div {
+                                            strong { "Projector Mode (Silent Background)" }
+                                            p { class: "muted", "Silence PC audio/video & keep Windows awake while TV/guests watch." }
+                                        }
+                                        button {
+                                            class: if projector_mode() { "button primary sm" } else { "button secondary sm" },
+                                            onclick: move |_| projector_mode.set(!projector_mode()),
+                                            if projector_mode() { "Enabled" } else { "Off" }
+                                        }
+                                    }
+                                    button {
+                                        class: "button primary",
+                                        style: "margin-top: 10px; width: 100%; justify-content: center;",
+                                        disabled: party_busy(),
+                                        onclick: {
+                                            let api = api.clone();
+                                            let fn_p = filename.clone();
+                                            move |_| {
+                                                let api = api.clone();
+                                                let fn_p = fn_p.clone();
+                                                let mode = party_auth_mode();
+                                                let proj = projector_mode();
+                                                let track = selected_audio_track().unwrap_or(0);
+                                                party_busy.set(true);
+                                                spawn(async move {
+                                                    let mut ev = document::eval("let v = document.querySelector('.player-video'); dioxus.send(v ? [v.currentTime||0, v.paused ? 0 : 1, v.duration||0] : [0,1,0]);");
+                                                    let (pos, playing, dur) = match ev.recv::<Vec<f64>>().await {
+                                                        Ok(v) if v.len() >= 3 => (v[0], v[1] > 0.5, v[2]),
+                                                        _ => (0.0, true, 0.0),
+                                                    };
+                                                    match api.create_party(&fn_p, &mode, pos, playing, dur, track, proj).await {
+                                                        Ok(res) => {
+                                                            party_join_rem.set(res.expires_in_sec);
+                                                            party_viewers.set(0);
+                                                            if proj {
+                                                                let _ = document::eval("let v = document.querySelector('.player-video'); if (v) { v.muted = true; v.style.opacity = '0.06'; }");
+                                                            }
+                                                            active_party.set(Some(res));
+                                                        }
+                                                        Err(e) => toast.error(e),
+                                                    }
+                                                    party_busy.set(false);
+                                                });
+                                            }
+                                        },
+                                        if party_busy() { "Starting Party…" } else { "Start Movie Party" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Windows 11-Style Share Modal
             if drawer() == Some("share") {
                 {
@@ -4998,7 +5740,13 @@ fn MediaPlayerModal(
 }
 
 #[component]
-fn EqBandSlider(label: &'static str, min: f64, max: f64, band_idx: usize, mut val: Signal<f64>) -> Element {
+fn EqBandSlider(
+    label: &'static str,
+    min: f64,
+    max: f64,
+    band_idx: usize,
+    mut val: Signal<f64>,
+) -> Element {
     rsx! {
         div { class: "eq-band-row",
             span { class: "eq-band-label", "{label}" }

@@ -1,6 +1,11 @@
-"""Media library API and byte-range streaming endpoints."""
+"""Media library, byte-range streaming, Normal LAN Cast, and Movie Party endpoints."""
 
-from fastapi import APIRouter, File, Form, Request, UploadFile
+import os
+from typing import Any, Optional
+
+from fastapi import APIRouter, Body, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 
 from backend.services.media import (
     build_media_response,
@@ -11,8 +16,61 @@ from backend.services.media import (
     save_uploaded_media,
     trim_media_clip,
 )
+from backend.services.party import (
+    PARTY_COOKIE_NAME,
+    control_party,
+    create_party,
+    disable_normal_stream,
+    enable_normal_stream,
+    get_party_public_info,
+    get_party_state,
+    get_watch_stream_info,
+    is_file_authorized_for_remote,
+    join_party,
+    require_authorized_viewer,
+)
+from backend.services.storage_db import get_settings, subscribe_events
 
 router = APIRouter()
+
+
+class NormalStreamRequest(BaseModel):
+    filename: str
+
+
+class PartyCreateRequest(BaseModel):
+    filename: str
+    auth_mode: str = "qr"
+    position_sec: float = 0.0
+    is_playing: bool = True
+    duration_sec: float = 0.0
+    audio_track: int = 0
+    projector_mode: bool = False
+
+
+class PartyJoinRequest(BaseModel):
+    otp: str = ""
+    qr_token: str = ""
+
+
+class PartyControlRequest(BaseModel):
+    host_secret: str
+    action: str = "sync"
+    position_sec: Optional[float] = None
+    playback_rate: Optional[float] = None
+    audio_track: Optional[int] = None
+    duration_sec: Optional[float] = None
+    projector_mode: Optional[bool] = None
+    auth_mode: Optional[str] = None
+
+
+def _is_remote_locked(request: Request) -> bool:
+    if os.environ.get("FASTMOJO_DESKTOP_LAN_LOCK") != "1":
+        return False
+    if get_settings().get("lan_full_access", False):
+        return False
+    client_host = request.client.host if request.client else ""
+    return client_host not in ("127.0.0.1", "::1", "localhost", "testclient", "")
 
 
 @router.post("/api/media/upload")
@@ -32,8 +90,18 @@ def get_media_tracks(filename: str) -> dict:
 
 
 @router.get("/uploads/{filename}")
-def serve_media(filename: str, request: Request, audio_track: int | None = None):
-    return build_media_response(filename, request, audio_track=audio_track)
+def serve_media(filename: str, request: Request, audio_track: int | None = None, a: int | None = None):
+    if _is_remote_locked(request):
+        vtok = (
+            request.cookies.get(PARTY_COOKIE_NAME)
+            or request.headers.get("x-party-token")
+            or request.query_params.get("ptk")
+        )
+        pid = request.query_params.get("party")
+        if not is_file_authorized_for_remote(filename, viewer_token=vtok, party_id=pid):
+            raise HTTPException(status_code=403, detail="Unauthorized stream access")
+    track = audio_track if audio_track is not None else a
+    return build_media_response(filename, request, audio_track=track)
 
 
 @router.delete("/api/media/delete/{filename}")
@@ -66,3 +134,92 @@ def trim_media_endpoint(
         )
     except Exception as exc:
         return {"success": False, "error": str(exc)}
+
+
+@router.post("/api/stream/normal/enable")
+def enable_normal_lan_stream(req: NormalStreamRequest, request: Request) -> dict[str, Any]:
+    return enable_normal_stream(req.filename, host_header=request.headers.get("host", ""))
+
+
+@router.post("/api/stream/normal/disable")
+def disable_normal_lan_stream(req: NormalStreamRequest) -> dict[str, Any]:
+    return disable_normal_stream(req.filename)
+
+
+@router.get("/api/watch/{filename}")
+def watch_stream_meta(filename: str, request: Request) -> dict[str, Any]:
+    return get_watch_stream_info(filename, host_header=request.headers.get("host", ""))
+
+
+@router.post("/api/party/create")
+def party_create(req: PartyCreateRequest, request: Request) -> dict[str, Any]:
+    return create_party(
+        filename=req.filename,
+        auth_mode=req.auth_mode,
+        position_sec=req.position_sec,
+        is_playing=req.is_playing,
+        duration_sec=req.duration_sec,
+        audio_track=req.audio_track,
+        projector_mode=req.projector_mode,
+        host_header=request.headers.get("host", ""),
+    )
+
+
+@router.get("/api/party/{party_id}/info")
+def party_info(party_id: str, request: Request) -> dict[str, Any]:
+    vtok = request.cookies.get(PARTY_COOKIE_NAME) or request.headers.get("x-party-token")
+    return get_party_public_info(party_id, viewer_token=vtok)
+
+
+@router.post("/api/party/{party_id}/join")
+def party_join(party_id: str, req: PartyJoinRequest, request: Request, response: Response) -> dict[str, Any]:
+    existing = request.cookies.get(PARTY_COOKIE_NAME) or request.headers.get("x-party-token")
+    res = join_party(
+        party_id,
+        otp=req.otp,
+        qr_token=req.qr_token,
+        existing_viewer_token=existing,
+    )
+    response.set_cookie(
+        key=PARTY_COOKIE_NAME,
+        value=res["viewer_token"],
+        httponly=True,
+        samesite="lax",
+        path="/",
+    )
+    return res
+
+
+@router.get("/api/party/{party_id}/state")
+def party_state(party_id: str, request: Request, host_secret: str = "") -> dict[str, Any]:
+    vtok = request.cookies.get(PARTY_COOKIE_NAME) or request.headers.get("x-party-token")
+    hsec = host_secret or request.headers.get("x-host-secret", "")
+    return get_party_state(party_id, viewer_token=vtok, host_secret=hsec)
+
+
+@router.post("/api/party/{party_id}/control")
+def party_control(party_id: str, req: PartyControlRequest) -> dict[str, Any]:
+    return control_party(
+        party_id=party_id,
+        host_secret=req.host_secret,
+        action=req.action,
+        position_sec=req.position_sec,
+        playback_rate=req.playback_rate,
+        audio_track=req.audio_track,
+        duration_sec=req.duration_sec,
+        projector_mode=req.projector_mode,
+        auth_mode=req.auth_mode,
+    )
+
+
+@router.get("/api/party/{party_id}/events")
+async def party_events(party_id: str, request: Request, host_secret: str = "") -> StreamingResponse:
+    vtok = request.cookies.get(PARTY_COOKIE_NAME) or request.headers.get("x-party-token")
+    hsec = host_secret or request.headers.get("x-host-secret", "")
+    snapshot = get_party_state(party_id, viewer_token=vtok, host_secret=hsec)
+    pid = snapshot["party_id"]
+    return StreamingResponse(
+        subscribe_events(event_type_filter=f"party.{pid}", initial_data=snapshot),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

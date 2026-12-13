@@ -3,7 +3,10 @@ use dioxus::prelude::*;
 use crate::api::{provide_api_client, use_api_client, HealthResponse};
 use crate::components::shell::AppShell;
 use crate::components::toast::provide_toast_state;
-use crate::pages::{Convert, Home, LostAtSeaView, Media, NotFound, Settings, Tutorial, Vault};
+use crate::pages::{
+    Convert, Home, LostAtSeaView, Media, MoviePartyView, NotFound, Settings, Tutorial, Vault,
+    WatchStream,
+};
 
 const APP_CSS: Asset = asset!("/assets/app.css");
 const ANIME_JS: Asset = asset!("/assets/anime.min.js");
@@ -61,6 +64,10 @@ pub enum Route {
     #[route("/settings")]
     Settings {},
     #[end_layout]
+    #[route("/watch/:filename")]
+    WatchStream { filename: String },
+    #[route("/party/:party_id")]
+    MoviePartyView { party_id: String },
     #[route("/:..segments")]
     NotFound { segments: Vec<String> },
 }
