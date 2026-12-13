@@ -87,6 +87,16 @@ pub fn update_cached_lan_ip(ip: &str) {
     }
 }
 
+/// Clears Projector / Keep-Awake state when stopped natively (e.g. notification Stop button)
+/// and broadcasts the state change to SSE listeners without re-invoking the JNI callback.
+pub fn disable_projector_keep_awake() {
+    if let Ok(guard) = slot().lock() {
+        if let Some(srv) = guard.as_ref() {
+            srv.state.set_projector_state(false, false);
+        }
+    }
+}
+
 /// Stops the running embedded Axum server cleanly.
 pub fn stop_local_server() {
     if let Ok(mut guard) = slot().lock() {
@@ -190,15 +200,24 @@ mod android_jni {
             update_cached_lan_ip(&ip_str);
         }
     }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_fastmojo_app_CoreBridge_disableProjectorKeepAwake(
+        _env: JNIEnv,
+        _class: JClass,
+    ) {
+        disable_projector_keep_awake();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex as StdMutex};
 
     #[test]
-    fn server_lifecycle_updates_lan_ip_and_releases_keep_awake_on_stop() {
+    fn server_lifecycle_updates_lan_ip_projector_state_and_releases_on_stop() {
         let dir = tempfile::tempdir().unwrap();
         let events: Arc<StdMutex<Vec<bool>>> = Arc::new(StdMutex::new(Vec::new()));
         let events_cb = Arc::clone(&events);
@@ -210,14 +229,33 @@ mod tests {
         assert!(port > 0);
 
         update_cached_lan_ip("192.168.1.42");
-        {
+        let mut sse_rx = {
             let guard = slot().lock().unwrap();
             let srv = guard.as_ref().unwrap();
             assert_eq!(*srv.state.inner.local_ip.read().unwrap(), "192.168.1.42");
+            let rx = srv.state.inner.events_tx.subscribe();
+            srv.state.set_projector_state(true, true);
+            assert!(srv.state.inner.projector_enabled.load(Ordering::SeqCst));
+            assert!(srv.state.inner.keep_awake_active.load(Ordering::SeqCst));
+            rx
+        };
+
+        // Native notification stop clears Rust projector/keep_awake flags & emits SSE without hook recursion.
+        disable_projector_keep_awake();
+        {
+            let guard = slot().lock().unwrap();
+            let srv = guard.as_ref().unwrap();
+            assert!(!srv.state.inner.projector_enabled.load(Ordering::SeqCst));
+            assert!(!srv.state.inner.keep_awake_active.load(Ordering::SeqCst));
         }
+        let first_evt = sse_rx.try_recv().unwrap();
+        let second_evt = sse_rx.try_recv().unwrap();
+        assert!(first_evt.contains("\"type\":\"projector\"") && first_evt.contains("\"enabled\":true"));
+        assert!(second_evt.contains("\"type\":\"projector\"") && second_evt.contains("\"enabled\":false"));
+        assert_eq!(events.lock().unwrap().as_slice(), &[true]);
 
         stop_local_server();
         assert!(slot().lock().unwrap().is_none());
-        assert_eq!(events.lock().unwrap().as_slice(), &[false]);
+        assert_eq!(events.lock().unwrap().as_slice(), &[true, false]);
     }
 }

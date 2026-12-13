@@ -12,7 +12,6 @@ import android.os.Bundle
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
-import android.webkit.JavascriptInterface
 import android.webkit.MimeTypeMap
 import android.webkit.PermissionRequest
 import android.webkit.URLUtil
@@ -27,7 +26,10 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -35,15 +37,55 @@ import java.util.concurrent.Executors
 /**
  * Native Android `WebView` host launching the embedded Rust HTTP server + offline Dioxus UI.
  *
- * Bridges `<input type="file">` (via SAF), `DownloadListener` / `blob:` downloads (via
- * `MediaStore.Downloads`), `navigator.share` (via Android Share Sheet), and Projector Keep-Awake.
+ * Security & memory boundaries:
+ * - Restricts WebView navigation and origin-scoped `WebMessageListener` (`FastMojoNative`) strictly
+ *   to `http://127.0.0.1:<serverPort>` (never global `@JavascriptInterface`).
+ * - Streams HTTP, `data:`, and `blob:` downloads via bounded chunks (`ShareCastBridge.BlobTransferManager`)
+ *   into scoped `MediaStore.Downloads` (API 29+) or runtime-permitted `Downloads` (API 26-28).
  */
 class MainActivity : AppCompatActivity() {
 
+    enum class NavigationAction {
+        ALLOW_IN_WEBVIEW,
+        BLOCK_IN_WEBVIEW,
+        OPEN_EXTERNAL,
+    }
+
+    private sealed class PendingDownload {
+        data class HttpUrl(
+            val url: String,
+            val userAgent: String,
+            val fileName: String,
+            val mimeType: String?,
+        ) : PendingDownload()
+
+        data class DataUrl(
+            val fileName: String,
+            val mimeType: String?,
+            val url: String,
+        ) : PendingDownload()
+
+        data class BlobFile(val completed: ShareCastBridge.CompletedBlob) : PendingDownload()
+    }
+
     private lateinit var webView: WebView
+    private lateinit var blobTransferManager: ShareCastBridge.BlobTransferManager
+
     private val ioExecutor = Executors.newCachedThreadPool()
+    private val blobExecutor = Executors.newSingleThreadExecutor()
+
+    @Volatile
+    private var serverPort: Int = -1
+
+    @Volatile
+    private var bridgeAttachedPort: Int = -1
 
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
+
+    private val pendingDownloadLock = Any()
+
+    @Volatile
+    private var pendingLegacyDownload: PendingDownload? = null
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -74,6 +116,28 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission(),
     ) { /* Foreground notification remains functional when granted or falls back gracefully. */ }
 
+    private val storagePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val pending = synchronized(pendingDownloadLock) {
+            val current = pendingLegacyDownload
+            pendingLegacyDownload = null
+            current
+        }
+        if (pending == null) return@registerForActivityResult
+
+        if (granted) {
+            ioExecutor.execute { executeDownload(pending) }
+        } else {
+            cleanupPendingDownload(pending)
+            Toast.makeText(
+                this,
+                "Storage permission required to save downloads",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
     private val keepAwakeListener: (Boolean) -> Unit = { enabled ->
         runOnUiThread {
             if (enabled) {
@@ -88,6 +152,8 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        CoreBridge.setUiAttached(true)
+        blobTransferManager = ShareCastBridge.BlobTransferManager(File(cacheDir, "blob_downloads"))
         webView = WebView(this)
         setContentView(webView)
         configureWebView()
@@ -110,13 +176,25 @@ class MainActivity : AppCompatActivity() {
         CoreBridge.unregisterKeepAwakeListener(keepAwakeListener)
         fileUploadCallback?.onReceiveValue(null)
         fileUploadCallback = null
-        webView.removeJavascriptInterface("FastMojoNative")
+        synchronized(pendingDownloadLock) {
+            cleanupPendingDownload(pendingLegacyDownload)
+            pendingLegacyDownload = null
+        }
+        blobTransferManager.abortAll()
+
+        if (bridgeAttachedPort > 0 && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            runCatching { WebViewCompat.removeWebMessageListener(webView, NATIVE_BRIDGE_NAME) }
+        }
         webView.destroy()
 
-        if (isFinishing && !CoreBridge.isKeepAwakeActive) {
-            StreamingService.setKeepAwake(applicationContext, false)
-            CoreBridge.stopLocalServer()
+        if (isFinishing) {
+            CoreBridge.setUiAttached(false)
+            if (!CoreBridge.isKeepAwakeActive) {
+                StreamingService.setKeepAwake(applicationContext, false)
+                CoreBridge.stopLocalServer()
+            }
         }
+        blobExecutor.shutdown()
         ioExecutor.shutdown()
         super.onDestroy()
     }
@@ -130,35 +208,30 @@ class MainActivity : AppCompatActivity() {
             mediaPlaybackRequiresUserGesture = false
             allowFileAccess = false
             allowContentAccess = true
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             useWideViewPort = true
             loadWithOverviewMode = true
         }
 
-        webView.addJavascriptInterface(NativeWebBridge(), "FastMojoNative")
-
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                val uri = request?.url ?: return false
-                val scheme = uri.scheme?.lowercase().orEmpty()
-                if (scheme == "about" || scheme == "blob" || scheme == "data") {
-                    return false
+                val uri = request?.url ?: return true
+                return when (classifyNavigation(uri.scheme, uri.host, uri.port, serverPort)) {
+                    NavigationAction.ALLOW_IN_WEBVIEW -> false
+                    NavigationAction.BLOCK_IN_WEBVIEW -> true
+                    NavigationAction.OPEN_EXTERNAL -> {
+                        runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+                        // Never fall back to loading external schemes/origins inside the privileged WebView.
+                        true
+                    }
                 }
-                val host = uri.host?.lowercase().orEmpty()
-                val isLocalHttp = (scheme == "http" || scheme == "https") &&
-                    ShareCastBridge.isPrivateLanHost(host)
-                if (isLocalHttp) {
-                    return false
-                }
-                return runCatching {
-                    startActivity(Intent(Intent.ACTION_VIEW, uri))
-                    true
-                }.getOrDefault(false)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                injectNativeWebShims()
+                if (isTrustedPageUrl(url, serverPort)) {
+                    injectNativeWebShims()
+                }
             }
         }
 
@@ -185,11 +258,16 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPermissionRequest(request: PermissionRequest?) {
                 val req = request ?: return
-                val host = req.origin?.host?.lowercase().orEmpty()
-                if (host == "127.0.0.1" || host == "localhost") {
-                    req.grant(req.resources)
-                } else {
+                val origin = req.origin
+                if (!isTrustedOrigin(origin?.scheme, origin?.host, origin?.port ?: -1, serverPort)) {
                     req.deny()
+                    return
+                }
+                val granted = filterPermittedWebResources(req.resources)
+                if (granted.isEmpty()) {
+                    req.deny()
+                } else {
+                    req.grant(granted)
                 }
             }
         }
@@ -197,6 +275,94 @@ class MainActivity : AppCompatActivity() {
         webView.setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             handleDownloadRequest(url, userAgent, contentDisposition, mimeType)
         })
+    }
+
+    private fun filterPermittedWebResources(resources: Array<String>?): Array<String> {
+        if (resources.isNullOrEmpty()) return emptyArray()
+        val allowed = mutableListOf<String>()
+        for (res in resources) {
+            when (res) {
+                PermissionRequest.RESOURCE_VIDEO_CAPTURE -> {
+                    if (hasPermission(Manifest.permission.CAMERA)) allowed.add(res)
+                }
+                PermissionRequest.RESOURCE_AUDIO_CAPTURE -> {
+                    if (hasPermission(Manifest.permission.RECORD_AUDIO)) allowed.add(res)
+                }
+            }
+        }
+        return allowed.toTypedArray()
+    }
+
+    private fun hasPermission(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun attachOriginScopedWebBridge(port: Int) {
+        if (bridgeAttachedPort == port) return
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
+
+        if (bridgeAttachedPort > 0) {
+            runCatching { WebViewCompat.removeWebMessageListener(webView, NATIVE_BRIDGE_NAME) }
+        }
+
+        val allowedOrigin = "http://127.0.0.1:$port"
+        WebViewCompat.addWebMessageListener(
+            webView,
+            NATIVE_BRIDGE_NAME,
+            setOf(allowedOrigin),
+        ) { _, message, sourceOrigin, isMainFrame, _ ->
+            if (!isMainFrame || !isTrustedOrigin(sourceOrigin.scheme, sourceOrigin.host, sourceOrigin.port, port)) {
+                return@addWebMessageListener
+            }
+            val raw = message.data ?: return@addWebMessageListener
+            handleNativeWebMessage(raw)
+        }
+        bridgeAttachedPort = port
+    }
+
+    private fun handleNativeWebMessage(rawJson: String) {
+        val msg = runCatching { JSONObject(rawJson) }.getOrNull() ?: return
+        when (msg.optString("type")) {
+            "share" -> {
+                val title = msg.optString("title", "")
+                val text = msg.optString("text", "")
+                val url = msg.optString("url", "")
+                runOnUiThread {
+                    ShareCastBridge.shareTextOrUrl(this@MainActivity, title, text, url)
+                }
+            }
+            "blob_start" -> {
+                val id = msg.optString("id", "")
+                val name = msg.optString("name", "download.bin")
+                val mime = msg.optString("mime", "application/octet-stream")
+                blobExecutor.execute {
+                    runCatching { blobTransferManager.start(id, name, mime) }
+                }
+            }
+            "blob_chunk" -> {
+                val id = msg.optString("id", "")
+                val chunk = msg.optString("chunk", "")
+                blobExecutor.execute {
+                    runCatching { blobTransferManager.appendBase64Chunk(id, chunk) }
+                }
+            }
+            "blob_end" -> {
+                val id = msg.optString("id", "")
+                blobExecutor.execute {
+                    val completed = runCatching { blobTransferManager.finishToTempFile(id) }.getOrNull()
+                    if (completed != null) {
+                        scheduleOrRequestPermission(PendingDownload.BlobFile(completed))
+                    }
+                }
+            }
+            "blob_abort" -> {
+                val id = msg.optString("id", "")
+                val name = msg.optString("name", "download.bin")
+                blobExecutor.execute {
+                    blobTransferManager.abort(id)
+                }
+                notifyDownloadResult(ShareCastBridge.sanitizeDisplayName(name), false)
+            }
+        }
     }
 
     private fun buildSafPickerIntent(params: WebChromeClient.FileChooserParams?): Intent {
@@ -207,35 +373,14 @@ class MainActivity : AppCompatActivity() {
         if (params?.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
             intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         }
-        val mimeList = resolveAcceptMimeTypes(params?.acceptTypes)
+        val mimeMap = MimeTypeMap.getSingleton()
+        val mimeList = ShareCastBridge.resolveAcceptMimeTypes(params?.acceptTypes) { ext ->
+            mimeMap.getMimeTypeFromExtension(ext)
+        }
         if (mimeList.isNotEmpty()) {
             intent.putExtra(Intent.EXTRA_MIME_TYPES, mimeList)
         }
         return intent
-    }
-
-    private fun resolveAcceptMimeTypes(acceptTypes: Array<String>?): Array<String> {
-        if (acceptTypes.isNullOrEmpty()) return emptyArray()
-        val mimeMap = MimeTypeMap.getSingleton()
-        val resolved = LinkedHashSet<String>()
-        for (raw in acceptTypes) {
-            for (token in raw.split(',')) {
-                val entry = token.trim()
-                if (entry.isEmpty() || entry == "*/*") continue
-                if (entry.contains('/')) {
-                    resolved.add(entry)
-                } else if (entry.startsWith('.')) {
-                    val ext = entry.removePrefix(".").lowercase()
-                    val mapped = mimeMap.getMimeTypeFromExtension(ext)
-                    if (!mapped.isNullOrBlank()) {
-                        resolved.add(mapped)
-                    } else {
-                        return emptyArray()
-                    }
-                }
-            }
-        }
-        return resolved.toTypedArray()
     }
 
     private fun handleDownloadRequest(
@@ -249,41 +394,116 @@ class MainActivity : AppCompatActivity() {
         )
         when {
             url.startsWith("blob:") -> {
+                val transferId = "b_${System.nanoTime()}"
+                val fallbackMime = mimeType ?: "application/octet-stream"
                 val js = """
                     (async function() {
+                        const bridge = window.$NATIVE_BRIDGE_NAME;
+                        if (!bridge) return;
+                        const id = ${JSONObject.quote(transferId)};
+                        const name = ${JSONObject.quote(suggestedName)};
+                        function abToBase64(buf) {
+                            const bytes = new Uint8Array(buf);
+                            let bin = '';
+                            for (let i = 0; i < bytes.length; i += 0x8000) {
+                                bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+                            }
+                            return btoa(bin);
+                        }
                         try {
                             const resp = await fetch(${JSONObject.quote(url)});
                             const blob = await resp.blob();
-                            const reader = new FileReader();
-                            reader.onloadend = function() {
-                                if (window.FastMojoNative && reader.result) {
-                                    window.FastMojoNative.saveDataUrl(
-                                        ${JSONObject.quote(suggestedName)},
-                                        blob.type || ${JSONObject.quote(mimeType ?: "application/octet-stream")},
-                                        reader.result
-                                    );
-                                }
-                            };
-                            reader.readAsDataURL(blob);
-                        } catch (e) {}
+                            if (blob.size > ${ShareCastBridge.MAX_BLOB_DOWNLOAD_BYTES}) {
+                                bridge.postMessage(JSON.stringify({ type: 'blob_abort', id, name }));
+                                return;
+                            }
+                            const mime = blob.type || ${JSONObject.quote(fallbackMime)};
+                            bridge.postMessage(JSON.stringify({ type: 'blob_start', id, name, mime }));
+                            const chunkSize = 262144;
+                            for (let offset = 0; offset < blob.size; offset += chunkSize) {
+                                const slice = blob.slice(offset, Math.min(offset + chunkSize, blob.size));
+                                const buf = await slice.arrayBuffer();
+                                bridge.postMessage(JSON.stringify({ type: 'blob_chunk', id, chunk: abToBase64(buf) }));
+                            }
+                            bridge.postMessage(JSON.stringify({ type: 'blob_end', id }));
+                        } catch (e) {
+                            bridge.postMessage(JSON.stringify({ type: 'blob_abort', id, name }));
+                        }
                     })();
                 """.trimIndent()
                 webView.evaluateJavascript(js, null)
             }
-            url.startsWith("data:") -> {
-                ioExecutor.execute {
-                    val saved = runCatching {
-                        ShareCastBridge.saveDataUrlToDownloads(applicationContext, suggestedName, mimeType, url)
-                    }.getOrNull()
-                    notifyDownloadResult(suggestedName, saved != null)
-                }
+            url.startsWith("data:", ignoreCase = true) -> {
+                scheduleOrRequestPermission(PendingDownload.DataUrl(suggestedName, mimeType, url))
             }
             else -> {
-                ioExecutor.execute {
-                    val saved = downloadHttpToDownloads(url, userAgent, suggestedName, mimeType)
-                    notifyDownloadResult(suggestedName, saved)
+                val parsed = runCatching { Uri.parse(url) }.getOrNull()
+                if (parsed == null || !isTrustedOrigin(parsed.scheme, parsed.host, parsed.port, serverPort)) {
+                    notifyDownloadResult(suggestedName, false)
+                    return
                 }
+                scheduleOrRequestPermission(PendingDownload.HttpUrl(url, userAgent, suggestedName, mimeType))
             }
+        }
+    }
+
+    private fun scheduleOrRequestPermission(pending: PendingDownload) {
+        if (ShareCastBridge.needsLegacyWritePermission() &&
+            !hasPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        ) {
+            synchronized(pendingDownloadLock) {
+                cleanupPendingDownload(pendingLegacyDownload)
+                pendingLegacyDownload = pending
+            }
+            runOnUiThread {
+                storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            }
+            return
+        }
+        ioExecutor.execute { executeDownload(pending) }
+    }
+
+    private fun executeDownload(pending: PendingDownload) {
+        when (pending) {
+            is PendingDownload.HttpUrl -> {
+                val ok = downloadHttpToDownloads(pending.url, pending.userAgent, pending.fileName, pending.mimeType)
+                notifyDownloadResult(pending.fileName, ok)
+            }
+            is PendingDownload.DataUrl -> {
+                val saved = runCatching {
+                    ShareCastBridge.saveDataUrlToDownloads(
+                        applicationContext,
+                        pending.fileName,
+                        pending.mimeType,
+                        pending.url,
+                    ) != null
+                }.getOrDefault(false)
+                notifyDownloadResult(pending.fileName, saved)
+            }
+            is PendingDownload.BlobFile -> {
+                val blob = pending.completed
+                val saved = try {
+                    blob.tempFile.inputStream().use { input ->
+                        ShareCastBridge.saveStreamToDownloads(
+                            applicationContext,
+                            blob.fileName,
+                            blob.mimeType,
+                            input,
+                        ) != null
+                    }
+                } catch (_: Throwable) {
+                    false
+                } finally {
+                    runCatching { blob.tempFile.delete() }
+                }
+                notifyDownloadResult(blob.fileName, saved)
+            }
+        }
+    }
+
+    private fun cleanupPendingDownload(pending: PendingDownload?) {
+        if (pending is PendingDownload.BlobFile) {
+            runCatching { pending.completed.tempFile.delete() }
         }
     }
 
@@ -294,8 +514,7 @@ class MainActivity : AppCompatActivity() {
         mimeType: String?,
     ): Boolean {
         val parsed = runCatching { Uri.parse(url) }.getOrNull() ?: return false
-        val host = parsed.host.orEmpty()
-        if (!ShareCastBridge.isPrivateLanHost(host)) return false
+        if (!isTrustedOrigin(parsed.scheme, parsed.host, parsed.port, serverPort)) return false
 
         val conn = (URL(url).openConnection() as? HttpURLConnection) ?: return false
         return try {
@@ -324,18 +543,25 @@ class MainActivity : AppCompatActivity() {
 
     private fun notifyDownloadResult(fileName: String, ok: Boolean) {
         runOnUiThread {
-            val msg = if (ok) "Saved to Downloads: $fileName" else "Download failed: $fileName"
-            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            if (!isDestroyed) {
+                val msg = if (ok) "Saved to Downloads: $fileName" else "Download failed: $fileName"
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
     private fun injectNativeWebShims() {
         val js = """
             (function() {
-                if (window.FastMojoNative && !navigator.share) {
+                if (window.$NATIVE_BRIDGE_NAME && !navigator.share) {
                     navigator.share = async function(data) {
                         const d = data || {};
-                        window.FastMojoNative.shareLink(d.title || '', d.text || '', d.url || '');
+                        window.$NATIVE_BRIDGE_NAME.postMessage(JSON.stringify({
+                            type: 'share',
+                            title: String(d.title || ''),
+                            text: String(d.text || ''),
+                            url: String(d.url || '')
+                        }));
                     };
                 }
             })();
@@ -357,10 +583,12 @@ class MainActivity : AppCompatActivity() {
             }.getOrDefault(-1)
 
             if (port > 0) {
+                serverPort = port
                 val lanIp = ShareCastBridge.getDeviceLanIp(applicationContext)
                 CoreBridge.updateLanIp(lanIp)
                 runOnUiThread {
                     if (!isDestroyed) {
+                        attachOriginScopedWebBridge(port)
                         webView.loadUrl("http://127.0.0.1:$port/")
                     }
                 }
@@ -395,34 +623,58 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun requestNotificationPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !hasPermission(Manifest.permission.POST_NOTIFICATIONS)
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
-    /** JavaScript interface exposed as `window.FastMojoNative` inside the local origin WebView. */
-    private inner class NativeWebBridge {
-        @JavascriptInterface
-        fun shareLink(title: String, text: String, url: String) {
-            runOnUiThread {
-                ShareCastBridge.shareTextOrUrl(this@MainActivity, title, text, url)
-            }
+    companion object {
+        internal const val NATIVE_BRIDGE_NAME = "FastMojoNative"
+
+        /** Checks whether `(scheme, host, port)` matches the active local FastMojo origin. */
+        internal fun isTrustedOrigin(
+            scheme: String?,
+            host: String?,
+            port: Int,
+            trustedPort: Int,
+        ): Boolean {
+            if (trustedPort <= 0) return false
+            return scheme.equals("http", ignoreCase = true) &&
+                host == "127.0.0.1" &&
+                port == trustedPort
         }
 
-        @JavascriptInterface
-        fun saveDataUrl(filename: String, mimeType: String, dataUrl: String): Boolean {
-            val safeName = ShareCastBridge.sanitizeDisplayName(filename)
-            val saved = runCatching {
-                ShareCastBridge.saveDataUrlToDownloads(applicationContext, safeName, mimeType, dataUrl) != null
+        /** Parses [url] safely and checks whether it belongs to the trusted local server origin. */
+        internal fun isTrustedPageUrl(url: String?, trustedPort: Int): Boolean {
+            if (url.isNullOrBlank() || trustedPort <= 0) return false
+            return runCatching {
+                val parsed = java.net.URI(url)
+                isTrustedOrigin(parsed.scheme, parsed.host, parsed.port, trustedPort)
             }.getOrDefault(false)
-            notifyDownloadResult(safeName, saved)
-            return saved
+        }
+
+        /**
+         * Routes WebView top-level navigation strictly:
+         * - `http://127.0.0.1:<trustedPort>` stays in WebView.
+         * - `about:`, `data:`, `blob:`, `javascript:`, `file:` are blocked in WebView.
+         * - All external URLs (`http`, `https`, `mailto`, `tel`, other LAN hosts/ports) open externally.
+         */
+        internal fun classifyNavigation(
+            scheme: String?,
+            host: String?,
+            port: Int,
+            trustedPort: Int,
+        ): NavigationAction {
+            if (isTrustedOrigin(scheme, host, port, trustedPort)) {
+                return NavigationAction.ALLOW_IN_WEBVIEW
+            }
+            val lower = scheme?.lowercase().orEmpty()
+            if (lower in setOf("about", "data", "blob", "javascript", "file", "")) {
+                return NavigationAction.BLOCK_IN_WEBVIEW
+            }
+            return NavigationAction.OPEN_EXTERNAL
         }
     }
 }

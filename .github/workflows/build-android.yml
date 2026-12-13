@@ -137,15 +137,19 @@ jobs:
         run: |
           APK="android/app/build/outputs/apk/debug/app-debug.apk"
           test -f "$APK"
-          unzip -l "$APK" | grep -E "lib/arm64-v8a/libfastmojo_core\.so|assets/web/index\.html"
+          unzip -l "$APK" | grep -q "lib/arm64-v8a/libfastmojo_core\.so"
+          unzip -l "$APK" | grep -q "assets/web/index\.html"
           mkdir -p /tmp/apk-verify
           unzip -o "$APK" "lib/arm64-v8a/libfastmojo_core.so" -d /tmp/apk-verify
           python3 - <<'PY'
           import subprocess
           out = subprocess.check_output(["readelf", "-lW", "/tmp/apk-verify/lib/arm64-v8a/libfastmojo_core.so"], text=True)
           loads = [line for line in out.splitlines() if line.strip().startswith("LOAD")]
-          assert loads and all(int(line.split()[-1], 16) % 0x4000 == 0 for line in loads), out
-          print("Verified packaged APK contains 16 KB aligned libfastmojo_core.so")
+          assert loads, "No PT_LOAD segments found in packaged libfastmojo_core.so"
+          for line in loads:
+              align = int(line.split()[-1], 16)
+              assert align >= 0x4000 and align % 0x4000 == 0, f"Unaligned PT_LOAD ({hex(align)}): {line}"
+          print(f"Verified packaged APK contains 16 KB aligned libfastmojo_core.so ({len(loads)} segments)")
           PY
           ls -lh "$APK"
 

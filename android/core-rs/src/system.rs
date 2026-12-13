@@ -77,6 +77,16 @@ impl AppState {
         let _ = self.inner.events_tx.send(msg);
     }
 
+    /// Updates projector keep-awake flags, optionally notifies the platform hook, and emits SSE event.
+    pub fn set_projector_state(&self, enabled: bool, notify_hook: bool) {
+        self.inner.projector_enabled.store(enabled, Ordering::SeqCst);
+        self.inner.keep_awake_active.store(enabled, Ordering::SeqCst);
+        if notify_hook {
+            (self.inner.keep_awake_hook)(enabled);
+        }
+        self.emit_event("projector", json!({ "enabled": enabled }));
+    }
+
     /// Checks whether a remote client IP is permitted to access arbitrary non-stream workspace routes.
     pub fn is_lan_full_access(&self) -> bool {
         if !self.inner.lan_lock_enabled.load(Ordering::Relaxed) {
@@ -358,10 +368,7 @@ pub async fn toggle_projector(
     State(state): State<AppState>,
     Json(req): Json<ProjectorToggleRequest>,
 ) -> Json<Value> {
-    state.inner.projector_enabled.store(req.enabled, Ordering::SeqCst);
-    state.inner.keep_awake_active.store(req.enabled, Ordering::SeqCst);
-    (state.inner.keep_awake_hook)(req.enabled);
-    state.emit_event("projector", json!({ "enabled": req.enabled }));
+    state.set_projector_state(req.enabled, true);
     Json(json!({
         "success": true,
         "enabled": req.enabled,

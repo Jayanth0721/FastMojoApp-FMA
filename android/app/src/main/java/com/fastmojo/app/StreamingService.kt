@@ -18,6 +18,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import java.util.concurrent.Executors
 
 /**
  * Foreground `mediaPlayback` service keeping local HTTP streams, Wireless Cast, and Movie Party
@@ -25,13 +26,21 @@ import androidx.core.content.ContextCompat
  */
 class StreamingService : Service() {
 
+    enum class DispatchAction {
+        START_FOREGROUND_SERVICE,
+        SEND_STOP_ACTION,
+        NO_OP,
+    }
+
     /**
-     * Pure-JVM testable state machine ensuring WakeLock and WifiLock acquisitions are idempotent
-     * and both locks are released cleanly when streaming stops.
+     * Pure-JVM testable state machine ensuring WakeLock and WifiLock acquisitions are idempotent,
+     * re-acquire cleanly if the OS auto-releases a timed-out WakeLock, and release both locks
+     * cleanly when streaming stops.
      */
     class KeepAwakeTracker(
         private val onAcquire: () -> Unit = {},
         private val onRelease: () -> Unit = {},
+        private val isOsLockHeld: (() -> Boolean)? = null,
     ) {
         var wakeLockHeld: Boolean = false
             private set
@@ -44,13 +53,19 @@ class StreamingService : Service() {
 
         @Synchronized
         fun setKeepAwake(enabled: Boolean): Boolean {
-            if (enabled && !wakeLockHeld) {
+            val osHeld = isOsLockHeld?.invoke() ?: true
+            val effectivelyHeld = wakeLockHeld && osHeld
+            if (enabled && !effectivelyHeld) {
+                if (wakeLockHeld && !osHeld) {
+                    // OS timed out one or both locks; clean up before re-acquiring.
+                    onRelease()
+                }
                 onAcquire()
                 wakeLockHeld = true
                 wifiLockHeld = true
                 acquireCount++
                 return true
-            } else if (!enabled && wakeLockHeld) {
+            } else if (!enabled && (wakeLockHeld || (isOsLockHeld?.invoke() == true))) {
                 onRelease()
                 wakeLockHeld = false
                 wifiLockHeld = false
@@ -61,35 +76,77 @@ class StreamingService : Service() {
         }
     }
 
+    /**
+     * Coordinates `setKeepAwake(true/false)` dispatch against service lifecycle so rapid
+     * enable -> disable transitions before `onCreate()` never leave a stuck WakeLock or
+     * crash with `ForegroundServiceDidNotStartInTimeException`.
+     */
+    class ServiceDispatchState {
+        var desiredActive: Boolean = false
+            private set
+        var serviceRunning: Boolean = false
+            private set
+
+        @Synchronized
+        fun requestKeepAwake(enabled: Boolean): DispatchAction {
+            desiredActive = enabled
+            return when {
+                enabled -> DispatchAction.START_FOREGROUND_SERVICE
+                serviceRunning -> DispatchAction.SEND_STOP_ACTION
+                else -> DispatchAction.NO_OP
+            }
+        }
+
+        @Synchronized
+        fun onServiceCreated() {
+            serviceRunning = true
+        }
+
+        @Synchronized
+        fun shouldContinueAfterStartForeground(): Boolean = desiredActive
+
+        @Synchronized
+        fun onServiceDestroyed() {
+            serviceRunning = false
+        }
+    }
+
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var mediaSession: MediaSession? = null
+    private val jniExecutor = Executors.newSingleThreadExecutor()
 
     private val lockTracker = KeepAwakeTracker(
         onAcquire = ::acquireSystemLocks,
         onRelease = ::releaseSystemLocks,
+        isOsLockHeld = {
+            val wlOk = wakeLock == null || wakeLock?.isHeld == true
+            val wflOk = wifiLock == null || wifiLock?.isHeld == true
+            (wakeLock != null || wifiLock != null) && wlOk && wflOk
+        },
     )
 
     override fun onCreate() {
         super.onCreate()
-        isServiceRunning = true
+        dispatchState.onServiceCreated()
         ensureNotificationChannel()
         initMediaSession()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_STOP_STREAMING -> {
-                lockTracker.setKeepAwake(false)
-                updateMediaSessionState(playing = false)
-                if (CoreBridge.isKeepAwakeActive) {
-                    CoreBridge.onProjectorKeepAwakeChanged(false)
-                }
-                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                stopSelf()
-                return START_NOT_STICKY
+        return when (intent?.action) {
+            ACTION_STOP_FROM_NOTIFICATION -> {
+                dispatchState.requestKeepAwake(false)
+                stopAndRelease(notifyRustStop = true)
+                START_NOT_STICKY
+            }
+            ACTION_RELEASE_AND_STOP -> {
+                dispatchState.requestKeepAwake(false)
+                stopAndRelease(notifyRustStop = false)
+                START_NOT_STICKY
             }
             else -> {
+                // Always enter foreground immediately to satisfy Android 8+ startForegroundService contract.
                 val notification = buildNotification()
                 ServiceCompat.startForeground(
                     this,
@@ -97,23 +154,41 @@ class StreamingService : Service() {
                     notification,
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
                 )
-                lockTracker.setKeepAwake(true)
-                updateMediaSessionState(playing = true)
+                if (!dispatchState.shouldContinueAfterStartForeground()) {
+                    stopAndRelease(notifyRustStop = false)
+                    START_NOT_STICKY
+                } else {
+                    lockTracker.setKeepAwake(true)
+                    updateMediaSessionState(playing = true)
+                    START_STICKY
+                }
             }
         }
-        return START_STICKY
     }
 
     override fun onDestroy() {
-        isServiceRunning = false
+        dispatchState.onServiceDestroyed()
         lockTracker.setKeepAwake(false)
         updateMediaSessionState(playing = false)
         mediaSession?.release()
         mediaSession = null
+        jniExecutor.shutdown()
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun stopAndRelease(notifyRustStop: Boolean) {
+        lockTracker.setKeepAwake(false)
+        updateMediaSessionState(playing = false)
+        if (notifyRustStop) {
+            jniExecutor.execute {
+                CoreBridge.stopProjectorFromService()
+            }
+        }
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
 
     private fun acquireSystemLocks() {
         val powerMgr = getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -127,7 +202,8 @@ class StreamingService : Service() {
         }
         wakeLock?.let { wl ->
             if (!wl.isHeld) {
-                // 12-hour bounded acquire avoids Android Lint WakeLockTimeout warnings.
+                // 12-hour bounded acquire avoids Android Lint WakeLockTimeout warnings;
+                // KeepAwakeTracker checks actual OS isHeld so expiry is recovered cleanly.
                 wl.acquire(12 * 60 * 60 * 1000L)
             }
         }
@@ -214,7 +290,7 @@ class StreamingService : Service() {
         )
 
         val stopIntent = Intent(this, StreamingService::class.java).apply {
-            action = ACTION_STOP_STREAMING
+            action = ACTION_STOP_FROM_NOTIFICATION
         }
         val stopPending = PendingIntent.getService(
             this,
@@ -238,22 +314,36 @@ class StreamingService : Service() {
         const val CHANNEL_ID = "fastmojo_streaming"
         const val NOTIFICATION_ID = 3231
         const val ACTION_START_STREAMING = "com.fastmojo.app.ACTION_START_STREAMING"
-        const val ACTION_STOP_STREAMING = "com.fastmojo.app.ACTION_STOP_STREAMING"
+        const val ACTION_STOP_FROM_NOTIFICATION = "com.fastmojo.app.ACTION_STOP_FROM_NOTIFICATION"
+        const val ACTION_RELEASE_AND_STOP = "com.fastmojo.app.ACTION_RELEASE_AND_STOP"
 
-        @Volatile
-        var isServiceRunning: Boolean = false
-            private set
+        private val dispatchState = ServiceDispatchState()
 
-        /** Starts or stops [StreamingService] cleanly without triggering Android 12+ stop crashes. */
+        val isServiceRunning: Boolean
+            get() = dispatchState.serviceRunning
+
+        /**
+         * Starts or stops [StreamingService] cleanly without racing `startForegroundService()`
+         * against immediate cancellation or triggering `ForegroundServiceDidNotStartInTimeException`.
+         */
         fun setKeepAwake(context: Context, enabled: Boolean) {
             val appCtx = context.applicationContext
-            if (enabled) {
-                val intent = Intent(appCtx, StreamingService::class.java).apply {
-                    action = ACTION_START_STREAMING
+            when (dispatchState.requestKeepAwake(enabled)) {
+                DispatchAction.START_FOREGROUND_SERVICE -> {
+                    val intent = Intent(appCtx, StreamingService::class.java).apply {
+                        action = ACTION_START_STREAMING
+                    }
+                    runCatching { ContextCompat.startForegroundService(appCtx, intent) }
                 }
-                runCatching { ContextCompat.startForegroundService(appCtx, intent) }
-            } else if (isServiceRunning) {
-                runCatching { appCtx.stopService(Intent(appCtx, StreamingService::class.java)) }
+                DispatchAction.SEND_STOP_ACTION -> {
+                    val stopIntent = Intent(appCtx, StreamingService::class.java).apply {
+                        action = ACTION_RELEASE_AND_STOP
+                    }
+                    runCatching { appCtx.startService(stopIntent) }.onFailure {
+                        runCatching { appCtx.stopService(Intent(appCtx, StreamingService::class.java)) }
+                    }
+                }
+                DispatchAction.NO_OP -> Unit
             }
         }
     }

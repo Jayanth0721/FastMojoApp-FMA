@@ -5,9 +5,9 @@ import java.util.concurrent.CopyOnWriteArraySet
 /**
  * JNI bridge between Kotlin Android shell and embedded Rust `libfastmojo_core.so`.
  *
- * Native library loading is deferred until [startLocalServer], [stopLocalServer], or
- * [updateLanIp] is invoked so pure-JVM unit tests can exercise callback state without
- * requiring an Android NDK `.so` on `java.library.path`.
+ * Native library loading is deferred until [startLocalServer], [stopLocalServer],
+ * [updateLanIp], or [disableProjectorFromNative] is invoked so pure-JVM unit tests can
+ * exercise callback state without requiring an Android NDK `.so` on `java.library.path`.
  */
 object CoreBridge {
     private val lock = Any()
@@ -17,6 +17,10 @@ object CoreBridge {
 
     @Volatile
     var isKeepAwakeActive: Boolean = false
+        private set
+
+    @Volatile
+    var isUiAttached: Boolean = false
         private set
 
     private val keepAwakeListeners = CopyOnWriteArraySet<(Boolean) -> Unit>()
@@ -30,6 +34,11 @@ object CoreBridge {
                 nativeLoaded = true
             }
         }
+    }
+
+    /** Tracks whether [MainActivity] is currently active so background service stop knows if server can stay alive. */
+    fun setUiAttached(attached: Boolean) {
+        isUiAttached = attached
     }
 
     /** Starts the embedded Axum server on `0.0.0.0:<preferredPort>` (or OS ephemeral port). */
@@ -50,6 +59,20 @@ object CoreBridge {
         setLanIp(ip)
     }
 
+    /**
+     * Synchronizes Rust `AppState.projector_enabled` / `keep_awake_active` when the user taps
+     * "Stop Streaming" on the Android notification, and shuts down the embedded server if no UI
+     * activity remains open.
+     */
+    fun stopProjectorFromService() {
+        onProjectorKeepAwakeChanged(false)
+        if (!nativeLoaded) return
+        disableProjectorKeepAwake()
+        if (!isUiAttached) {
+            stopLocalServer()
+        }
+    }
+
     /** Registers a listener notified whenever Rust or user action toggles projector keep-awake. */
     fun registerKeepAwakeListener(listener: (Boolean) -> Unit) {
         keepAwakeListeners.add(listener)
@@ -64,6 +87,7 @@ object CoreBridge {
     internal fun clearKeepAwakeListeners() {
         keepAwakeListeners.clear()
         isKeepAwakeActive = false
+        isUiAttached = false
     }
 
     @JvmStatic
@@ -74,6 +98,9 @@ object CoreBridge {
 
     @JvmStatic
     external fun setLanIp(ip: String)
+
+    @JvmStatic
+    external fun disableProjectorKeepAwake()
 
     /**
      * Invoked via JNI from Rust `KeepAwakeHook` (`android/core-rs/src/lib.rs`) when

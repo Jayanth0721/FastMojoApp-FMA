@@ -12,25 +12,162 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
+import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FilterInputStream
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Android SAF filename/URI sanitization, scoped-storage Downloads export, LAN IP resolution,
- * and native share-sheet / Cast intent helpers.
+ * Android SAF filename/URI sanitization, MIME normalization, scoped-storage Downloads export,
+ * chunked blob transfer staging, LAN IP resolution, and native share-sheet helpers.
  */
 object ShareCastBridge {
     private const val FALLBACK_FILENAME = "upload_file.bin"
     private val UNSAFE_FILENAME_REGEX = Regex("[:*?\"<>|\\u0000-\\u001F]")
+    private val SAFE_TRANSFER_ID_REGEX = Regex("[^A-Za-z0-9_-]")
+
+    const val STREAM_BUFFER_SIZE: Int = 64 * 1024
+    const val MAX_DATA_URL_BYTES: Int = 16 * 1024 * 1024
+    const val MAX_BLOB_DOWNLOAD_BYTES: Long = 512L * 1024 * 1024
+    const val MAX_BLOB_CHUNK_BASE64_CHARS: Int = 1024 * 1024
 
     /** Scoped storage destination strategy selected per Android API level. */
     enum class DownloadTarget {
         MEDIA_STORE_DOWNLOADS,
         LEGACY_EXTERNAL_DOWNLOADS,
+    }
+
+    /** Parsed RFC 2397 `data:` URI metadata + raw payload slice. */
+    data class DataUrlSpec(
+        val mimeType: String?,
+        val isBase64: Boolean,
+        val payload: String,
+    )
+
+    /** Result of a completed chunked `blob:` download written to sandbox storage. */
+    data class CompletedBlob(
+        val tempFile: File,
+        val fileName: String,
+        val mimeType: String?,
+    )
+
+    private class BoundedInputStream(
+        input: InputStream,
+        private val maxBytes: Long,
+    ) : FilterInputStream(input) {
+        private var bytesRead: Long = 0
+
+        override fun read(): Int {
+            val b = super.read()
+            if (b != -1) {
+                bytesRead++
+                if (bytesRead > maxBytes) {
+                    throw IllegalStateException("Download exceeds maximum allowed size ($maxBytes bytes)")
+                }
+            }
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val n = super.read(b, off, len)
+            if (n > 0) {
+                bytesRead += n
+                if (bytesRead > maxBytes) {
+                    throw IllegalStateException("Download exceeds maximum allowed size ($maxBytes bytes)")
+                }
+            }
+            return n
+        }
+    }
+
+    /**
+     * Stages multi-chunk `blob:` transfers directly to sandbox temp files so large browser blobs
+     * never allocate a monolithic DataURL string or `ByteArray` on the Android heap.
+     */
+    class BlobTransferManager(
+        private val stagingDir: File,
+        private val maxTotalBytes: Long = MAX_BLOB_DOWNLOAD_BYTES,
+    ) {
+        private class Session(
+            val tempFile: File,
+            val output: OutputStream,
+            val fileName: String,
+            val mimeType: String?,
+            var bytesWritten: Long = 0L,
+        )
+
+        private val sessions = ConcurrentHashMap<String, Session>()
+
+        @Synchronized
+        fun start(transferId: String, rawFileName: String, mimeType: String?) {
+            val safeId = transferId.replace(SAFE_TRANSFER_ID_REGEX, "_")
+                .ifEmpty { "blob_${System.nanoTime()}" }
+            abort(safeId)
+            stagingDir.mkdirs()
+
+            val fileName = sanitizeDisplayName(rawFileName)
+            val tempFile = File(stagingDir, "$safeId.part")
+            val rootPath = stagingDir.canonicalFile.path
+            val tempPath = tempFile.canonicalFile.path
+            if (!tempPath.startsWith("$rootPath${File.separator}")) {
+                throw SecurityException("Blocked unsafe blob staging path: $tempPath")
+            }
+            val output = BufferedOutputStream(tempFile.outputStream(), STREAM_BUFFER_SIZE)
+            sessions[safeId] = Session(tempFile, output, fileName, mimeType)
+        }
+
+        @Synchronized
+        fun appendBase64Chunk(transferId: String, base64Chunk: String) {
+            val safeId = transferId.replace(SAFE_TRANSFER_ID_REGEX, "_")
+            val session = sessions[safeId] ?: error("Unknown blob transfer: $safeId")
+            if (base64Chunk.length > MAX_BLOB_CHUNK_BASE64_CHARS) {
+                abort(safeId)
+                throw IllegalArgumentException("Blob chunk exceeds allowed frame size")
+            }
+            val decoded = try {
+                Base64.getMimeDecoder().decode(base64Chunk)
+            } catch (e: IllegalArgumentException) {
+                abort(safeId)
+                throw e
+            }
+            if (session.bytesWritten + decoded.size > maxTotalBytes) {
+                abort(safeId)
+                throw IllegalStateException("Blob download exceeds maximum size ($maxTotalBytes bytes)")
+            }
+            session.output.write(decoded)
+            session.bytesWritten += decoded.size
+        }
+
+        @Synchronized
+        fun finishToTempFile(transferId: String): CompletedBlob? {
+            val safeId = transferId.replace(SAFE_TRANSFER_ID_REGEX, "_")
+            val session = sessions.remove(safeId) ?: return null
+            session.output.flush()
+            session.output.close()
+            return CompletedBlob(session.tempFile, session.fileName, session.mimeType)
+        }
+
+        @Synchronized
+        fun abort(transferId: String) {
+            val safeId = transferId.replace(SAFE_TRANSFER_ID_REGEX, "_")
+            val session = sessions.remove(safeId) ?: return
+            runCatching { session.output.close() }
+            runCatching { session.tempFile.delete() }
+        }
+
+        @Synchronized
+        fun abortAll() {
+            for (id in sessions.keys.toList()) {
+                abort(id)
+            }
+        }
     }
 
     /**
@@ -53,6 +190,45 @@ object ShareCastBridge {
             DownloadTarget.LEGACY_EXTERNAL_DOWNLOADS
         }
 
+    /** Returns `true` when runtime `WRITE_EXTERNAL_STORAGE` is required to write to Downloads (API 26-28). */
+    fun needsLegacyWritePermission(sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
+        sdkInt < Build.VERSION_CODES.Q
+
+    /**
+     * Resolves WebView `FileChooserParams.acceptTypes` into Android `EXTRA_MIME_TYPES`.
+     *
+     * Immediately returns `emptyArray()` whenever `"*/*"` appears (even alongside specific types)
+     * or when an extension cannot be resolved so the SAF picker never hides valid user files.
+     */
+    fun resolveAcceptMimeTypes(
+        acceptTypes: Array<String>?,
+        extensionToMime: (String) -> String?,
+    ): Array<String> {
+        if (acceptTypes.isNullOrEmpty()) return emptyArray()
+        val resolved = LinkedHashSet<String>()
+        for (raw in acceptTypes) {
+            for (token in raw.split(',')) {
+                val entry = token.trim()
+                if (entry.isEmpty()) continue
+                if (entry == "*/*") return emptyArray()
+                if (entry.contains('/')) {
+                    resolved.add(entry)
+                } else if (entry.startsWith('.')) {
+                    val ext = entry.removePrefix(".").lowercase()
+                    val mapped = extensionToMime(ext)
+                    if (!mapped.isNullOrBlank()) {
+                        resolved.add(mapped)
+                    } else {
+                        return emptyArray()
+                    }
+                } else {
+                    return emptyArray()
+                }
+            }
+        }
+        return resolved.toTypedArray()
+    }
+
     /** Checks whether [host] belongs to loopback or RFC1918/mDNS private LAN ranges. */
     fun isPrivateLanHost(host: String): Boolean {
         val h = host.trim().lowercase()
@@ -68,6 +244,75 @@ object ShareCastBridge {
             (a == 192 && b == 168) ||
             (a == 172 && b in 16..31) ||
             (a == 169 && b == 254)
+    }
+
+    /** Parses an RFC 2397 `data:` URI header and payload without allocating decoded bytes. */
+    fun parseDataUrlSpec(dataUrl: String): DataUrlSpec {
+        if (!dataUrl.startsWith("data:", ignoreCase = true)) {
+            throw IllegalArgumentException("Expected data: URI")
+        }
+        val commaIdx = dataUrl.indexOf(',')
+        if (commaIdx < 0) {
+            throw IllegalArgumentException("Malformed data: URI missing comma separator")
+        }
+        val header = dataUrl.substring(5, commaIdx)
+        val tokens = if (header.isEmpty()) emptyList() else header.split(';')
+        val isBase64 = tokens.any { it.trim().equals("base64", ignoreCase = true) }
+        val mime = tokens.firstOrNull()?.trim()?.takeIf { it.contains('/') }
+        val payload = dataUrl.substring(commaIdx + 1)
+        return DataUrlSpec(mimeType = mime, isBase64 = isBase64, payload = payload)
+    }
+
+    /** Percent-decodes a non-base64 `data:` URI payload while preserving literal `+` characters. */
+    fun percentDecodeDataPayload(raw: String, maxBytes: Int = MAX_DATA_URL_BYTES): ByteArray {
+        val out = ByteArrayOutputStream(minOf(raw.length, 4096))
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (ch == '%' && i + 2 < raw.length) {
+                val hi = raw[i + 1].digitToIntOrNull(16)
+                val lo = raw[i + 2].digitToIntOrNull(16)
+                if (hi != null && lo != null) {
+                    if (out.size() + 1 > maxBytes) {
+                        throw IllegalStateException("Data URI exceeds max size ($maxBytes bytes)")
+                    }
+                    out.write((hi shl 4) or lo)
+                    i += 3
+                    continue
+                }
+            }
+            val utf8 = ch.toString().toByteArray(Charsets.UTF_8)
+            if (out.size() + utf8.size > maxBytes) {
+                throw IllegalStateException("Data URI exceeds max size ($maxBytes bytes)")
+            }
+            out.write(utf8)
+            i++
+        }
+        return out.toByteArray()
+    }
+
+    /**
+     * Opens a streaming [InputStream] for either `;base64` or plain/percent-encoded `data:` URIs
+     * while enforcing [maxBytes] before and during streaming.
+     */
+    fun openDataUrlStream(
+        dataUrl: String,
+        mimeHint: String? = null,
+        maxBytes: Int = MAX_DATA_URL_BYTES,
+    ): Pair<String, InputStream> {
+        val spec = parseDataUrlSpec(dataUrl)
+        val resolvedMime = spec.mimeType ?: mimeHint ?: "text/plain"
+        val stream: InputStream = if (spec.isBase64) {
+            val estimatedBytes = (spec.payload.length.toLong() * 3L) / 4L
+            if (estimatedBytes > maxBytes.toLong() + 4L) {
+                throw IllegalStateException("Base64 data URI exceeds max size ($maxBytes bytes)")
+            }
+            val decodedStream = Base64.getMimeDecoder().wrap(spec.payload.byteInputStream(Charsets.US_ASCII))
+            BoundedInputStream(decodedStream, maxBytes.toLong())
+        } else {
+            ByteArrayInputStream(percentDecodeDataPayload(spec.payload, maxBytes))
+        }
+        return resolvedMime to stream
     }
 
     /** Resolves a safe display name for an Android `content://` SAF URI. */
@@ -99,7 +344,7 @@ object ShareCastBridge {
 
         context.contentResolver.openInputStream(uri)?.use { input ->
             outFile.outputStream().use { output ->
-                input.copyTo(output, bufferSize = 64 * 1024)
+                input.copyTo(output, bufferSize = STREAM_BUFFER_SIZE)
             }
         } ?: throw IllegalStateException("Unable to open input stream for URI: $uri")
         return outFile
@@ -113,8 +358,7 @@ object ShareCastBridge {
         input: InputStream,
     ): Uri? {
         val fileName = sanitizeDisplayName(rawFileName)
-        val safeMime = mimeType?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
-            ?: "application/octet-stream"
+        val safeMime = mimeType?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
 
         return when (selectDownloadTarget()) {
             DownloadTarget.MEDIA_STORE_DOWNLOADS -> saveViaMediaStore(context, fileName, safeMime, input)
@@ -122,24 +366,22 @@ object ShareCastBridge {
         }
     }
 
-    /** Decodes a `data:` URI (or raw base64 payload) and saves it to Downloads. */
+    /** Streams a `data:` URI (base64 or percent-encoded) to Android Downloads with bounded memory. */
     fun saveDataUrlToDownloads(
         context: Context,
         rawFileName: String,
         mimeHint: String?,
-        dataUrlOrBase64: String,
+        dataUrl: String,
     ): Uri? {
-        val commaIdx = dataUrlOrBase64.indexOf(',')
-        val header = if (commaIdx > 0) dataUrlOrBase64.substring(0, commaIdx) else ""
-        val payload = if (commaIdx >= 0) dataUrlOrBase64.substring(commaIdx + 1) else dataUrlOrBase64
-        val parsedMime = header.removePrefix("data:").substringBefore(';').takeIf { it.contains('/') }
-        val bytes = Base64.getMimeDecoder().decode(payload)
-        return saveStreamToDownloads(
-            context = context,
-            rawFileName = rawFileName,
-            mimeType = parsedMime ?: mimeHint,
-            input = ByteArrayInputStream(bytes),
-        )
+        val (resolvedMime, stream) = openDataUrlStream(dataUrl, mimeHint)
+        return stream.use { input ->
+            saveStreamToDownloads(
+                context = context,
+                rawFileName = rawFileName,
+                mimeType = resolvedMime,
+                input = input,
+            )
+        }
     }
 
     private fun saveViaMediaStore(
@@ -159,7 +401,7 @@ object ShareCastBridge {
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
         return try {
             resolver.openOutputStream(uri)?.use { out ->
-                input.copyTo(out, bufferSize = 64 * 1024)
+                input.copyTo(out, bufferSize = STREAM_BUFFER_SIZE)
             } ?: error("Failed to open MediaStore output stream")
             values.clear()
             values.put(MediaStore.Downloads.IS_PENDING, 0)
@@ -182,7 +424,7 @@ object ShareCastBridge {
         downloadsDir.mkdirs()
         val destFile = uniqueFile(downloadsDir, fileName)
         destFile.outputStream().use { out ->
-            input.copyTo(out, bufferSize = 64 * 1024)
+            input.copyTo(out, bufferSize = STREAM_BUFFER_SIZE)
         }
         MediaScannerConnection.scanFile(context, arrayOf(destFile.absolutePath), arrayOf(mimeType), null)
         return Uri.fromFile(destFile)

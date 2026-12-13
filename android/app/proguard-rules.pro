@@ -6,8 +6,3 @@
 -keepclasseswithmembers class com.fastmojo.app.** {
     native <methods>;
 }
-
-# Preserve WebView @JavascriptInterface bridge methods.
--keepclassmembers class * {
-    @android.webkit.JavascriptInterface <methods>;
-}

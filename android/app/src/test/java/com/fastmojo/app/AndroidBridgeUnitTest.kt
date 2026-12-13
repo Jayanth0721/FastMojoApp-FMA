@@ -1,21 +1,27 @@
 package com.fastmojo.app
 
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.FileNotFoundException
 import java.io.InputStream
 import java.nio.file.Files
+import java.util.Base64
 
 /**
  * Pure-JVM unit tests exercising production Android shell helpers:
- * - [ShareCastBridge]: SAF display-name sanitization, scoped storage routing, and LAN host checks
+ * - [ShareCastBridge]: SAF display-name sanitization, MIME accept filter, scoped storage routing,
+ *   base64 & percent-encoded `data:` URI streaming, and chunked `BlobTransferManager` staging
+ * - [MainActivity]: strict `http://127.0.0.1:<port>` navigation & origin pinning
  * - [WebAssetExtractor]: warm-boot version stamp skip and extraction into sandbox directory
- * - [StreamingService.KeepAwakeTracker]: idempotent WakeLock/WifiLock state transitions
- * - [CoreBridge]: JNI keep-awake callback dispatch on JVM without requiring native `.so`
+ * - [StreamingService.KeepAwakeTracker] & [StreamingService.ServiceDispatchState]: race-free
+ *   enable->disable coordination, idempotent locking, and WakeLock timeout recovery
+ * - [CoreBridge]: JNI keep-awake callback & service-stop state synchronization on JVM
  * - OCR bounding box normalization pinned ahead of Task 6 `PdfOcrBridge.kt`
  */
 class AndroidBridgeUnitTest {
@@ -35,22 +41,138 @@ class AndroidBridgeUnitTest {
     }
 
     @Test
-    fun scopedStorageRoutingUsesMediaStoreOnQPlusAndLegacyBelow() {
+    fun resolveAcceptMimeTypesRespectsWildcardAndUnknownExtensions() {
+        val mimeLookup: (String) -> String? = { ext ->
+            when (ext) {
+                "pdf" -> "application/pdf"
+                "png" -> "image/png"
+                "mp4" -> "video/mp4"
+                else -> null
+            }
+        }
+
+        // Wildcard "*/*" anywhere in acceptTypes must disable restrictive MIME filtering.
+        assertArrayEquals(
+            emptyArray<String>(),
+            ShareCastBridge.resolveAcceptMimeTypes(arrayOf(".pdf", "*/*"), mimeLookup),
+        )
+        assertArrayEquals(
+            emptyArray<String>(),
+            ShareCastBridge.resolveAcceptMimeTypes(arrayOf("video/*,*/*"), mimeLookup),
+        )
+        assertArrayEquals(
+            emptyArray<String>(),
+            ShareCastBridge.resolveAcceptMimeTypes(arrayOf(".unknown"), mimeLookup),
+        )
+        assertArrayEquals(
+            arrayOf("application/pdf", "image/png", "video/mp4"),
+            ShareCastBridge.resolveAcceptMimeTypes(arrayOf(".pdf,.png", "video/mp4"), mimeLookup),
+        )
+    }
+
+    @Test
+    fun scopedStorageRoutingAndLegacyWritePermissionFollowApiLevel() {
         assertEquals(
             ShareCastBridge.DownloadTarget.LEGACY_EXTERNAL_DOWNLOADS,
             ShareCastBridge.selectDownloadTarget(26),
         )
-        assertEquals(
-            ShareCastBridge.DownloadTarget.LEGACY_EXTERNAL_DOWNLOADS,
-            ShareCastBridge.selectDownloadTarget(28),
-        )
+        assertTrue(ShareCastBridge.needsLegacyWritePermission(26))
+        assertTrue(ShareCastBridge.needsLegacyWritePermission(28))
+
         assertEquals(
             ShareCastBridge.DownloadTarget.MEDIA_STORE_DOWNLOADS,
             ShareCastBridge.selectDownloadTarget(29),
         )
+        assertFalse(ShareCastBridge.needsLegacyWritePermission(29))
+        assertFalse(ShareCastBridge.needsLegacyWritePermission(35))
+    }
+
+    @Test
+    fun dataUrlDecoderHandlesBase64AndPercentEncodedNonBase64() {
+        val b64Payload = Base64.getEncoder().encodeToString("FastMojo PDF Bytes".toByteArray())
+        val (b64Mime, b64Stream) = ShareCastBridge.openDataUrlStream(
+            "data:application/pdf;base64,$b64Payload",
+        )
+        assertEquals("application/pdf", b64Mime)
+        assertEquals("FastMojo PDF Bytes", b64Stream.use { it.readBytes().toString(Charsets.UTF_8) })
+
+        // Non-base64 UTF-8 percent-encoded payload preserves '+' literally and decodes UTF-8.
+        val (txtMime, txtStream) = ShareCastBridge.openDataUrlStream(
+            "data:text/plain;charset=utf-8,Hello%2C%20Caf%C3%A9%2B1%21",
+        )
+        assertEquals("text/plain", txtMime)
+        assertEquals("Hello, Café+1!", txtStream.use { it.readBytes().toString(Charsets.UTF_8) })
+
+        // Bare RFC 2397 data:, payload defaults to text/plain.
+        val (bareMime, bareStream) = ShareCastBridge.openDataUrlStream("data:,ok%20go")
+        assertEquals("text/plain", bareMime)
+        assertEquals("ok go", bareStream.use { it.readBytes().toString(Charsets.UTF_8) })
+    }
+
+    @Test
+    fun blobTransferManagerStreamsChunksToTempFileWithSizeGuard() {
+        val tempDir = Files.createTempDirectory("fastmojo_blob_stage").toFile()
+        try {
+            val manager = ShareCastBridge.BlobTransferManager(tempDir, maxTotalBytes = 1024)
+            manager.start("tx-1", "../../snap:1.png", "image/png")
+            manager.appendBase64Chunk("tx-1", Base64.getEncoder().encodeToString("chunk1-".toByteArray()))
+            manager.appendBase64Chunk("tx-1", Base64.getEncoder().encodeToString("chunk2".toByteArray()))
+            val completed = manager.finishToTempFile("tx-1")
+            assertNotNull(completed)
+            assertEquals("snap_1.png", completed!!.fileName)
+            assertEquals("chunk1-chunk2", completed.tempFile.readText())
+            completed.tempFile.delete()
+
+            // Oversized transfer aborts cleanly and deletes partial staging file.
+            manager.start("tx-over", "big.bin", "application/octet-stream")
+            val oversized = Base64.getEncoder().encodeToString(ByteArray(2048))
+            var threw = false
+            try {
+                manager.appendBase64Chunk("tx-over", oversized)
+            } catch (_: IllegalStateException) {
+                threw = true
+            }
+            assertTrue(threw)
+            assertFalse(tempDir.resolve("tx-over.part").exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun webViewNavigationAndOriginPinningAllowOnlyActiveLocalPort() {
+        assertTrue(MainActivity.isTrustedOrigin("http", "127.0.0.1", 8765, 8765))
+        assertFalse(MainActivity.isTrustedOrigin("http", "127.0.0.1", 9999, 8765))
+        assertFalse(MainActivity.isTrustedOrigin("https", "127.0.0.1", 8765, 8765))
+        assertFalse(MainActivity.isTrustedOrigin("http", "192.168.1.50", 8765, 8765))
+
+        assertTrue(MainActivity.isTrustedPageUrl("http://127.0.0.1:8765/media", 8765))
+        assertFalse(MainActivity.isTrustedPageUrl("http://127.0.0.1:8766/media", 8765))
+        assertFalse(MainActivity.isTrustedPageUrl("https://evil.example/", 8765))
+
         assertEquals(
-            ShareCastBridge.DownloadTarget.MEDIA_STORE_DOWNLOADS,
-            ShareCastBridge.selectDownloadTarget(35),
+            MainActivity.NavigationAction.ALLOW_IN_WEBVIEW,
+            MainActivity.classifyNavigation("http", "127.0.0.1", 8765, 8765),
+        )
+        assertEquals(
+            MainActivity.NavigationAction.BLOCK_IN_WEBVIEW,
+            MainActivity.classifyNavigation("data", null, -1, 8765),
+        )
+        assertEquals(
+            MainActivity.NavigationAction.BLOCK_IN_WEBVIEW,
+            MainActivity.classifyNavigation("about", null, -1, 8765),
+        )
+        assertEquals(
+            MainActivity.NavigationAction.OPEN_EXTERNAL,
+            MainActivity.classifyNavigation("https", "github.com", -1, 8765),
+        )
+        assertEquals(
+            MainActivity.NavigationAction.OPEN_EXTERNAL,
+            MainActivity.classifyNavigation("mailto", null, -1, 8765),
+        )
+        assertEquals(
+            MainActivity.NavigationAction.OPEN_EXTERNAL,
+            MainActivity.classifyNavigation("http", "192.168.1.50", 8765, 8765),
         )
     }
 
@@ -118,12 +240,20 @@ class AndroidBridgeUnitTest {
     }
 
     @Test
-    fun projectorServiceWakeLockStateTransitionsCleanly() {
+    fun projectorServiceWakeLockTransitionsAndTimeoutRecoveryWorkCleanly() {
         var systemAcquireCalls = 0
         var systemReleaseCalls = 0
+        var simulatedOsHeld = false
         val tracker = StreamingService.KeepAwakeTracker(
-            onAcquire = { systemAcquireCalls++ },
-            onRelease = { systemReleaseCalls++ },
+            onAcquire = {
+                simulatedOsHeld = true
+                systemAcquireCalls++
+            },
+            onRelease = {
+                simulatedOsHeld = false
+                systemReleaseCalls++
+            },
+            isOsLockHeld = { simulatedOsHeld },
         )
 
         assertTrue(tracker.setKeepAwake(true))
@@ -132,33 +262,71 @@ class AndroidBridgeUnitTest {
         assertEquals(1, tracker.acquireCount)
         assertEquals(1, systemAcquireCalls)
 
-        // Idempotent repeat enable must not double-acquire leaks
+        // Idempotent repeat enable while OS lock is held must not double-acquire.
         assertFalse(tracker.setKeepAwake(true))
         assertEquals(1, tracker.acquireCount)
         assertEquals(1, systemAcquireCalls)
 
-        // Stop streaming releases both locks
+        // Simulate 12h OS WakeLock timeout expiry: next setKeepAwake(true) must re-acquire.
+        simulatedOsHeld = false
+        assertTrue(tracker.setKeepAwake(true))
+        assertEquals(2, tracker.acquireCount)
+        assertEquals(2, systemAcquireCalls)
+        assertEquals(1, systemReleaseCalls)
+
+        // Stop streaming releases both locks.
         assertTrue(tracker.setKeepAwake(false))
         assertFalse(tracker.wakeLockHeld)
         assertFalse(tracker.wifiLockHeld)
         assertEquals(1, tracker.releaseCount)
-        assertEquals(1, systemReleaseCalls)
+        assertEquals(2, systemReleaseCalls)
 
-        // Idempotent repeat disable is a no-op
+        // Idempotent repeat disable is a no-op.
         assertFalse(tracker.setKeepAwake(false))
         assertEquals(1, tracker.releaseCount)
     }
 
     @Test
-    fun coreBridgeDispatchesKeepAwakeEventsWithoutNativeLibOnJvm() {
+    fun serviceDispatchPreventsFastEnableDisableRaceBeforeOnCreate() {
+        val dispatch = StreamingService.ServiceDispatchState()
+
+        // Rapid enable -> disable before onCreate runs: must NOT skip cancelling the pending start.
+        assertEquals(
+            StreamingService.DispatchAction.START_FOREGROUND_SERVICE,
+            dispatch.requestKeepAwake(true),
+        )
+        assertEquals(
+            StreamingService.DispatchAction.NO_OP,
+            dispatch.requestKeepAwake(false),
+        )
+        dispatch.onServiceCreated()
+        assertFalse(dispatch.shouldContinueAfterStartForeground())
+        dispatch.onServiceDestroyed()
+
+        // Normal enable -> start -> stop flow dispatches explicit stop action.
+        assertEquals(
+            StreamingService.DispatchAction.START_FOREGROUND_SERVICE,
+            dispatch.requestKeepAwake(true),
+        )
+        dispatch.onServiceCreated()
+        assertTrue(dispatch.shouldContinueAfterStartForeground())
+        assertEquals(
+            StreamingService.DispatchAction.SEND_STOP_ACTION,
+            dispatch.requestKeepAwake(false),
+        )
+    }
+
+    @Test
+    fun coreBridgeDispatchesKeepAwakeAndServiceStopWithoutNativeLibOnJvm() {
         val observed = mutableListOf<Boolean>()
         val listener: (Boolean) -> Unit = { enabled -> observed.add(enabled) }
         CoreBridge.registerKeepAwakeListener(listener)
+        CoreBridge.setUiAttached(true)
 
         CoreBridge.onProjectorKeepAwakeChanged(true)
         assertTrue(CoreBridge.isKeepAwakeActive)
 
-        CoreBridge.onProjectorKeepAwakeChanged(false)
+        CoreBridge.stopProjectorFromService()
         assertFalse(CoreBridge.isKeepAwakeActive)
         assertEquals(listOf(true, false), observed)
     }
