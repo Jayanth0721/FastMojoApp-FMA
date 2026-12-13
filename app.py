@@ -20,7 +20,7 @@ from backend.services.storage_db import get_settings
 
 ensure_directories()
 
-app = FastAPI(title="FastMojoApp", version="3.2.0")
+app = FastAPI(title="FastMojoApp", version="3.2.3.1")
 
 app.add_middleware(
     CORSMiddleware,
@@ -45,7 +45,7 @@ async def desktop_lan_stream_guard(request: Request, call_next):
             if path in ("/health", "/api/health"):
                 return JSONResponse({
                     "status": "ok",
-                    "version": "3.2.0",
+                    "version": "3.2.3.1",
                     "lan_locked": True,
                     "features": ["stream"],
                     "capabilities": {},

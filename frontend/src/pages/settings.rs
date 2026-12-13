@@ -611,7 +611,7 @@ pub fn Settings() -> Element {
                             h2 { "About FastMojoApp" }
                             p { "Local-First Desktop & Web Productivity Suite • Zero Cloud Telemetry" }
                         }
-                        span { class: "badge badge-success", "v3.2.0 • Filee & IMAX Edition" }
+                        span { class: "badge badge-success", "v3.2.3.1 • Movie Party & Lost at Sea Edition" }
                     }
 
                     div { class: "about-grid", style: "display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-top: 14px;",

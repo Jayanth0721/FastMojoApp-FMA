@@ -61,7 +61,7 @@ def _build_health_payload() -> dict:
     storage["vault"] = str(cfg.VAULT_DIR)
     return {
         "status": "ok",
-        "version": "3.2.0",
+        "version": "3.2.3.1",
         "lan_ip": detect_lan_ip(),
         "features": ["media", "convert", "vault"],
         "capabilities": {
