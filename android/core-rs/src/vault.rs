@@ -26,7 +26,10 @@ const SNAPSHOT_DIR_NAME: &str = ".snapshots";
 const MAX_SNAPSHOTS_PER_NOTE: usize = 10;
 const MAX_FORM_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_IMPORT_BYTES: usize = 25 * 1024 * 1024;
+const MAX_IMPORT_FOLDER_BYTES: usize = 4 * 1024;
+const MAX_NOTE_READ_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_ZIP_ENTRY_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_ZIP_TOTAL_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_ZIP_ENTRIES: usize = 500;
 const KEEP_FILE_NAME: &str = "keep_notes.json";
 
@@ -423,11 +426,25 @@ fn write_vault_note_sync(vault_dir: &Path, raw_path: &str, content: &str) -> Res
 
 fn read_vault_note_sync(vault_dir: &Path, raw_path: &str) -> Result<(String, String), StatusCode> {
     let normalized = raw_path.replace('\\', "/");
+    if normalized.trim().is_empty() || has_hidden_segment(&normalized) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     let target = safe_resolve(vault_dir, &normalized)?;
-    if !target.exists() || !target.is_file() {
+    let meta = fs::metadata(&target).map_err(|_| StatusCode::NOT_FOUND)?;
+    if !meta.is_file() {
         return Err(StatusCode::NOT_FOUND);
     }
-    let bytes = fs::read(&target).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if meta.len() > MAX_NOTE_READ_BYTES {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let file = fs::File::open(&target).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut bytes = Vec::with_capacity(meta.len().min(65_536) as usize);
+    file.take(MAX_NOTE_READ_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if bytes.len() as u64 > MAX_NOTE_READ_BYTES {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
     Ok((normalized, String::from_utf8_lossy(&bytes).into_owned()))
 }
 
@@ -1163,11 +1180,12 @@ fn strip_notion_uuid(segment: &str) -> String {
         Some(idx) if idx > 0 => (&segment[..idx], &segment[idx..]),
         _ => (segment, ""),
     };
-    if stem.len() > 33 {
-        let tail = &stem[stem.len() - 32..];
-        let sep = stem.as_bytes()[stem.len() - 33];
-        if sep.is_ascii_whitespace() && tail.bytes().all(|b| b.is_ascii_hexdigit()) {
-            let trimmed = stem[..stem.len() - 33].trim();
+    let b = stem.as_bytes();
+    if b.len() > 33 {
+        let sep = b[b.len() - 33];
+        let tail = &b[b.len() - 32..];
+        if sep.is_ascii_whitespace() && tail.iter().all(u8::is_ascii_hexdigit) {
+            let trimmed = stem[..b.len() - 33].trim();
             if !trimmed.is_empty() {
                 return format!("{trimmed}{ext}");
             }
@@ -1867,25 +1885,53 @@ pub async fn import_vault(State(state): State<AppState>, mut mp: Multipart) -> R
     let mut file_bytes: Vec<u8> = Vec::new();
     let mut folder = "Imported".to_string();
 
-    while let Ok(Some(field)) = mp.next_field().await {
+    while let Ok(Some(mut field)) = mp.next_field().await {
         let name = field.name().unwrap_or("").to_string();
         if name == "file" {
             if let Some(fname) = field.file_name() {
                 file_name = fname.to_string();
             }
-            let Ok(bytes) = field.bytes().await else {
-                return err_response(StatusCode::BAD_REQUEST, "Failed to read uploaded file");
-            };
-            if bytes.len() > MAX_IMPORT_BYTES {
-                return err_response(StatusCode::PAYLOAD_TOO_LARGE, "Import bundle exceeds 25 MiB limit");
-            }
-            file_bytes = bytes.to_vec();
-        } else if name == "folder" {
-            if let Ok(text) = field.text().await {
-                let cleaned = text.replace('\\', "/").trim().trim_matches('/').to_string();
-                if !cleaned.is_empty() && !has_hidden_segment(&cleaned) {
-                    folder = cleaned;
+            file_bytes.clear();
+            loop {
+                match field.chunk().await {
+                    Ok(Some(chunk)) => {
+                        if file_bytes.len().saturating_add(chunk.len()) > MAX_IMPORT_BYTES {
+                            return err_response(
+                                StatusCode::PAYLOAD_TOO_LARGE,
+                                "Import bundle exceeds 25 MiB limit",
+                            );
+                        }
+                        file_bytes.extend_from_slice(&chunk);
+                    }
+                    Ok(None) => break,
+                    Err(_) => {
+                        return err_response(StatusCode::BAD_REQUEST, "Failed to read uploaded file");
+                    }
                 }
+            }
+        } else if name == "folder" {
+            let mut folder_buf = Vec::new();
+            loop {
+                match field.chunk().await {
+                    Ok(Some(chunk)) => {
+                        if folder_buf.len().saturating_add(chunk.len()) > MAX_IMPORT_FOLDER_BYTES {
+                            return err_response(
+                                StatusCode::PAYLOAD_TOO_LARGE,
+                                "Folder field exceeds 4 KiB limit",
+                            );
+                        }
+                        folder_buf.extend_from_slice(&chunk);
+                    }
+                    Ok(None) => break,
+                    Err(_) => {
+                        return err_response(StatusCode::BAD_REQUEST, "Failed to read folder field");
+                    }
+                }
+            }
+            let text = String::from_utf8_lossy(&folder_buf);
+            let cleaned = text.replace('\\', "/").trim().trim_matches('/').to_string();
+            if !cleaned.is_empty() && !has_hidden_segment(&cleaned) {
+                folder = cleaned;
             }
         }
     }
@@ -1913,6 +1959,8 @@ pub async fn import_vault(State(state): State<AppState>, mut mp: Multipart) -> R
             let mut archive = ZipArchive::new(Cursor::new(file_bytes))
                 .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid ZIP archive"))?;
             let entry_count = archive.len().min(MAX_ZIP_ENTRIES);
+            let mut total_extracted_bytes = 0u64;
+            let mut created_targets: Vec<PathBuf> = Vec::new();
             for idx in 0..entry_count {
                 let Ok(entry) = archive.by_index(idx) else {
                     continue;
@@ -1933,13 +1981,31 @@ pub async fn import_vault(State(state): State<AppState>, mut mp: Multipart) -> R
                     continue;
                 }
                 let rel = cleaned_parts.join("/");
-                let mut limited = entry.take(MAX_ZIP_ENTRY_BYTES);
+                let remaining = MAX_ZIP_TOTAL_BYTES.saturating_sub(total_extracted_bytes);
+                let per_entry_cap = remaining.min(MAX_ZIP_ENTRY_BYTES);
+                let mut limited = entry.take(per_entry_cap + 1);
                 let mut buf = Vec::new();
                 if limited.read_to_end(&mut buf).is_err() {
                     continue;
                 }
+                let read_len = buf.len() as u64;
+                if read_len > per_entry_cap {
+                    for created in created_targets {
+                        let _ = fs::remove_file(created);
+                    }
+                    let msg = if per_entry_cap < MAX_ZIP_ENTRY_BYTES {
+                        "ZIP extraction exceeds 50 MiB total limit"
+                    } else {
+                        "ZIP entry exceeds 10 MiB limit"
+                    };
+                    return Err((StatusCode::PAYLOAD_TOO_LARGE, msg));
+                }
+                total_extracted_bytes = total_extracted_bytes.saturating_add(read_len);
                 let text = String::from_utf8_lossy(&buf);
                 if let Ok(saved) = write_vault_note_sync(&vault_dir, &format!("{folder}/{rel}"), &text) {
+                    if let Ok(target) = safe_resolve(&vault_dir, &saved) {
+                        created_targets.push(target);
+                    }
                     imported.push(saved);
                 }
             }

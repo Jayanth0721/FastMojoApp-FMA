@@ -519,6 +519,14 @@ fn add_dir_to_zip<W: Write + io::Seek>(
     }
 }
 
+fn backup_temp_path(config_home: &Path, seq: u64) -> PathBuf {
+    config_home.join(format!(
+        ".fastmojo_backup_{}_{}.zip.tmp",
+        std::process::id(),
+        seq
+    ))
+}
+
 /// Streams a full backup ZIP (`GET /api/backup/export`) containing vault notes, uploads, converted outputs,
 /// and sanitized workspace config JSONs (`keep_notes.json`, `settings.json`, `workspace_config.json`).
 pub async fn export_backup(State(state): State<AppState>) -> Response {
@@ -527,11 +535,7 @@ pub async fn export_backup(State(state): State<AppState>) -> Response {
             .into_response();
     };
     let seq = BACKUP_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_zip = std::env::temp_dir().join(format!(
-        "fastmojo_backup_{}_{}.zip",
-        std::process::id(),
-        seq
-    ));
+    let tmp_zip = backup_temp_path(&dirs.config_home, seq);
     let tmp_build = tmp_zip.clone();
 
     let build_res = tokio::task::spawn_blocking(move || -> io::Result<u64> {
@@ -620,4 +624,18 @@ pub async fn export_backup(State(state): State<AppState>) -> Response {
         Body::from_stream(stream),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backup_temp_path_lives_inside_config_home() {
+        let cfg = PathBuf::from("android_app_files_dir");
+        let p = backup_temp_path(&cfg, 7);
+        assert!(p.starts_with(&cfg));
+        assert!(!p.starts_with(std::env::temp_dir()));
+        assert!(p.to_string_lossy().ends_with(".zip.tmp"));
+    }
 }

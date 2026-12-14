@@ -21,6 +21,7 @@ use crate::system::AppState;
 use crate::vault::utc_timestamp_display;
 
 const CLOUD_CONFIG_FILE: &str = "cloud_configs.json";
+const MAX_PROPFIND_XML_BYTES: usize = 2 * 1024 * 1024;
 const PASSWORD_MASK: &str = "****";
 const DESKTOP_PASSWORD_MASK: &str = "••••••••";
 const PATH_SEGMENT_ENCODE: &AsciiSet = &CONTROLS
@@ -732,7 +733,28 @@ pub async fn test_connection(
     }
 }
 
-/// `GET /api/cloud/browse/{provider}?path=/`: queries live WebDAV `PROPFIND Depth: 1` and falls back to demo library when offline.
+async fn read_response_text_capped(
+    resp: &mut reqwest::Response,
+    max_bytes: usize,
+) -> Result<String, String> {
+    let mut buf = Vec::new();
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                if buf.len().saturating_add(chunk.len()) > max_bytes {
+                    return Err(format!("WebDAV response exceeds {} MiB limit", max_bytes / (1024 * 1024)));
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(err) => return Err(format!("Failed reading WebDAV response: {err}")),
+        }
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// `GET /api/cloud/browse/{provider}?path=/`: queries live WebDAV `PROPFIND Depth: 1` (capped at 2 MiB XML).
+/// Demo library entries are only returned when URL is empty or provider is non-WebDAV.
 pub async fn browse_remote(
     State(state): State<AppState>,
     AxumPath(provider): AxumPath<String>,
@@ -755,28 +777,62 @@ pub async fn browse_remote(
     if let Some(cfg) = cfg_opt {
         if cfg.config_type == "webdav" && !cfg.url.trim().is_empty() {
             let target_url = join_webdav_url(&cfg.url, &clean_path);
-            if let (Ok(propfind), Ok(client)) = (
-                Method::from_bytes(b"PROPFIND"),
-                reqwest::Client::builder().timeout(Duration::from_secs(3)).build(),
-            ) {
-                let req = apply_basic_auth(
-                    client.request(propfind, &target_url).header("Depth", "1"),
-                    &cfg,
-                );
-                if let Ok(resp) = req.send().await {
+            let Ok(propfind) = Method::from_bytes(b"PROPFIND") else {
+                return Json(json!({
+                    "current_path": clean_path,
+                    "files": [],
+                    "error": "PROPFIND method unsupported",
+                }))
+                .into_response();
+            };
+            let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(3)).build() else {
+                return Json(json!({
+                    "current_path": clean_path,
+                    "files": [],
+                    "error": "HTTP client init failed",
+                }))
+                .into_response();
+            };
+            let req = apply_basic_auth(
+                client.request(propfind, &target_url).header("Depth", "1"),
+                &cfg,
+            );
+            return match req.send().await {
+                Ok(mut resp) => {
                     let status = resp.status().as_u16();
                     if status == 200 || status == 207 {
-                        if let Ok(xml) = resp.text().await {
-                            let files = parse_webdav_multistatus(&xml, &cfg.url, &clean_path);
-                            return Json(json!({
+                        match read_response_text_capped(&mut resp, MAX_PROPFIND_XML_BYTES).await {
+                            Ok(xml) => {
+                                let files = parse_webdav_multistatus(&xml, &cfg.url, &clean_path);
+                                Json(json!({
+                                    "current_path": clean_path,
+                                    "files": files,
+                                }))
+                                .into_response()
+                            }
+                            Err(err) => Json(json!({
                                 "current_path": clean_path,
-                                "files": files,
+                                "files": [],
+                                "error": err,
                             }))
-                            .into_response();
+                            .into_response(),
                         }
+                    } else {
+                        Json(json!({
+                            "current_path": clean_path,
+                            "files": [],
+                            "error": format!("WebDAV server returned HTTP {status}"),
+                        }))
+                        .into_response()
                     }
                 }
-            }
+                Err(err) => Json(json!({
+                    "current_path": clean_path,
+                    "files": [],
+                    "error": format!("Network check: {err}"),
+                }))
+                .into_response(),
+            };
         }
     }
 
@@ -788,6 +844,7 @@ pub async fn browse_remote(
 }
 
 /// `POST /api/cloud/import`: streams remote WebDAV file atomically into `dirs.uploads` (safe filename guarded).
+/// Demo placeholder is only created when URL is empty or provider is non-WebDAV.
 pub async fn import_remote(
     State(state): State<AppState>,
     Json(req): Json<CloudImportRequest>,
@@ -816,66 +873,83 @@ pub async fn import_remote(
     if let Some(cfg) = cfg_opt {
         if cfg.config_type == "webdav" && !cfg.url.trim().is_empty() {
             let target_url = join_webdav_url(&cfg.url, &clean_remote);
-            if let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(15)).build() {
-                let req_builder = apply_basic_auth(client.get(&target_url), &cfg);
-                if let Ok(mut resp) = req_builder.send().await {
-                    if !resp.status().is_success() {
+            let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(15)).build() else {
+                return Json(json!({
+                    "success": false,
+                    "filename": filename,
+                    "size": 0,
+                    "message": "HTTP client init failed",
+                }))
+                .into_response();
+            };
+            let req_builder = apply_basic_auth(client.get(&target_url), &cfg);
+            let mut resp = match req_builder.send().await {
+                Ok(r) => r,
+                Err(err) => {
+                    return Json(json!({
+                        "success": false,
+                        "filename": filename,
+                        "size": 0,
+                        "message": format!("Network check: {err}"),
+                    }))
+                    .into_response();
+                }
+            };
+            if !resp.status().is_success() {
+                return Json(json!({
+                    "success": false,
+                    "filename": filename,
+                    "size": 0,
+                    "message": format!("Remote server returned HTTP {}", resp.status().as_u16()),
+                }))
+                .into_response();
+            }
+            let _ = tokio::fs::create_dir_all(&uploads_dir).await;
+            let seq = IMPORT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp_path = uploads_dir.join(format!(".cloud_import.{}.{seq}.tmp", std::process::id()));
+            let Ok(mut file) = tokio::fs::File::create(&tmp_path).await else {
+                return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "success": false, "message": "Failed to create upload file" }))).into_response();
+            };
+            let mut written = 0u64;
+            loop {
+                match resp.chunk().await {
+                    Ok(Some(chunk)) => {
+                        if file.write_all(&chunk).await.is_err() {
+                            let _ = tokio::fs::remove_file(&tmp_path).await;
+                            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "success": false, "message": "Disk write error" }))).into_response();
+                        }
+                        written += chunk.len() as u64;
+                    }
+                    Ok(None) => break,
+                    Err(err) => {
+                        let _ = tokio::fs::remove_file(&tmp_path).await;
                         return Json(json!({
                             "success": false,
                             "filename": filename,
                             "size": 0,
-                            "message": format!("Remote server returned HTTP {}", resp.status().as_u16()),
+                            "message": format!("Download interrupted: {err}"),
                         }))
                         .into_response();
                     }
-                    let _ = tokio::fs::create_dir_all(&uploads_dir).await;
-                    let seq = IMPORT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-                    let tmp_path = uploads_dir.join(format!(".cloud_import.{}.{seq}.tmp", std::process::id()));
-                    let Ok(mut file) = tokio::fs::File::create(&tmp_path).await else {
-                        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "success": false, "message": "Failed to create upload file" }))).into_response();
-                    };
-                    let mut written = 0u64;
-                    loop {
-                        match resp.chunk().await {
-                            Ok(Some(chunk)) => {
-                                if file.write_all(&chunk).await.is_err() {
-                                    let _ = tokio::fs::remove_file(&tmp_path).await;
-                                    return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "success": false, "message": "Disk write error" }))).into_response();
-                                }
-                                written += chunk.len() as u64;
-                            }
-                            Ok(None) => break,
-                            Err(err) => {
-                                let _ = tokio::fs::remove_file(&tmp_path).await;
-                                return Json(json!({
-                                    "success": false,
-                                    "filename": filename,
-                                    "size": 0,
-                                    "message": format!("Download interrupted: {err}"),
-                                }))
-                                .into_response();
-                            }
-                        }
-                    }
-                    let _ = file.flush().await;
-                    drop(file);
-                    if tokio::fs::rename(&tmp_path, &dest_path).await.is_err() {
-                        let _ = tokio::fs::remove_file(&tmp_path).await;
-                        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "success": false, "message": "Failed to finalize imported file" }))).into_response();
-                    }
-                    return Json(json!({
-                        "success": true,
-                        "filename": filename,
-                        "size": written,
-                        "message": format!("Successfully imported '{filename}' from {provider_id} to local media library"),
-                    }))
-                    .into_response();
                 }
             }
+            let _ = file.flush().await;
+            drop(file);
+            if tokio::fs::rename(&tmp_path, &dest_path).await.is_err() {
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "success": false, "message": "Failed to finalize imported file" }))).into_response();
+            }
+            return Json(json!({
+                "success": true,
+                "filename": filename,
+                "size": written,
+                "message": format!("Successfully imported '{filename}' from {provider_id} to local media library"),
+            }))
+            .into_response();
         }
     }
 
-    // Offline / demo fallback matching desktop `backend/services/cloud.py` without copying unrelated user media.
+    // Demo profile fallback (only when URL is empty or provider is non-WebDAV).
     if !dest_path.exists() {
         let _ = fs::create_dir_all(&uploads_dir);
         let placeholder = b"FastMojoApp Cloud Remote Placeholder";

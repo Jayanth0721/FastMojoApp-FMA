@@ -251,7 +251,7 @@ async fn test_vault_full_crud_snapshots_keep_extras_enex_and_backup_parity() {
 
 #[tokio::test]
 async fn test_cloud_configs_test_browse_and_import_parity() {
-    let (base, _tmp, _hooks, handle) = common::spawn_test_server().await;
+    let (base, tmp, _hooks, handle) = common::spawn_test_server().await;
     let client = reqwest::Client::new();
 
     let cfgs_resp = client.get(format!("{base}/api/cloud/configs")).send().await.unwrap();
@@ -274,14 +274,17 @@ async fn test_cloud_configs_test_browse_and_import_parity() {
     let saved_json: serde_json::Value = saved.json().await.unwrap();
     assert_ne!(saved_json["config"]["password_masked"], "super-secret-password");
 
-    // Browse, test, and import endpoints must respond with contract JSON cleanly
+    // Unreachable configured WebDAV surfaces structured errors cleanly (no fake movies / placeholder file)
     let test_conn = client.post(format!("{base}/api/cloud/test/casaos_nas")).send().await.unwrap();
     assert_eq!(test_conn.status(), 200);
-    assert!(test_conn.json::<serde_json::Value>().await.unwrap().get("ok").is_some());
+    let test_json: serde_json::Value = test_conn.json().await.unwrap();
+    assert_eq!(test_json["ok"], false);
 
     let browse = client.get(format!("{base}/api/cloud/browse/casaos_nas")).send().await.unwrap();
     assert_eq!(browse.status(), 200);
-    assert!(browse.json::<serde_json::Value>().await.unwrap().get("files").is_some());
+    let browse_json: serde_json::Value = browse.json().await.unwrap();
+    assert_eq!(browse_json["files"].as_array().unwrap().len(), 0);
+    assert!(browse_json["error"].as_str().is_some());
 
     let imp = client
         .post(format!("{base}/api/cloud/import"))
@@ -290,6 +293,9 @@ async fn test_cloud_configs_test_browse_and_import_parity() {
         .await
         .unwrap();
     assert_eq!(imp.status(), 200);
+    let imp_json: serde_json::Value = imp.json().await.unwrap();
+    assert_eq!(imp_json["success"], false);
+    assert!(!tmp.path().join("uploads").join("SampleMovie.mp4").exists());
 
     handle.abort();
 }
@@ -532,5 +538,256 @@ async fn test_vault_multipart_create_and_backup_excludes_cloud_passwords() {
     assert!(names.iter().any(|n| n == "keep_notes.json"));
     assert!(!names.iter().any(|n| n == "cloud_configs.json"));
 
+    // Verify no temp backup archive leaks in config_home or OS temp_dir after download finishes
+    let leftover_cfg: Vec<_> = std::fs::read_dir(_tmp.path())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains("fastmojo_backup_"))
+        .collect();
+    assert!(leftover_cfg.is_empty());
+    let leftover_tmp: Vec<_> = std::fs::read_dir(std::env::temp_dir())
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(&format!("fastmojo_backup_{}_", std::process::id()))
+        })
+        .collect();
+    assert!(leftover_tmp.is_empty());
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn test_vault_security_and_utf8_regression_guards() {
+    use std::io::Write;
+
+    let (base, tmp, _hooks, handle) = common::spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    // Create + overwrite to produce a real .snapshots/*.bak file, then verify hidden read is rejected (400)
+    client
+        .post(format!("{base}/api/vault/write"))
+        .form(&[("path", "sec/target.md"), ("content", "v1")])
+        .send()
+        .await
+        .unwrap();
+    client
+        .post(format!("{base}/api/vault/write"))
+        .form(&[("path", "sec/target.md"), ("content", "v2")])
+        .send()
+        .await
+        .unwrap();
+    let snaps: serde_json::Value = client
+        .get(format!("{base}/api/vault/snapshots"))
+        .query(&[("path", "sec/target.md")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let snap_id = snaps["snapshots"][0]["id"].as_str().unwrap();
+    let hidden_read = client
+        .get(format!("{base}/api/vault/read"))
+        .query(&[("path", format!(".snapshots/sec/target.md/{snap_id}"))])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(hidden_read.status(), 400);
+
+    // Multi-byte UTF-8 Notion ZIP filenames > 33 bytes (landing mid-character at len - 32) must not panic
+    let mut utf8_zip_buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut utf8_zip_buf);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        // 51 UTF-8 bytes without UUID suffix -> len - 32 = 19 (mid-character in 3-byte CJK)
+        zw.start_file("日本語日本語日本語日本語日本語メモ.md", opts)
+            .unwrap();
+        zw.write_all(b"# CJK Note\nSafe").unwrap();
+        // Multi-byte UTF-8 prefix WITH valid 32-hex Notion UUID
+        zw.start_file(
+            "会議メモ 🚀 0123456789abcdef0123456789abcdef.md",
+            opts,
+        )
+        .unwrap();
+        zw.write_all(b"# UUID Stripped\nOk").unwrap();
+        zw.finish().unwrap();
+    }
+    let utf8_form = reqwest::multipart::Form::new()
+        .part(
+            "file",
+            reqwest::multipart::Part::bytes(utf8_zip_buf.into_inner()).file_name("notion.zip"),
+        )
+        .text("folder", "Utf8Import");
+    let utf8_resp = client
+        .post(format!("{base}/api/vault/import"))
+        .multipart(utf8_form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(utf8_resp.status(), 200);
+    let utf8_json: serde_json::Value = utf8_resp.json().await.unwrap();
+    assert_eq!(utf8_json["count"], 2);
+    let imported: Vec<String> = utf8_json["imported"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert!(imported.iter().any(|p| p == "Utf8Import/日本語日本語日本語日本語日本語メモ.md"));
+    assert!(imported.iter().any(|p| p == "Utf8Import/会議メモ 🚀.md"));
+
+    // Streaming > 25 MiB upload rejected with 413
+    let too_big = vec![b'x'; 25 * 1024 * 1024 + 1024];
+    let big_form = reqwest::multipart::Form::new()
+        .part("file", reqwest::multipart::Part::bytes(too_big).file_name("huge.md"))
+        .text("folder", "Imported");
+    let big_resp = client
+        .post(format!("{base}/api/vault/import"))
+        .multipart(big_form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(big_resp.status(), 413);
+
+    // Oversized folder field (> 4 KiB) rejected with 413
+    let big_folder_form = reqwest::multipart::Form::new()
+        .part("file", reqwest::multipart::Part::bytes(b"ok".to_vec()).file_name("a.md"))
+        .text("folder", "a".repeat(5000));
+    let folder_resp = client
+        .post(format!("{base}/api/vault/import"))
+        .multipart(big_folder_form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(folder_resp.status(), 413);
+
+    // Cumulative ZIP bomb (> 50 MiB total across small deflated entries) rejected with 413 and rolled back
+    let mut bomb_buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut bomb_buf);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        let chunk = vec![b'A'; 9 * 1024 * 1024];
+        for i in 0..6 {
+            zw.start_file(format!("part_{i}.md"), opts).unwrap();
+            zw.write_all(&chunk).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+    let bomb_zip = bomb_buf.into_inner();
+    assert!(bomb_zip.len() < 1024 * 1024); // highly compressible
+    let bomb_form = reqwest::multipart::Form::new()
+        .part("file", reqwest::multipart::Part::bytes(bomb_zip).file_name("bomb.zip"))
+        .text("folder", "BombOut");
+    let bomb_resp = client
+        .post(format!("{base}/api/vault/import"))
+        .multipart(bomb_form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bomb_resp.status(), 413);
+    let bomb_dir = tmp.path().join("vault").join("BombOut");
+    let leftover_bomb_files: Vec<_> = std::fs::read_dir(&bomb_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect();
+    assert!(leftover_bomb_files.is_empty());
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn test_cloud_webdav_401_and_oversized_propfind_fail_cleanly() {
+    use axum::body::Body;
+    use axum::extract::Request;
+    use axum::http::{header, StatusCode};
+    use axum::response::Response;
+    use axum::Router;
+
+    let mock_app = Router::new().fallback(|req: Request| async move {
+        let path = req.uri().path();
+        if path.starts_with("/unauth") {
+            return Response::builder()
+                .status(StatusCode::UNAUTHORIZED)
+                .body(Body::from("Unauthorized"))
+                .unwrap();
+        }
+        if path.starts_with("/huge") && req.method().as_str() == "PROPFIND" {
+            let xml = format!(
+                "<D:multistatus xmlns:D=\"DAV:\">{}</D:multistatus>",
+                "x".repeat(2 * 1024 * 1024 + 4096)
+            );
+            return Response::builder()
+                .status(StatusCode::MULTI_STATUS)
+                .header(header::CONTENT_TYPE, "application/xml")
+                .body(Body::from(xml))
+                .unwrap();
+        }
+        Response::builder().status(StatusCode::NOT_FOUND).body(Body::empty()).unwrap()
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = listener.local_addr().unwrap();
+    let mock_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_app).await;
+    });
+
+    let (base, tmp, _hooks, handle) = common::spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    // 401 on browse & import must NOT return fake demo files or create placeholders
+    client
+        .post(format!("{base}/api/cloud/configs/webdav"))
+        .json(&json!({ "url": format!("http://{mock_addr}/unauth"), "enabled": true }))
+        .send()
+        .await
+        .unwrap();
+    let b401: serde_json::Value = client
+        .get(format!("{base}/api/cloud/browse/webdav"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(b401["files"].as_array().unwrap().len(), 0);
+    assert!(b401["error"].as_str().unwrap().contains("401"));
+
+    let i401: serde_json::Value = client
+        .post(format!("{base}/api/cloud/import"))
+        .json(&json!({ "provider": "webdav", "remote_path": "/secret.mp4" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(i401["success"], false);
+    assert!(!tmp.path().join("uploads").join("secret.mp4").exists());
+
+    // > 2 MiB PROPFIND XML body capped safely with error JSON
+    client
+        .post(format!("{base}/api/cloud/configs/webdav"))
+        .json(&json!({ "url": format!("http://{mock_addr}/huge"), "enabled": true }))
+        .send()
+        .await
+        .unwrap();
+    let bhuge: serde_json::Value = client
+        .get(format!("{base}/api/cloud/browse/webdav"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(bhuge["files"].as_array().unwrap().len(), 0);
+    assert!(bhuge["error"].as_str().unwrap().contains("2 MiB"));
+
+    mock_handle.abort();
     handle.abort();
 }
