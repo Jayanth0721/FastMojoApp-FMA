@@ -221,11 +221,9 @@ mod android_jni {
                 return None;
             }
             let jstr = JString::from(jobj);
-            match guard.get_string(&jstr) {
-                Ok(s) => {
-                    let text: String = s.into();
-                    (!text.trim().is_empty()).then_some(text)
-                }
+            let res: Result<String, _> = guard.get_string(&jstr).map(Into::into);
+            match res {
+                Ok(text) => (!text.trim().is_empty()).then_some(text),
                 Err(_) => {
                     let _ = guard.exception_clear();
                     None
