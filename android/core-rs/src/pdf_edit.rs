@@ -1247,6 +1247,44 @@ fn read_bounded(reader: impl std::io::Read, limit: u64, label: &str) -> Result<V
     Ok(decoded)
 }
 
+fn decode_parms_for_filter(
+    stream: &Stream,
+    idx: usize,
+    filter: &[u8],
+    num_filters: usize,
+) -> Option<Dictionary> {
+    let obj = stream.dict.get(b"DecodeParms").ok()?;
+    match obj {
+        Object::Array(items) => match items.get(idx) {
+            Some(Object::Dictionary(d)) if !d.is_empty() => Some(d.clone()),
+            _ => None,
+        },
+        Object::Dictionary(d) if !d.is_empty() => {
+            if num_filters == 1 {
+                return Some(d.clone());
+            }
+            let applies = match filter {
+                b"FlateDecode" => {
+                    d.has(b"Predictor")
+                        || d.has(b"Colors")
+                        || d.has(b"BitsPerComponent")
+                        || d.has(b"Columns")
+                }
+                b"LZWDecode" => {
+                    d.has(b"EarlyChange")
+                        || d.has(b"Predictor")
+                        || d.has(b"Colors")
+                        || d.has(b"BitsPerComponent")
+                        || d.has(b"Columns")
+                }
+                _ => false,
+            };
+            applies.then(|| d.clone())
+        }
+        _ => None,
+    }
+}
+
 /// Strictly decompresses a PDF stream without `lopdf`'s silent zlib/deflate error swallowing,
 /// capping decompressed output at `MAX_DECOMPRESSED_STREAM_BYTES` to block FlateDecode bombs.
 fn decompress_stream_strict(stream: &Stream) -> Result<Vec<u8>, String> {
@@ -1261,22 +1299,32 @@ fn decompress_stream_strict(stream: &Stream) -> Result<Vec<u8>, String> {
     let filters = stream
         .filters()
         .map_err(|e| format!("Invalid stream /Filter entry: {e}"))?;
+    let num_filters = filters.len();
     let mut owned: Option<Vec<u8>> = None;
-    for filter in filters {
+    for (idx, filter) in filters.into_iter().enumerate() {
+        let params = decode_parms_for_filter(stream, idx, filter, num_filters);
         let input = owned.as_deref().unwrap_or(stream.content.as_slice());
         if filter == b"FlateDecode" {
+            let needs_png_predictor = params
+                .as_ref()
+                .and_then(|p| p.get(b"Predictor").and_then(Object::as_i64).ok())
+                .is_some_and(|pred| (10..=15).contains(&pred));
             let decoded = read_bounded(
                 flate2::read::ZlibDecoder::new(input),
                 MAX_DECOMPRESSED_STREAM_BYTES,
                 "FlateDecode stream",
             )?;
-            if stream.dict.has(b"DecodeParms") {
+            if needs_png_predictor {
+                // Release `decoded` and move `owned` before invoking lopdf's predictor path
+                // to avoid keeping multiple full-size buffers live simultaneously.
+                drop(decoded);
                 let mut single_dict = Dictionary::new();
                 single_dict.set("Filter", "FlateDecode");
-                if let Ok(dp) = stream.dict.get(b"DecodeParms") {
-                    single_dict.set("DecodeParms", dp.clone());
+                if let Some(dp) = params {
+                    single_dict.set("DecodeParms", Object::Dictionary(dp));
                 }
-                let single = Stream::new(single_dict, input.to_vec());
+                let buf = owned.take().unwrap_or_else(|| stream.content.clone());
+                let single = Stream::new(single_dict, buf);
                 let predicted = single
                     .decompressed_content()
                     .map_err(|e| format!("Failed applying FlateDecode predictor: {e}"))?;
@@ -1290,12 +1338,13 @@ fn decompress_stream_strict(stream: &Stream) -> Result<Vec<u8>, String> {
                 owned = Some(decoded);
             }
         } else {
+            let buf = owned.take().unwrap_or_else(|| stream.content.clone());
             let mut single_dict = Dictionary::new();
             single_dict.set("Filter", Object::Name(filter.to_vec()));
-            if let Ok(dp) = stream.dict.get(b"DecodeParms") {
-                single_dict.set("DecodeParms", dp.clone());
+            if let Some(dp) = params {
+                single_dict.set("DecodeParms", Object::Dictionary(dp));
             }
-            let single = Stream::new(single_dict, input.to_vec());
+            let single = Stream::new(single_dict, buf);
             let out = single
                 .decompressed_content()
                 .map_err(|e| format!("Failed decompressing stream: {e}"))?;
@@ -4016,5 +4065,81 @@ mod tests {
         );
         let err = decompress_stream_strict(&chained).expect_err("chained FlateDecode bomb must fail");
         assert!(err.contains("limit"), "unexpected error message: {err}");
+    }
+
+    fn png_up_encode(rows: &[&[u8]]) -> (Vec<u8>, Vec<u8>) {
+        let cols = rows[0].len();
+        let mut expected = Vec::with_capacity(rows.len() * cols);
+        let mut encoded = Vec::with_capacity(rows.len() * (cols + 1));
+        let mut prev = vec![0u8; cols];
+        for row in rows {
+            expected.extend_from_slice(row);
+            encoded.push(2); // PNG Up predictor
+            for c in 0..cols {
+                encoded.push(row[c].wrapping_sub(prev[c]));
+            }
+            prev.copy_from_slice(row);
+        }
+        (expected, encoded)
+    }
+
+    fn ascii85_encode(data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(data.len() * 5 / 4 + 4);
+        for chunk in data.chunks(4) {
+            let mut block = [0u8; 4];
+            block[..chunk.len()].copy_from_slice(chunk);
+            let mut val = u32::from_be_bytes(block);
+            if chunk.len() == 4 && val == 0 {
+                out.push(b'z');
+                continue;
+            }
+            let mut digits = [0u8; 5];
+            for d in digits.iter_mut().rev() {
+                *d = (val % 85) as u8 + b'!';
+                val /= 85;
+            }
+            out.extend_from_slice(&digits[..chunk.len() + 1]);
+        }
+        out.extend_from_slice(b"~>");
+        out
+    }
+
+    #[test]
+    fn decompress_stream_strict_flate_predictor_round_trip() {
+        let rows: [&[u8]; 3] = [&[10, 20, 30, 40], &[15, 25, 35, 50], &[15, 22, 40, 45]];
+        let (expected, predicted) = png_up_encode(&rows);
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(&predicted).unwrap();
+        let stream = Stream::new(
+            dictionary! {
+                "Filter" => "FlateDecode",
+                "DecodeParms" => dictionary! { "Predictor" => 12, "Columns" => 4 },
+            },
+            enc.finish().unwrap(),
+        );
+        assert_eq!(decompress_stream_strict(&stream).unwrap(), expected);
+    }
+
+    #[test]
+    fn decompress_stream_strict_ascii85_flate_array_decode_parms_round_trip() {
+        let rows: [&[u8]; 3] = [&[10, 20, 30, 40], &[15, 25, 35, 50], &[15, 22, 40, 45]];
+        let (expected, predicted) = png_up_encode(&rows);
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(&predicted).unwrap();
+        let a85 = ascii85_encode(&enc.finish().unwrap());
+        let stream = Stream::new(
+            dictionary! {
+                "Filter" => vec![
+                    Object::Name(b"ASCII85Decode".to_vec()),
+                    Object::Name(b"FlateDecode".to_vec()),
+                ],
+                "DecodeParms" => vec![
+                    Object::Null,
+                    Object::Dictionary(dictionary! { "Predictor" => 12, "Columns" => 4 }),
+                ],
+            },
+            a85,
+        );
+        assert_eq!(decompress_stream_strict(&stream).unwrap(), expected);
     }
 }
