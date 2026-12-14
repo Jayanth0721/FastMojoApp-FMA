@@ -13,7 +13,7 @@ use serde_json::json;
 use tokio_util::io::ReaderStream;
 
 use crate::config::safe_resolve;
-use crate::{media, party};
+use crate::{cloud, media, party, vault};
 use crate::system::{self, AppState};
 
 /// Returns `501 Not Implemented` for endpoints scheduled in Tasks 3–6, draining small request bodies cleanly.
@@ -184,30 +184,36 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/party/{party_id}/state", get(party::party_state))
         .route("/api/party/{party_id}/control", post(party::party_control))
         .route("/api/party/{party_id}/events", get(party::party_events))
-        // Task 4: Knowledge Vault, Backup & Cloud routes (TDD 501 stubs until Task 4)
-        .route("/api/backup/export", get(not_implemented))
-        .route("/api/vault/list", get(not_implemented))
-        .route("/api/vault/read", get(not_implemented))
-        .route("/api/vault/create", post(not_implemented))
-        .route("/api/vault/write", post(not_implemented))
-        .route("/api/vault/rename", post(not_implemented))
-        .route("/api/vault/delete", post(not_implemented))
-        .route("/api/vault/search", get(not_implemented))
-        .route("/api/vault/snapshots", get(not_implemented))
-        .route("/api/vault/snapshots/restore", post(not_implemented))
-        .route("/api/vault/keep", get(not_implemented).post(not_implemented))
-        .route("/api/vault/tags", get(not_implemented))
-        .route("/api/vault/daily", post(not_implemented))
-        .route("/api/vault/templates", get(not_implemented))
-        .route("/api/vault/templates/apply", post(not_implemented))
-        .route("/api/vault/export", get(not_implemented))
-        .route("/api/vault/import", post(not_implemented))
-        .route("/api/vault/ai/ask", post(not_implemented))
-        .route("/api/cloud/configs", get(not_implemented))
-        .route("/api/cloud/configs/{provider}", post(not_implemented))
-        .route("/api/cloud/test/{provider}", post(not_implemented))
-        .route("/api/cloud/browse/{provider}", get(not_implemented))
-        .route("/api/cloud/import", post(not_implemented))
+        // Task 4: Knowledge Vault, Backup & Cloud routes
+        .route("/api/backup/export", get(system::export_backup))
+        .route("/api/vault/list", get(vault::list_vault))
+        .route("/api/vault/read", get(vault::read_vault))
+        .route("/api/vault/create", post(vault::create_vault))
+        .route("/api/vault/write", post(vault::write_vault))
+        .route("/api/vault/rename", post(vault::rename_vault))
+        .route("/api/vault/delete", post(vault::delete_vault))
+        .route("/api/vault/search", get(vault::search_vault))
+        .route("/api/vault/snapshots", get(vault::list_snapshots))
+        .route("/api/vault/snapshots/restore", post(vault::restore_snapshot))
+        .route(
+            "/api/vault/keep",
+            get(vault::get_keep_notes).post(vault::save_keep_notes),
+        )
+        .route("/api/vault/tags", get(vault::list_tags))
+        .route("/api/vault/daily", post(vault::daily_note))
+        .route("/api/vault/templates", get(vault::list_templates))
+        .route("/api/vault/templates/apply", post(vault::apply_template))
+        .route("/api/vault/export", get(vault::export_vault))
+        .route(
+            "/api/vault/import",
+            post(vault::import_vault).layer(DefaultBodyLimit::disable()),
+        )
+        .route("/api/vault/ai/ask", post(vault::ask_ai))
+        .route("/api/cloud/configs", get(cloud::list_configs))
+        .route("/api/cloud/configs/{provider}", post(cloud::save_config))
+        .route("/api/cloud/test/{provider}", post(cloud::test_connection))
+        .route("/api/cloud/browse/{provider}", get(cloud::browse_remote))
+        .route("/api/cloud/import", post(cloud::import_remote))
         // Task 5: File & Format Converter routes (TDD 501 stubs until Task 5)
         .route("/api/convert", post(not_implemented))
         .route("/api/convert/formats", get(not_implemented))

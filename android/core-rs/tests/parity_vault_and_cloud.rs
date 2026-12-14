@@ -1,5 +1,4 @@
 //! Parity tests for Knowledge Vault (.md/.txt), Snapshots, Keep notes, Tags, Daily, Templates, Export/ENEX Import, Backup & Cloud WebDAV.
-//! Expected RED (`501`) until Task 4 implements `vault.rs` and `cloud.rs`.
 
 mod common;
 
@@ -291,6 +290,247 @@ async fn test_cloud_configs_test_browse_and_import_parity() {
         .await
         .unwrap();
     assert_eq!(imp.status(), 200);
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn test_cloud_webdav_mock_propfind_browse_and_import_bytes() {
+    use axum::body::Body;
+    use axum::extract::Request;
+    use axum::http::{header, StatusCode};
+    use axum::response::Response;
+    use axum::Router;
+
+    let expected_payload = b"REAL-WEBDAV-BINARY-STREAM-0123456789".to_vec();
+    let payload_for_srv = expected_payload.clone();
+
+    // Ephemeral local mock WebDAV server supporting Basic-Auth PROPFIND (Depth 0/1) and GET.
+    let mock_app = Router::new().fallback(move |req: Request| {
+        let payload = payload_for_srv.clone();
+        async move {
+            let auth = req
+                .headers()
+                .get(header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            // Base64("nasuser:naspass") == "bmFzdXNlcjpuYXNwYXNz"
+            if auth != "Basic bmFzdXNlcjpuYXNwYXNz" {
+                return Response::builder()
+                    .status(StatusCode::UNAUTHORIZED)
+                    .body(Body::from("Unauthorized"))
+                    .unwrap();
+            }
+
+            let method = req.method().as_str();
+            let path = req.uri().path();
+            if method == "PROPFIND" {
+                let depth = req
+                    .headers()
+                    .get("Depth")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("0");
+                let xml = if depth == "0" {
+                    r#"<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:"><D:response><D:href>/dav/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response></D:multistatus>"#
+                } else {
+                    r#"<?xml version="1.0" encoding="utf-8"?>
+                    <D:multistatus xmlns:D="DAV:">
+                      <D:response><D:href>/dav/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+                      <D:response><D:href>/dav/Movies/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+                      <D:response><D:href>/dav/Test%20Clip.mp4</D:href><D:propstat><D:prop><D:resourcetype/><D:getcontentlength>36</D:getcontentlength><D:getlastmodified>Mon, 14 Dec 2026 06:00:00 GMT</D:getlastmodified></D:prop></D:propstat></D:response>
+                    </D:multistatus>"#
+                };
+                return Response::builder()
+                    .status(StatusCode::MULTI_STATUS)
+                    .header(header::CONTENT_TYPE, "application/xml; charset=utf-8")
+                    .body(Body::from(xml))
+                    .unwrap();
+            }
+            if method == "GET" && path == "/dav/Test%20Clip.mp4" {
+                return Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "video/mp4")
+                    .body(Body::from(payload))
+                    .unwrap();
+            }
+            Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .body(Body::from("Not found"))
+                .unwrap()
+        }
+    });
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = listener.local_addr().unwrap();
+    let mock_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_app).await;
+    });
+
+    let (base, tmp, _hooks, handle) = common::spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    // Configure provider pointing at mock WebDAV server
+    let saved: serde_json::Value = client
+        .post(format!("{base}/api/cloud/configs/webdav"))
+        .json(&json!({
+            "url": format!("http://{mock_addr}/dav"),
+            "username": "nasuser",
+            "password": "naspass",
+            "enabled": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(saved["config"]["password_masked"], "****");
+
+    // Empty/masked password update must keep the stored credential intact
+    let patched = client
+        .post(format!("{base}/api/cloud/configs/webdav"))
+        .json(&json!({ "password": "****", "enabled": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(patched.status(), 200);
+
+    // Real PROPFIND Depth: 0 test succeeds
+    let test_res: serde_json::Value = client
+        .post(format!("{base}/api/cloud/test/webdav"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(test_res["ok"], true);
+
+    // Real PROPFIND Depth: 1 browse parses folder + percent-decoded file
+    let browse_res: serde_json::Value = client
+        .get(format!("{base}/api/cloud/browse/webdav"))
+        .query(&[("path", "/")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let files = browse_res["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0]["name"], "Movies");
+    assert_eq!(files[0]["is_dir"], true);
+    assert_eq!(files[1]["name"], "Test Clip.mp4");
+    assert_eq!(files[1]["size"], expected_payload.len() as u64);
+
+    // Real GET import writes exact bytes into uploads/
+    let imp_res: serde_json::Value = client
+        .post(format!("{base}/api/cloud/import"))
+        .json(&json!({ "provider": "webdav", "remote_path": "/Test Clip.mp4" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(imp_res["success"], true);
+    assert_eq!(imp_res["size"], expected_payload.len() as u64);
+    let saved_bytes = std::fs::read(tmp.path().join("uploads").join("Test Clip.mp4")).unwrap();
+    assert_eq!(saved_bytes, expected_payload);
+
+    // Traversal attack rejected cleanly
+    let bad_imp = client
+        .post(format!("{base}/api/cloud/import"))
+        .json(&json!({ "provider": "webdav", "remote_path": "../../evil.mp4" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_imp.status(), 400);
+
+    // Missing remote file returns structured failure instead of faking success
+    let missing_imp: serde_json::Value = client
+        .post(format!("{base}/api/cloud/import"))
+        .json(&json!({ "provider": "webdav", "remote_path": "/does_not_exist.mp4" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(missing_imp["success"], false);
+
+    mock_handle.abort();
+    handle.abort();
+}
+
+#[tokio::test]
+async fn test_vault_multipart_create_and_backup_excludes_cloud_passwords() {
+    use std::io::Read;
+
+    let (base, _tmp, _hooks, handle) = common::spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    // Multipart form matches Dioxus frontend client.rs
+    let form = reqwest::multipart::Form::new()
+        .text("path", "multi/note.md")
+        .text("content", "# Multipart\nWorks #frontend")
+        .text("type", "file");
+    let create = client
+        .post(format!("{base}/api/vault/create"))
+        .multipart(form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(create.status(), 200);
+
+    let read_res: serde_json::Value = client
+        .get(format!("{base}/api/vault/read"))
+        .query(&[("path", "multi/note.md")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(read_res["content"].as_str().unwrap().contains("# Multipart"));
+
+    // Store a cloud password and verify backup ZIP does not pack raw cloud_configs.json
+    client
+        .post(format!("{base}/api/cloud/configs/casaos_nas"))
+        .json(&json!({ "password": "top-secret-nas-pw" }))
+        .send()
+        .await
+        .unwrap();
+    client
+        .post(format!("{base}/api/vault/keep"))
+        .json(&json!([{ "id": "k9", "title": "KeepBackup", "body": "Saved", "color": "default", "pinned": false, "updated_at": "2026-12-14" }]))
+        .send()
+        .await
+        .unwrap();
+
+    let bak_bytes = client
+        .get(format!("{base}/api/backup/export"))
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let mut archive = zip::ZipArchive::new(Cursor::new(bak_bytes)).unwrap();
+    let mut names = Vec::new();
+    for i in 0..archive.len() {
+        let mut f = archive.by_index(i).unwrap();
+        let name = f.name().to_string();
+        if name == "keep_notes.json" {
+            let mut s = String::new();
+            f.read_to_string(&mut s).unwrap();
+            assert!(s.contains("KeepBackup"));
+        }
+        names.push(name);
+    }
+    assert!(names.iter().any(|n| n == "vault/multi/note.md"));
+    assert!(names.iter().any(|n| n == "keep_notes.json"));
+    assert!(!names.iter().any(|n| n == "cloud_configs.json"));
 
     handle.abort();
 }

@@ -1,20 +1,30 @@
 //! Shared runtime state and system/health/storage/settings/projector handlers.
 
 use std::convert::Infallible;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
+use std::task::{Context, Poll};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use axum::body::Body;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
 use axum::Json;
+use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
+use tokio_util::io::ReaderStream;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
 
 use crate::config::{
     has_unsafe_path_component, load_settings, save_settings, AppSettings, StorageConfig,
@@ -425,4 +435,189 @@ pub async fn sse_events(
         Err(_) => None,
     });
     Sse::new(initial.chain(updates)).keep_alive(KeepAlive::default())
+}
+
+const BACKUP_LARGE_FILE_LIMIT: u64 = 64 * 1024 * 1024;
+static BACKUP_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+struct TempCleanupStream<S> {
+    inner: S,
+    cleanup_path: Option<PathBuf>,
+}
+
+impl<S: tokio_stream::Stream<Item = io::Result<Bytes>> + Unpin> tokio_stream::Stream
+    for TempCleanupStream<S>
+{
+    type Item = io::Result<Bytes>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Pin::new(&mut self.inner).poll_next(cx)
+    }
+}
+
+impl<S> Drop for TempCleanupStream<S> {
+    fn drop(&mut self) {
+        if let Some(path) = self.cleanup_path.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn add_dir_to_zip<W: Write + io::Seek>(
+    zw: &mut ZipWriter<W>,
+    opts: SimpleFileOptions,
+    prefix: &str,
+    root: &Path,
+    large_limit: Option<u64>,
+    skipped_large: &mut Vec<Value>,
+) {
+    if !root.exists() {
+        return;
+    }
+    let mut stack = vec![(root.to_path_buf(), String::new())];
+    while let Some((dir, rel_dir)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".tmp") {
+                continue;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            let rel = if rel_dir.is_empty() {
+                name
+            } else {
+                format!("{rel_dir}/{name}")
+            };
+            let path = entry.path();
+            if ft.is_dir() {
+                stack.push((path, rel));
+            } else if ft.is_file() {
+                let Ok(meta) = fs::metadata(&path) else {
+                    continue;
+                };
+                if let Some(cap) = large_limit {
+                    if meta.len() > cap {
+                        skipped_large.push(json!({
+                            "path": format!("{prefix}/{rel}"),
+                            "size": meta.len(),
+                        }));
+                        continue;
+                    }
+                }
+                let Ok(mut file) = fs::File::open(&path) else {
+                    continue;
+                };
+                if zw.start_file(format!("{prefix}/{rel}"), opts).is_ok() {
+                    let _ = io::copy(&mut file, zw);
+                }
+            }
+        }
+    }
+}
+
+/// Streams a full backup ZIP (`GET /api/backup/export`) containing vault notes, uploads, converted outputs,
+/// and sanitized workspace config JSONs (`keep_notes.json`, `settings.json`, `workspace_config.json`).
+pub async fn export_backup(State(state): State<AppState>) -> Response {
+    let Ok(dirs) = state.inner.dirs.read().map(|d| d.clone()) else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "detail": "State lock error" })))
+            .into_response();
+    };
+    let seq = BACKUP_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_zip = std::env::temp_dir().join(format!(
+        "fastmojo_backup_{}_{}.zip",
+        std::process::id(),
+        seq
+    ));
+    let tmp_build = tmp_zip.clone();
+
+    let build_res = tokio::task::spawn_blocking(move || -> io::Result<u64> {
+        let out_file = fs::File::create(&tmp_build)?;
+        let mut zw = ZipWriter::new(out_file);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let mut skipped_large = Vec::new();
+
+        add_dir_to_zip(&mut zw, opts, "vault", &dirs.vault, None, &mut skipped_large);
+        add_dir_to_zip(
+            &mut zw,
+            opts,
+            "uploads",
+            &dirs.uploads,
+            Some(BACKUP_LARGE_FILE_LIMIT),
+            &mut skipped_large,
+        );
+        add_dir_to_zip(
+            &mut zw,
+            opts,
+            "converted",
+            &dirs.converted,
+            Some(BACKUP_LARGE_FILE_LIMIT),
+            &mut skipped_large,
+        );
+
+        for cfg_name in ["keep_notes.json", "settings.json", "workspace_config.json"] {
+            let p = dirs.config_home.join(cfg_name);
+            if p.is_file() {
+                if let Ok(mut f) = fs::File::open(&p) {
+                    if zw.start_file(cfg_name, opts).is_ok() {
+                        let _ = io::copy(&mut f, &mut zw);
+                    }
+                }
+            }
+        }
+
+        let manifest = serde_json::to_vec_pretty(&json!({
+            "version": "3.2.3.1",
+            "created_at": crate::vault::utc_timestamp_display(),
+            "skipped_large_files": skipped_large,
+        }))
+        .unwrap_or_else(|_| b"{}".to_vec());
+        zw.start_file("backup_manifest.json", opts)?;
+        zw.write_all(&manifest)?;
+
+        let finished = zw.finish()?;
+        Ok(finished.metadata()?.len())
+    })
+    .await;
+
+    let size = match build_res {
+        Ok(Ok(len)) => len,
+        _ => {
+            let _ = fs::remove_file(&tmp_zip);
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "detail": "Failed to build backup archive" })),
+            )
+                .into_response();
+        }
+    };
+
+    let Ok(file) = tokio::fs::File::open(&tmp_zip).await else {
+        let _ = fs::remove_file(&tmp_zip);
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "detail": "Failed to open backup archive" })),
+        )
+            .into_response();
+    };
+
+    let stream = TempCleanupStream {
+        inner: ReaderStream::with_capacity(file, 65_536),
+        cleanup_path: Some(tmp_zip),
+    };
+    (
+        [
+            (header::CONTENT_TYPE, "application/zip".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"fastmojo-backup.zip\"".to_string(),
+            ),
+            (header::CONTENT_LENGTH, size.to_string()),
+        ],
+        Body::from_stream(stream),
+    )
+        .into_response()
 }

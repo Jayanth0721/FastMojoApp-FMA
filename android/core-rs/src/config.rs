@@ -2,6 +2,9 @@
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -190,7 +193,8 @@ pub fn atomic_write(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("config");
-    let tmp = target.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = target.with_file_name(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
     fs::write(&tmp, bytes)?;
     if let Err(err) = fs::rename(&tmp, target) {
         let _ = fs::remove_file(&tmp);

@@ -1,11 +1,13 @@
 //! FastMojoApp Android native core library entrypoint and JNI bindings.
 
+pub mod cloud;
 pub mod config;
 pub mod media;
 pub mod party;
 pub mod qr_svg;
 pub mod server;
 pub mod system;
+pub mod vault;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
