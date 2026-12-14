@@ -1,4 +1,4 @@
-# FastMojoApp (FMA) ⚡ v3.2.3.1
+# FastMojoApp (FMA) ⚡ v3.2.4.0
 
 [![GitHub Downloads](https://img.shields.io/github/downloads/Jayanth0721/FastMojoApp-FMA/total?style=for-the-badge&color=2563eb&label=Downloads)](https://github.com/Jayanth0721/FastMojoApp-FMA/releases)
 [![GitHub Release](https://img.shields.io/github/v/release/Jayanth0721/FastMojoApp-FMA?style=for-the-badge&color=0ea5e9)](https://github.com/Jayanth0721/FastMojoApp-FMA/releases)
@@ -12,11 +12,14 @@ A fast, offline-first desktop and web productivity suite uniting a **File & All-
 
 ## ⬇️ Quick Download
 
-| Platform | Package / Mode | How to Launch |
+| Platform | Direct Download | How to Launch |
 | :--- | :--- | :--- |
-| **Windows (Standalone App)** | `FastMojoApp.exe` *(zero-terminal desktop bundle)* | Build locally via `build_windows_exe.ps1` → run `dist\FastMojoApp\FastMojoApp.exe` (or grab from [GitHub Releases](https://github.com/Jayanth0721/FastMojoApp-FMA/releases)) |
+| **Windows (Installer)** | [FastMojoApp-Setup.exe](https://github.com/Jayanth0721/FastMojoApp-FMA/releases/latest/download/FastMojoApp-Setup.exe) | Run installer → launch **FastMojoApp** from Start Menu / Desktop |
+| **Windows (Portable ZIP)** | [FastMojoApp-Windows-x64.zip](https://github.com/Jayanth0721/FastMojoApp-FMA/releases/latest/download/FastMojoApp-Windows-x64.zip) | Unzip → run `FastMojoApp.exe` |
+| **Android APK (`arm64-v8a`)** | [FastMojoApp-Android-arm64.apk](https://github.com/Jayanth0721/FastMojoApp-FMA/releases/latest/download/FastMojoApp-Android-arm64.apk) | Allow installs from browser/files → tap to install (100% offline Rust + PDFium + ML Kit OCR) |
+| **All Releases** | [GitHub Releases](https://github.com/Jayanth0721/FastMojoApp-FMA/releases) | Browse older versions & release notes |
 | **Web / Home LAN Server** | FastAPI + Dioxus WASM | Run `launch_web.bat` (or `uv run uvicorn app:app --host 0.0.0.0 --port 8000`) |
-| **Android / iOS (Mobile)** | Responsive Web / LAN App | Open `http://<your-PC-IP>:8000` in mobile browser → **Add to Home Screen** |
+| **iOS / Other Mobile** | Responsive Web / LAN App | Open `http://<your-PC-IP>:8000` in mobile browser → **Add to Home Screen** |
 
 ---
 

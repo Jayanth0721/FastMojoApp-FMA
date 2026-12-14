@@ -222,6 +222,182 @@ pub struct HealthResponse {
     pub storage: StorageConfig,
 }
 
+pub const APP_VERSION: &str = "3.2.4.0";
+const GITHUB_LATEST_RELEASE_API: &str =
+    "https://api.github.com/repos/Jayanth0721/FastMojoApp-FMA/releases/latest";
+const GITHUB_LATEST_RELEASE_PAGE: &str =
+    "https://github.com/Jayanth0721/FastMojoApp-FMA/releases/latest";
+const UPDATE_CHECK_MAX_BYTES: usize = 512 * 1024;
+
+pub(crate) fn parse_version_tuple(raw: &str) -> Vec<u64> {
+    let cleaned = raw
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .split(['-', '+'])
+        .next()
+        .unwrap_or("");
+    let mut parts: Vec<u64> = cleaned
+        .split('.')
+        .filter_map(|seg| {
+            let digits: String = seg.chars().take_while(|c| c.is_ascii_digit()).collect();
+            (!digits.is_empty()).then(|| digits.parse::<u64>().ok()).flatten()
+        })
+        .collect();
+    while parts.len() > 1 && parts.last() == Some(&0) {
+        parts.pop();
+    }
+    if parts.is_empty() {
+        vec![0]
+    } else {
+        parts
+    }
+}
+
+pub(crate) fn is_newer_version(latest: &str, current: &str) -> bool {
+    let mut lat = parse_version_tuple(latest);
+    let mut cur = parse_version_tuple(current);
+    let width = lat.len().max(cur.len());
+    lat.resize(width, 0);
+    cur.resize(width, 0);
+    lat > cur
+}
+
+fn safe_https_url(url: &str, fallback: &str) -> String {
+    let trimmed = url.trim();
+    if trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        fallback.to_string()
+    }
+}
+
+pub(crate) fn build_update_payload(release: &Value, current_version: &str) -> Value {
+    let tag = release
+        .get("tag_name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let latest_version = {
+        let stripped = tag.trim_start_matches(['v', 'V']);
+        if stripped.is_empty() {
+            current_version
+        } else {
+            stripped
+        }
+    };
+    let release_url = safe_https_url(
+        release.get("html_url").and_then(Value::as_str).unwrap_or(""),
+        GITHUB_LATEST_RELEASE_PAGE,
+    );
+    let mut chosen_name = String::new();
+    let mut chosen_url = String::new();
+    if let Some(assets) = release.get("assets").and_then(Value::as_array) {
+        for want in ["fastmojoapp-android-arm64.apk", ".apk"] {
+            for asset in assets {
+                let name = asset.get("name").and_then(Value::as_str).unwrap_or("");
+                let dl = asset
+                    .get("browser_download_url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let low = name.to_ascii_lowercase();
+                let matched = if want.starts_with('.') {
+                    low.ends_with(want)
+                } else {
+                    low == want
+                };
+                if matched && dl.starts_with("https://") {
+                    chosen_name = name.to_string();
+                    chosen_url = dl.to_string();
+                    break;
+                }
+            }
+            if !chosen_url.is_empty() {
+                break;
+            }
+        }
+    }
+    let mut notes = release
+        .get("body")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if notes.chars().count() > 800 {
+        let truncated: String = notes.chars().take(797).collect();
+        notes = format!("{}...", truncated.trim_end());
+    }
+    let release_name = release
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| (!tag.is_empty()).then_some(tag))
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("FastMojoApp v{latest_version}"));
+    let download_url = if chosen_url.is_empty() {
+        release_url.clone()
+    } else {
+        chosen_url
+    };
+    json!({
+        "current_version": current_version,
+        "latest_version": latest_version,
+        "update_available": is_newer_version(latest_version, current_version),
+        "platform": "android",
+        "release_name": release_name,
+        "release_url": release_url,
+        "download_url": download_url,
+        "asset_name": chosen_name,
+        "release_notes": notes,
+        "checked_ok": true,
+    })
+}
+
+/// Checks GitHub Releases (`GET /api/system/check-update`) for a newer Android APK; fails quietly offline.
+pub async fn check_update() -> Json<Value> {
+    let fallback = json!({
+        "current_version": APP_VERSION,
+        "latest_version": APP_VERSION,
+        "update_available": false,
+        "platform": "android",
+        "release_name": "",
+        "release_url": GITHUB_LATEST_RELEASE_PAGE,
+        "download_url": GITHUB_LATEST_RELEASE_PAGE,
+        "asset_name": "",
+        "release_notes": "",
+        "checked_ok": false,
+    });
+    let Ok(client) = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(3))
+        .timeout(std::time::Duration::from_secs(4))
+        .build()
+    else {
+        return Json(fallback);
+    };
+    let Ok(mut resp) = client
+        .get(GITHUB_LATEST_RELEASE_API)
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", format!("FastMojoApp-Android/{APP_VERSION}"))
+        .send()
+        .await
+    else {
+        return Json(fallback);
+    };
+    if !resp.status().is_success() {
+        return Json(fallback);
+    }
+    let mut buf = Vec::new();
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        if buf.len().saturating_add(chunk.len()) > UPDATE_CHECK_MAX_BYTES {
+            return Json(fallback);
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    match serde_json::from_slice::<Value>(&buf) {
+        Ok(val) if val.is_object() => Json(build_update_payload(&val, APP_VERSION)),
+        _ => Json(fallback),
+    }
+}
+
 /// Returns `/health` and `/api/health` payload matching `frontend/src/api/types.rs`.
 pub async fn health(State(state): State<AppState>) -> Result<Json<HealthResponse>, StatusCode> {
     let storage = state
@@ -238,7 +414,7 @@ pub async fn health(State(state): State<AppState>) -> Result<Json<HealthResponse
         .clone();
     Ok(Json(HealthResponse {
         status: "ok",
-        version: "3.2.3.1",
+        version: APP_VERSION,
         lan_ip,
         features: ["media", "convert", "vault"],
         capabilities: HealthCapabilities {
@@ -614,7 +790,7 @@ pub async fn export_backup(State(state): State<AppState>) -> Response {
         }
 
         let manifest = serde_json::to_vec_pretty(&json!({
-            "version": "3.2.3.1",
+            "version": APP_VERSION,
             "created_at": crate::vault::utc_timestamp_display(),
             "skipped_large_files": skipped_large,
         }))
@@ -677,5 +853,39 @@ mod tests {
         assert!(p.starts_with(&cfg));
         assert!(!p.starts_with(std::env::temp_dir()));
         assert!(p.to_string_lossy().ends_with(".zip.tmp"));
+    }
+
+    #[test]
+    fn update_checker_compares_versions_and_picks_android_apk() {
+        assert!(is_newer_version("v3.2.4.0", "3.2.3.1"));
+        assert!(is_newer_version("3.10.0", "3.2.4.0"));
+        assert!(!is_newer_version("v3.2.4", "3.2.4.0"));
+        assert!(!is_newer_version("3.2.3.1", "3.2.4.0"));
+
+        let release = json!({
+            "tag_name": "v3.3.0.0",
+            "name": "FastMojoApp v3.3.0.0",
+            "html_url": "https://github.com/Jayanth0721/FastMojoApp-FMA/releases/tag/v3.3.0.0",
+            "body": "Android APK + Windows update",
+            "assets": [
+                {
+                    "name": "FastMojoApp-Setup.exe",
+                    "browser_download_url": "https://github.com/Jayanth0721/FastMojoApp-FMA/releases/download/v3.3.0.0/FastMojoApp-Setup.exe"
+                },
+                {
+                    "name": "FastMojoApp-Android-arm64.apk",
+                    "browser_download_url": "https://github.com/Jayanth0721/FastMojoApp-FMA/releases/download/v3.3.0.0/FastMojoApp-Android-arm64.apk"
+                }
+            ]
+        });
+        let res = build_update_payload(&release, "3.2.4.0");
+        assert_eq!(res["checked_ok"], true);
+        assert_eq!(res["update_available"], true);
+        assert_eq!(res["platform"], "android");
+        assert_eq!(res["asset_name"], "FastMojoApp-Android-arm64.apk");
+        assert!(res["download_url"]
+            .as_str()
+            .unwrap()
+            .ends_with("FastMojoApp-Android-arm64.apk"));
     }
 }

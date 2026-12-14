@@ -1,8 +1,12 @@
 use dioxus::prelude::*;
 
-use crate::api::{provide_api_client, use_api_client, HealthResponse};
+use crate::api::{provide_api_client, use_api_client, HealthResponse, UpdateCheckResponse};
 use crate::components::shell::AppShell;
 use crate::components::toast::provide_toast_state;
+use crate::components::update_modal::{
+    now_epoch_ms, read_local_pref, should_auto_check_update, stamp_last_check,
+    UPDATE_SKIPPED_VERSION_KEY,
+};
 use crate::pages::{
     Convert, Home, LostAtSeaView, Media, MoviePartyView, NotFound, Settings, Tutorial, Vault,
     WatchStream,
@@ -32,6 +36,12 @@ pub struct BackendHealthState {
 
 #[derive(Clone, Copy)]
 pub struct SetupWizardState {
+    pub open: Signal<bool>,
+}
+
+#[derive(Clone, Copy)]
+pub struct UpdateState {
+    pub available: Signal<Option<UpdateCheckResponse>>,
     pub open: Signal<bool>,
 }
 
@@ -130,12 +140,41 @@ pub fn App() -> Element {
     let mut wizard_open = use_signal(|| false);
     use_context_provider(|| SetupWizardState { open: wizard_open });
 
+    let mut update_available = use_signal(|| None::<UpdateCheckResponse>);
+    let mut update_open = use_signal(|| false);
+    use_context_provider(|| UpdateState {
+        available: update_available,
+        open: update_open,
+    });
+
     let handoff_pending = use_signal(PendingHandoff::default);
     use_context_provider(|| HandoffState {
         pending: handoff_pending,
     });
 
     let api = use_api_client();
+    let api_update = api.clone();
+    use_effect(move || {
+        let api = api_update.clone();
+        spawn(async move {
+            let _ = document::eval("new Promise(r => setTimeout(r, 3000))").await;
+            let now_ms = now_epoch_ms();
+            if !should_auto_check_update(now_ms) {
+                return;
+            }
+            if let Ok(res) = api.check_update().await {
+                if res.checked_ok {
+                    stamp_last_check(now_ms);
+                    let skipped = read_local_pref(UPDATE_SKIPPED_VERSION_KEY).unwrap_or_default();
+                    if res.update_available && res.latest_version != skipped {
+                        update_available.set(Some(res));
+                        update_open.set(true);
+                    }
+                }
+            }
+        });
+    });
+
     use_effect(move || {
         let api = api.clone();
         spawn(async move {

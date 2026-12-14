@@ -107,6 +107,23 @@ impl ApiClient {
             .map_err(|e| format!("JSON parse error: {e}"))
     }
 
+    pub async fn check_update(&self) -> Result<UpdateCheckResponse, String> {
+        let resp = self
+            .client
+            .get(self.url("/api/system/check-update"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+
+        resp.json::<UpdateCheckResponse>()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
     pub async fn update_storage(
         &self,
         req: &StorageUpdateRequest,

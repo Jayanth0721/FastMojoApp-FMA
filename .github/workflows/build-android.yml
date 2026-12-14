@@ -3,6 +3,7 @@ name: Build Android APK & AAB
 on:
   push:
     branches:
+      - "main"
       - "feat/android-ndk-app"
   workflow_dispatch:
     inputs:

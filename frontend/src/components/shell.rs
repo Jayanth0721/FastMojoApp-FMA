@@ -6,6 +6,7 @@ use crate::components::icons::{Icon, IconKind};
 use crate::components::logo::Logo;
 use crate::components::setup_wizard::SetupWizardModal;
 use crate::components::toast::ToastViewport;
+use crate::components::update_modal::UpdateModal;
 use crate::pages::LostAtSeaView;
 
 #[component]
@@ -531,6 +532,7 @@ pub fn AppShell() -> Element {
             }
 
             SetupWizardModal {}
+            UpdateModal {}
             ToastViewport {}
         }
     }

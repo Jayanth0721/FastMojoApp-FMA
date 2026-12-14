@@ -879,3 +879,27 @@ pub struct VaultAiResponse {
     #[serde(default)]
     pub sources: Vec<String>,
 }
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct UpdateCheckResponse {
+    #[serde(default)]
+    pub current_version: String,
+    #[serde(default)]
+    pub latest_version: String,
+    #[serde(default)]
+    pub update_available: bool,
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub release_name: String,
+    #[serde(default)]
+    pub release_url: String,
+    #[serde(default)]
+    pub download_url: String,
+    #[serde(default)]
+    pub asset_name: String,
+    #[serde(default)]
+    pub release_notes: String,
+    #[serde(default)]
+    pub checked_ok: bool,
+}

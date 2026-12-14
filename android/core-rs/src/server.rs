@@ -151,6 +151,7 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/system/pick-folder", post(system::pick_folder))
         .route("/api/settings", get(system::get_settings).patch(system::patch_settings))
         .route("/api/system/projector", get(system::get_projector).post(system::toggle_projector))
+        .route("/api/system/check-update", get(system::check_update))
         .route("/api/events", get(system::sse_events))
         // Task 3: Media & Movie Party routes
         .route(

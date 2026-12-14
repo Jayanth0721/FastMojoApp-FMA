@@ -2,18 +2,22 @@ use dioxus::prelude::*;
 
 use crate::api::types::StorageUpdateRequest;
 use crate::api::use_api_client;
-use crate::app::{BackendHealthState, SetupWizardState, ThemeState};
+use crate::app::{BackendHealthState, SetupWizardState, ThemeState, UpdateState};
 use crate::components::icons::{Icon, IconKind};
 use crate::components::toast::use_toast;
+use crate::components::update_modal::{now_epoch_ms, stamp_last_check};
 
 #[component]
 pub fn Settings() -> Element {
     let mut theme = use_context::<ThemeState>();
     let mut health_state = use_context::<BackendHealthState>();
     let mut wizard = use_context::<SetupWizardState>();
+    let mut update_state = use_context::<UpdateState>();
     let api = use_api_client();
+    let api_update_btn = api.clone();
     let mut toast = use_toast();
     let mut checking = use_signal(|| false);
+    let mut checking_update = use_signal(|| false);
     let mut editing_storage = use_signal(|| false);
     let mut storage_root = use_signal(String::new);
     let mut storage_uploads = use_signal(String::new);
@@ -611,7 +615,37 @@ pub fn Settings() -> Element {
                             h2 { "About FastMojoApp" }
                             p { "Local-First Desktop & Web Productivity Suite • Zero Cloud Telemetry" }
                         }
-                        span { class: "badge badge-success", "v3.2.3.1 • Movie Party & Lost at Sea Edition" }
+                        div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap;",
+                            span { class: "badge badge-success", "v3.2.4.0 • Movie Party & Lost at Sea Edition" }
+                            button {
+                                class: "button secondary sm",
+                                disabled: checking_update(),
+                                onclick: move |_| {
+                                    let api = api_update_btn.clone();
+                                    checking_update.set(true);
+                                    spawn(async move {
+                                        match api.check_update().await {
+                                            Ok(res) if res.checked_ok => {
+                                                stamp_last_check(now_epoch_ms());
+                                                if res.update_available {
+                                                    update_state.available.set(Some(res));
+                                                    update_state.open.set(true);
+                                                } else {
+                                                    toast.success(format!(
+                                                        "You're on the latest version (v{})",
+                                                        res.current_version
+                                                    ));
+                                                }
+                                            }
+                                            _ => toast.error("Offline — could not check for updates"),
+                                        }
+                                        checking_update.set(false);
+                                    });
+                                },
+                                Icon { kind: IconKind::Refresh, size: 14 }
+                                span { if checking_update() { "Checking…" } else { "Check for Updates" } }
+                            }
+                        }
                     }
 
                     div { class: "about-grid", style: "display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-top: 14px;",

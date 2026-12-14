@@ -1,8 +1,12 @@
 """System health, storage configuration, and folder-picker diagnostics endpoints."""
 
+import json
+import re
 import shutil
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 from typing import Any, Optional
 
 from fastapi import APIRouter, Body
@@ -53,6 +57,84 @@ def _has_local_ocr() -> bool:
     return bool(shutil.which("tesseract") or (sys.platform == "win32" and WIN_OCR_SCRIPT.exists()))
 
 
+APP_VERSION = "3.2.4.0"
+GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/Jayanth0721/FastMojoApp-FMA/releases/latest"
+GITHUB_LATEST_RELEASE_PAGE = "https://github.com/Jayanth0721/FastMojoApp-FMA/releases/latest"
+
+
+def parse_version_tuple(raw: str) -> tuple[int, ...]:
+    cleaned = (raw or "").strip().lstrip("vV")
+    cleaned = cleaned.split("-", 1)[0].split("+", 1)[0]
+    parts = [int(p) for p in re.findall(r"\d+", cleaned)]
+    while len(parts) > 1 and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts) if parts else (0,)
+
+
+def is_newer_version(latest: str, current: str) -> bool:
+    lat = list(parse_version_tuple(latest))
+    cur = list(parse_version_tuple(current))
+    width = max(len(lat), len(cur))
+    lat.extend([0] * (width - len(lat)))
+    cur.extend([0] * (width - len(cur)))
+    return tuple(lat) > tuple(cur)
+
+
+def _safe_https_url(url: str, fallback: str) -> str:
+    candidate = (url or "").strip()
+    return candidate if candidate.startswith("https://") else fallback
+
+
+def build_update_payload(
+    release: dict[str, Any],
+    current_version: str = APP_VERSION,
+    platform_name: str = "windows",
+) -> dict[str, Any]:
+    tag = str(release.get("tag_name") or "").strip()
+    latest_version = tag.lstrip("vV") or current_version
+    release_url = _safe_https_url(str(release.get("html_url") or ""), GITHUB_LATEST_RELEASE_PAGE)
+    assets = release.get("assets") if isinstance(release.get("assets"), list) else []
+
+    preferred = (
+        ("fastmojoapp-android-arm64.apk", ".apk")
+        if platform_name == "android"
+        else ("fastmojoapp-setup.exe", "fastmojoapp-windows-x64.zip", ".exe")
+    )
+    chosen_name = ""
+    chosen_url = ""
+    for want in preferred:
+        for asset in assets:
+            if not isinstance(asset, dict):
+                continue
+            name = str(asset.get("name") or "")
+            dl = str(asset.get("browser_download_url") or "")
+            low = name.lower()
+            matched = low.endswith(want) if want.startswith(".") else low == want
+            if matched and dl.startswith("https://"):
+                chosen_name = name
+                chosen_url = dl
+                break
+        if chosen_url:
+            break
+
+    notes = str(release.get("body") or "").strip()
+    if len(notes) > 800:
+        notes = notes[:797].rstrip() + "..."
+
+    return {
+        "current_version": current_version,
+        "latest_version": latest_version,
+        "update_available": is_newer_version(latest_version, current_version),
+        "platform": platform_name,
+        "release_name": str(release.get("name") or tag or f"FastMojoApp v{latest_version}"),
+        "release_url": release_url,
+        "download_url": chosen_url or release_url,
+        "asset_name": chosen_name,
+        "release_notes": notes,
+        "checked_ok": True,
+    }
+
+
 def _build_health_payload() -> dict:
     # Include cfg.UPLOAD_DIR etc. while exposing setup_completed & permissions
     storage = cfg.get_storage_state()
@@ -61,7 +143,7 @@ def _build_health_payload() -> dict:
     storage["vault"] = str(cfg.VAULT_DIR)
     return {
         "status": "ok",
-        "version": "3.2.3.1",
+        "version": APP_VERSION,
         "lan_ip": detect_lan_ip(),
         "features": ["media", "convert", "vault"],
         "capabilities": {
@@ -164,3 +246,36 @@ def get_projector_state() -> dict[str, Any]:
 @router.post("/api/system/projector")
 def toggle_projector_state(req: ProjectorToggleRequest) -> dict[str, Any]:
     return set_manual_projector_mode(req.enabled)
+
+
+@router.get("/api/system/check-update")
+def check_update() -> dict[str, Any]:
+    """Query GitHub latest release for the current desktop platform (fails quietly when offline)."""
+    platform_name = "windows" if sys.platform == "win32" else sys.platform
+    req = urllib.request.Request(
+        GITHUB_LATEST_RELEASE_API,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": f"FastMojoApp/{APP_VERSION}",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=4.0) as resp:
+            raw = resp.read(512 * 1024)
+        payload = json.loads(raw.decode("utf-8", errors="replace"))
+        if not isinstance(payload, dict):
+            raise ValueError("Unexpected release payload")
+        return build_update_payload(payload, current_version=APP_VERSION, platform_name=platform_name)
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError):
+        return {
+            "current_version": APP_VERSION,
+            "latest_version": APP_VERSION,
+            "update_available": False,
+            "platform": platform_name,
+            "release_name": "",
+            "release_url": GITHUB_LATEST_RELEASE_PAGE,
+            "download_url": GITHUB_LATEST_RELEASE_PAGE,
+            "asset_name": "",
+            "release_notes": "",
+            "checked_ok": False,
+        }

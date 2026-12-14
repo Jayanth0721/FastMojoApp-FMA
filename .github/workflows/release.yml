@@ -1,4 +1,4 @@
-name: Build & Publish Windows Release
+name: Build & Publish Multi-Platform Release
 
 on:
   push:
@@ -9,7 +9,7 @@ on:
       tag:
         description: "Release tag (used when triggered manually)"
         required: true
-        default: "v3.2.0"
+        default: "v3.2.4.0"
 
 permissions:
   contents: write
@@ -86,12 +86,270 @@ jobs:
           }
           & $isccPath "/DMyAppVersion=$ver" installer.iss
 
+      - name: Upload Windows Release Assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            FastMojoApp-Setup.exe
+            FastMojoApp-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 3
+
+  build-android:
+    name: Build Android arm64 APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK & NDK r27
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android Platform 35, Build-Tools 35 & NDK r27
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Set up Rust (wasm32 + aarch64-linux-android)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown,aarch64-linux-android
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            frontend
+            android/core-rs
+
+      - name: Restore PDFium Linux x64 Host Test Cache
+        id: cache-pdfium-linux
+        uses: actions/cache/restore@v4
+        with:
+          path: .tools/pdfium
+          key: ${{ runner.os }}-pdfium-linux-x64-chromium-8206
+
+      - name: Download PDFium Linux x64 for Host Tests
+        if: steps.cache-pdfium-linux.outputs.cache-hit != 'true'
+        env:
+          PDFIUM_VERSION: chromium/8206
+          PDFIUM_SHA256: d9a0530e58ba813240eb699ad47c1c699e4dd6f967941b4a76ca1e9e61f38d89
+        run: bash android/native-libs/build_pdfium_android.sh --host linux-x64
+
+      - name: Save PDFium Linux x64 Host Test Cache
+        if: steps.cache-pdfium-linux.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .tools/pdfium
+          key: ${{ runner.os }}-pdfium-linux-x64-chromium-8206
+
+      - name: Run Rust Core Unit & Parity Tests
+        working-directory: android/core-rs
+        env:
+          PDFIUM_PATH: ${{ github.workspace }}/.tools/pdfium/lib/libpdfium.so
+          LD_LIBRARY_PATH: ${{ github.workspace }}/.tools/pdfium/lib
+        run: |
+          cargo test --lib --test parity_system_and_guard --test parity_media_and_party --test parity_vault_and_cloud --test parity_convert --test parity_pdf_studio
+          cargo test --test perf_parity
+
+      - name: Restore Dioxus CLI (dx 0.7.10) cache
+        id: cache-dx
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cargo/bin/dx
+          key: ${{ runner.os }}-dx-0.7.10
+
+      - name: Install Dioxus CLI (dx 0.7.10)
+        if: steps.cache-dx.outputs.cache-hit != 'true'
+        run: cargo install dioxus-cli --version 0.7.10 --locked
+
+      - name: Save Dioxus CLI cache
+        if: steps.cache-dx.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cargo/bin/dx
+          key: ${{ runner.os }}-dx-0.7.10
+
+      - name: Build Dioxus Web WASM Bundle
+        working-directory: frontend
+        env:
+          NO_COLOR: "1"
+          CARGO_TERM_COLOR: never
+        run: dx build --web --release
+
+      - name: Sync Web Bundle to android assets/web
+        run: |
+          rm -rf android/app/src/main/assets/web
+          mkdir -p android/app/src/main/assets/web
+          cp -r frontend/target/dx/fastmojo-ui/release/web/public/* android/app/src/main/assets/web/
+          test -f android/app/src/main/assets/web/index.html
+
+      - name: Restore cargo-ndk cache
+        id: cache-cargo-ndk
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cargo/bin/cargo-ndk
+          key: ${{ runner.os }}-cargo-ndk-v1
+
+      - name: Install cargo-ndk
+        if: steps.cache-cargo-ndk.outputs.cache-hit != 'true'
+        run: cargo install cargo-ndk --locked
+
+      - name: Save cargo-ndk cache
+        if: steps.cache-cargo-ndk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cargo/bin/cargo-ndk
+          key: ${{ runner.os }}-cargo-ndk-v1
+
+      - name: Compile libfastmojo_core.so (arm64-v8a, 16 KB ELF page aligned)
+        working-directory: android/core-rs
+        env:
+          RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
+        run: |
+          mkdir -p ../app/src/main/jniLibs
+          cargo ndk -t arm64-v8a --platform 26 -o ../app/src/main/jniLibs -- build --release
+
+      - name: Restore PDFium Android arm64 Cache
+        id: cache-pdfium-android
+        uses: actions/cache/restore@v4
+        with:
+          path: android/app/src/main/jniLibs/arm64-v8a/libpdfium.so
+          key: ${{ runner.os }}-pdfium-android-arm64-chromium-8206
+
+      - name: Download PDFium Android arm64
+        if: steps.cache-pdfium-android.outputs.cache-hit != 'true'
+        env:
+          PDFIUM_VERSION: chromium/8206
+          PDFIUM_SHA256: d8112248d71d55a8a6d95377ae3fb9a683fdc795f29577d41c11fc6d9646ff9f
+        run: bash android/native-libs/build_pdfium_android.sh --android
+
+      - name: Save PDFium Android arm64 Cache
+        if: steps.cache-pdfium-android.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: android/app/src/main/jniLibs/arm64-v8a/libpdfium.so
+          key: ${{ runner.os }}-pdfium-android-arm64-chromium-8206
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+
+      - name: Decode Optional Release Signing Keystore
+        id: release-signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set_count=0
+          for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -n "${!var}" ]; then
+              set_count=$((set_count + 1))
+            fi
+          done
+          if [ "$set_count" -eq 4 ]; then
+            umask 077
+            KEYSTORE_FILE="$RUNNER_TEMP/release.jks"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
+            chmod 600 "$KEYSTORE_FILE"
+            echo "keystore_path=$KEYSTORE_FILE" >> "$GITHUB_OUTPUT"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          elif [ "$set_count" -eq 0 ]; then
+            echo "keystore_path=" >> "$GITHUB_OUTPUT"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "No release signing secrets set; publishing debug-signed installable APK."
+          else
+            echo "::error::Incomplete release signing configuration ($set_count/4 secrets set)."
+            exit 1
+          fi
+
+      - name: Build Signed Release APK & AAB
+        if: steps.release-signing.outputs.signed == 'true'
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.release-signing.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          gradle testDebugUnitTest assembleRelease bundleRelease --no-daemon --stacktrace
+
+      - name: Build Debug-Signed Installable APK (Fallback Until Secrets Set)
+        if: steps.release-signing.outputs.signed != 'true'
+        working-directory: android
+        run: |
+          gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace
+
+      - name: Remove Temporary Release Keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
+
+      - name: Stage Named Android Release Assets
+        env:
+          SIGNED: ${{ steps.release-signing.outputs.signed }}
+        run: |
+          mkdir -p release-android
+          if [ "$SIGNED" = "true" ]; then
+            cp android/app/build/outputs/apk/release/app-release.apk release-android/FastMojoApp-Android-arm64.apk
+            cp android/app/build/outputs/bundle/release/app-release.aab release-android/FastMojoApp-Android-arm64.aab
+          else
+            cp android/app/build/outputs/apk/debug/app-debug.apk release-android/FastMojoApp-Android-arm64.apk
+          fi
+          ls -lh release-android
+
+      - name: Upload Android Release Assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: release-android/*
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    name: Publish Multi-Platform GitHub Release
+    needs: [build-windows, build-android]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download Windows Release Assets
+        uses: actions/download-artifact@v4
+        with:
+          name: release-windows
+          path: dist-release
+
+      - name: Download Android Release Assets
+        uses: actions/download-artifact@v4
+        with:
+          name: release-android
+          path: dist-release
+
+      - name: List Final Release Files
+        run: ls -lh dist-release
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           name: "FastMojoApp ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
           generate_release_notes: true
-          files: |
-            FastMojoApp-Setup.exe
-            FastMojoApp-Windows-x64.zip
+          body: |
+            ### Platform-Wise Downloads
+            - **Windows Installer (recommended):** `FastMojoApp-Setup.exe`
+            - **Windows Portable ZIP:** `FastMojoApp-Windows-x64.zip`
+            - **Android APK (`arm64-v8a`):** `FastMojoApp-Android-arm64.apk` *(sideloadable offline APK; signed release when keystore secrets are configured, debug-signed fallback otherwise)*
+            - **Android Play Bundle (when signed):** `FastMojoApp-Android-arm64.aab`
+          files: dist-release/*
