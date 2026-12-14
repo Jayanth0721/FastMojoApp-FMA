@@ -4,6 +4,23 @@ plugins {
 }
 
 val requestedAbis = (project.findProperty("fastmojo.abis") as String?) ?: "arm64-v8a"
+val parsedAbis = requestedAbis
+    .split(",")
+    .map { it.trim() }
+    .filter { it.isNotEmpty() }
+val enableAbiSplits = (project.findProperty("fastmojo.splits") as String?)?.toBooleanStrictOrNull() == true
+val includeUniversalApk = (project.findProperty("fastmojo.universal") as String?)?.toBooleanStrictOrNull() == true
+
+val releaseKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH").orEmpty()
+val releaseKeystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD").orEmpty()
+val releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS").orEmpty()
+val releaseKeyPassword = System.getenv("ANDROID_KEY_PASSWORD").orEmpty()
+val releaseKeystoreFile = releaseKeystorePath.takeIf { it.isNotBlank() }?.let(::file)
+val hasReleaseSigning = releaseKeystoreFile != null &&
+    releaseKeystoreFile.isFile &&
+    releaseKeystorePassword.isNotBlank() &&
+    releaseKeyAlias.isNotBlank() &&
+    releaseKeyPassword.isNotBlank()
 
 android {
     namespace = "com.fastmojo.app"
@@ -18,11 +35,34 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        ndk {
-            abiFilters += requestedAbis
-                .split(",")
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
+        // AGP forbids setting both defaultConfig.ndk.abiFilters and splits.abi.
+        if (!enableAbiSplits) {
+            ndk {
+                abiFilters += parsedAbis
+            }
+        }
+    }
+
+    // Guard splits.abi behind -Pfastmojo.splits=true so bundleRelease passes AGP validation.
+    if (enableAbiSplits) {
+        splits {
+            abi {
+                isEnable = true
+                reset()
+                include(*parsedAbis.toTypedArray())
+                isUniversalApk = includeUniversalApk
+            }
+        }
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
         }
     }
 
@@ -32,7 +72,11 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

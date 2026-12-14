@@ -1,17 +1,28 @@
-name: Build Android Arm64 Debug APK
+name: Build Android APK & AAB
 
 on:
   push:
     branches:
       - "feat/android-ndk-app"
   workflow_dispatch:
+    inputs:
+      include_ffmpeg:
+        description: "Build & bundle optional LGPL arm64 FFmpeg/FFprobe (libffmpeg.so, libffprobe.so)"
+        required: false
+        default: false
+        type: boolean
+      build_universal:
+        description: "Build split-ABI arm64-v8a + universal release APKs (-Pfastmojo.splits=true -Pfastmojo.universal=true)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
 jobs:
   build-android:
-    name: Build & Verify Android Arm64 APK
+    name: Build, Test & Verify Android APK & AAB
     runs-on: ubuntu-latest
 
     steps:
@@ -158,14 +169,52 @@ jobs:
           path: android/app/src/main/jniLibs/arm64-v8a/libpdfium.so
           key: ${{ runner.os }}-pdfium-android-arm64-chromium-8206
 
-      - name: Verify 16 KB ELF PT_LOAD Alignment on libfastmojo_core.so & libpdfium.so
+      - name: Restore Optional LGPL FFmpeg Android arm64 Cache
+        id: cache-ffmpeg-android
+        if: github.event.inputs.include_ffmpeg == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            android/app/src/main/jniLibs/arm64-v8a/libffmpeg.so
+            android/app/src/main/jniLibs/arm64-v8a/libffprobe.so
+          key: ${{ runner.os }}-ffmpeg-lgpl-arm64-7.1-api26-v1
+
+      - name: Build Optional LGPL FFmpeg & FFprobe (arm64-v8a, 16 KB aligned)
+        if: github.event.inputs.include_ffmpeg == 'true' && steps.cache-ffmpeg-android.outputs.cache-hit != 'true'
+        run: |
+          # build_ffmpeg_android.sh uses gawk's strtonum() for ELF alignment checks.
+          if ! awk 'BEGIN{print strtonum("0x10")}' >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq gawk
+          fi
+          bash android/native-libs/build_ffmpeg_android.sh
+
+      - name: Save Optional LGPL FFmpeg Android arm64 Cache
+        if: github.event.inputs.include_ffmpeg == 'true' && steps.cache-ffmpeg-android.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            android/app/src/main/jniLibs/arm64-v8a/libffmpeg.so
+            android/app/src/main/jniLibs/arm64-v8a/libffprobe.so
+          key: ${{ runner.os }}-ffmpeg-lgpl-arm64-7.1-api26-v1
+
+      - name: Verify 16 KB ELF PT_LOAD Alignment on Native Libraries
+        env:
+          INCLUDE_FFMPEG: ${{ github.event.inputs.include_ffmpeg }}
         run: |
           python3 - <<'PY'
+          import os
           import subprocess
-          for so_path in [
+
+          so_paths = [
               "android/app/src/main/jniLibs/arm64-v8a/libfastmojo_core.so",
               "android/app/src/main/jniLibs/arm64-v8a/libpdfium.so",
-          ]:
+          ]
+          if os.environ.get("INCLUDE_FFMPEG") == "true":
+              so_paths.extend([
+                  "android/app/src/main/jniLibs/arm64-v8a/libffmpeg.so",
+                  "android/app/src/main/jniLibs/arm64-v8a/libffprobe.so",
+              ])
+          for so_path in so_paths:
               out = subprocess.check_output(["readelf", "-lW", so_path], text=True)
               print(f"=== {so_path} ===")
               print(out)
@@ -182,36 +231,164 @@ jobs:
         with:
           gradle-version: 8.11.1
 
+      - name: Decode Optional Release Signing Keystore
+        id: release-signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            KEYSTORE_FILE="$RUNNER_TEMP/release.jks"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
+            chmod 600 "$KEYSTORE_FILE"
+            echo "keystore_path=$KEYSTORE_FILE" >> "$GITHUB_OUTPUT"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Release signing keystore decoded to temporary path."
+          else
+            echo "keystore_path=" >> "$GITHUB_OUTPUT"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets not configured; building unsigned release artifacts."
+          fi
+
       - name: Run Kotlin Unit Tests & Assemble Arm64 Debug APK
         working-directory: android
         run: gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace
 
-      - name: Verify Packaged Debug APK Contents & Native Alignment
+      - name: Assemble Release APK (R8 + Resource Shrinking)
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.release-signing.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          BUILD_UNIVERSAL: ${{ github.event.inputs.build_universal }}
         run: |
-          APK="android/app/build/outputs/apk/debug/app-debug.apk"
-          test -f "$APK"
-          unzip -l "$APK" | grep -q "lib/arm64-v8a/libfastmojo_core\.so"
-          unzip -l "$APK" | grep -q "lib/arm64-v8a/libpdfium\.so"
-          unzip -l "$APK" | grep -q "assets/web/index\.html"
-          mkdir -p /tmp/apk-verify
-          unzip -o "$APK" "lib/arm64-v8a/libfastmojo_core.so" "lib/arm64-v8a/libpdfium.so" -d /tmp/apk-verify
+          if [ "$BUILD_UNIVERSAL" = "true" ]; then
+            gradle assembleRelease -Pfastmojo.splits=true -Pfastmojo.universal=true --no-daemon --stacktrace
+          else
+            gradle assembleRelease --no-daemon --stacktrace
+          fi
+
+      - name: Bundle Release AAB (without splits.abi)
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.release-signing.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: gradle bundleRelease --no-daemon --stacktrace
+
+      - name: Remove Temporary Release Keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
+
+      - name: Verify Packaged APK/AAB Contents & 16 KB ELF Alignment
+        env:
+          INCLUDE_FFMPEG: ${{ github.event.inputs.include_ffmpeg }}
+        run: |
           python3 - <<'PY'
+          import glob
+          import os
           import subprocess
-          for so_name in ["libfastmojo_core.so", "libpdfium.so"]:
-              so_path = f"/tmp/apk-verify/lib/arm64-v8a/{so_name}"
+          import tempfile
+          import zipfile
+
+          include_ffmpeg = os.environ.get("INCLUDE_FFMPEG") == "true"
+          required_libs = ["libfastmojo_core.so", "libpdfium.so"]
+          optional_libs = ["libffmpeg.so", "libffprobe.so"]
+
+          debug_apk = "android/app/build/outputs/apk/debug/app-debug.apk"
+          release_apks = sorted(glob.glob("android/app/build/outputs/apk/release/app-*.apk"))
+          release_aab = "android/app/build/outputs/bundle/release/app-release.aab"
+
+          assert os.path.isfile(debug_apk), f"Missing debug APK: {debug_apk}"
+          assert release_apks, "Missing release APKs in android/app/build/outputs/apk/release/"
+          assert os.path.isfile(release_aab), f"Missing release AAB: {release_aab}"
+
+          targets = [(debug_apk, "")] + [(p, "") for p in release_apks] + [(release_aab, "base/")]
+
+          def check_so_alignment(so_path: str, label: str, enforce: bool = True) -> None:
               out = subprocess.check_output(["readelf", "-lW", so_path], text=True)
               loads = [line for line in out.splitlines() if line.strip().startswith("LOAD")]
-              assert loads, f"No PT_LOAD segments found in packaged {so_name}"
-              for line in loads:
-                  align = int(line.split()[-1], 16)
-                  assert align >= 0x4000 and align % 0x4000 == 0, f"Unaligned PT_LOAD ({hex(align)}) in {so_name}: {line}"
-              print(f"Verified packaged APK contains 16 KB aligned {so_name} ({len(loads)} segments)")
+              assert loads, f"No PT_LOAD segments found in {label}"
+              aligns = [int(line.split()[-1], 16) for line in loads]
+              align_summary = ", ".join(hex(a) for a in aligns)
+              if enforce:
+                  for line, align in zip(loads, aligns):
+                      assert align >= 0x4000 and align % 0x4000 == 0, (
+                          f"Unaligned PT_LOAD ({hex(align)}) in {label}: {line}"
+                      )
+              print(f"ELF PT_LOAD {label}: {len(loads)} segments [{align_summary}]")
+
+          with tempfile.TemporaryDirectory() as tmpdir:
+              for pkg_path, prefix in targets:
+                  index_entry = f"{prefix}assets/web/index.html"
+                  with zipfile.ZipFile(pkg_path, "r") as zf:
+                      names = set(zf.namelist())
+                      assert index_entry in names, f"Missing {index_entry} in {pkg_path}"
+                      for lib in required_libs:
+                          entry = f"{prefix}lib/arm64-v8a/{lib}"
+                          assert entry in names, f"Missing {entry} in {pkg_path}"
+                          extracted = zf.extract(entry, path=tmpdir)
+                          check_so_alignment(extracted, f"{os.path.basename(pkg_path)}:{entry}", enforce=True)
+                      if include_ffmpeg:
+                          for lib in optional_libs:
+                              entry = f"{prefix}lib/arm64-v8a/{lib}"
+                              assert entry in names, f"Missing {entry} in {pkg_path} (include_ffmpeg=true)"
+                              extracted = zf.extract(entry, path=tmpdir)
+                              check_so_alignment(extracted, f"{os.path.basename(pkg_path)}:{entry}", enforce=True)
           PY
-          ls -lh "$APK"
+
+      - name: Size Audit (Exact Bytes & Top-15 Entries)
+        run: |
+          python3 - <<'PY'
+          import glob
+          import os
+          import zipfile
+
+          artifacts = (
+              ["android/app/build/outputs/apk/debug/app-debug.apk"]
+              + sorted(glob.glob("android/app/build/outputs/apk/release/app-*.apk"))
+              + ["android/app/build/outputs/bundle/release/app-release.aab"]
+          )
+
+          for path in artifacts:
+              assert os.path.isfile(path), f"Missing artifact for size audit: {path}"
+              file_bytes = os.path.getsize(path)
+              with zipfile.ZipFile(path, "r") as zf:
+                  infos = zf.infolist()
+              total_comp = sum(i.compress_size for i in infos)
+              total_raw = sum(i.file_size for i in infos)
+              print(f"\n=== SIZE AUDIT: {path} ===")
+              print(f"Archive size: {file_bytes:,} bytes ({file_bytes / (1024 * 1024):.2f} MiB)")
+              print(f"Entries: {len(infos)} | Sum compressed: {total_comp:,} bytes | Sum uncompressed: {total_raw:,} bytes")
+              print(f"{'Compressed':>14}  {'Uncompressed':>14}  Entry")
+              for info in sorted(infos, key=lambda i: i.compress_size, reverse=True)[:15]:
+                  print(f"{info.compress_size:>14,}  {info.file_size:>14,}  {info.filename}")
+          PY
 
       - name: Upload Arm64 Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: fastmojo-android-arm64-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Arm64 Release APK Artifact(s)
+        uses: actions/upload-artifact@v4
+        with:
+          name: fastmojo-android-arm64-release-apk
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Release AAB Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fastmojo-android-release-aab
+          path: android/app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
           retention-days: 14
