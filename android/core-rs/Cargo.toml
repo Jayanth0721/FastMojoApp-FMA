@@ -11,15 +11,24 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 axum = { version = "0.8", features = ["multipart"] }
 bytes = "1"
+bzip2 = "0.6"
+csv = "1"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 getrandom = "0.2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico", "tiff"] }
+lzma-rs = "0.3"
 percent-encoding = "2.3"
+quick-xml = "0.37"
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_yaml = "0.9"
 subtle = "2.6"
+tar = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync", "time", "net"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-util = { version = "0.7", features = ["io"] }
+toml = "0.8"
 tower = { version = "0.5", features = ["util"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
@@ -28,6 +37,10 @@ jni = "0.21"
 
 [dev-dependencies]
 http-body-util = "0.1"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 reqwest = { version = "0.12", features = ["json", "multipart", "cookies", "stream"] }
 tempfile = "3"
+
+# Enables optimization in dev/test builds to stay well under MinGW-w64's 65,535 PE/COFF
+# cdylib export ordinal ceiling and satisfy perf_parity throughput SLOs on pure-Rust codecs.
+[profile.dev]
+opt-level = 2

@@ -51,6 +51,7 @@ pub struct AppStateInner {
     pub keep_awake_hook: KeepAwakeHook,
     pub local_ip: RwLock<String>,
     pub parties: crate::party::PartyRegistry,
+    pub convert_jobs: crate::convert_docs_media::ConvertJobQueue,
 }
 
 impl AppState {
@@ -76,6 +77,7 @@ impl AppState {
                 keep_awake_hook: hook,
                 local_ip: RwLock::new("127.0.0.1".to_string()),
                 parties: crate::party::PartyRegistry::new(),
+                convert_jobs: crate::convert_docs_media::ConvertJobQueue::new(),
             }),
         })
     }
@@ -440,9 +442,9 @@ pub async fn sse_events(
 const BACKUP_LARGE_FILE_LIMIT: u64 = 64 * 1024 * 1024;
 static BACKUP_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-struct TempCleanupStream<S> {
-    inner: S,
-    cleanup_path: Option<PathBuf>,
+pub(crate) struct TempCleanupStream<S> {
+    pub(crate) inner: S,
+    pub(crate) cleanup_path: Option<PathBuf>,
 }
 
 impl<S: tokio_stream::Stream<Item = io::Result<Bytes>> + Unpin> tokio_stream::Stream
@@ -519,12 +521,12 @@ fn add_dir_to_zip<W: Write + io::Seek>(
     }
 }
 
+pub(crate) fn config_temp_path(config_home: &Path, prefix: &str, seq: u64, ext: &str) -> PathBuf {
+    config_home.join(format!(".{prefix}_{}_{}.{}", std::process::id(), seq, ext))
+}
+
 fn backup_temp_path(config_home: &Path, seq: u64) -> PathBuf {
-    config_home.join(format!(
-        ".fastmojo_backup_{}_{}.zip.tmp",
-        std::process::id(),
-        seq
-    ))
+    config_temp_path(config_home, "fastmojo_backup", seq, "zip.tmp")
 }
 
 /// Streams a full backup ZIP (`GET /api/backup/export`) containing vault notes, uploads, converted outputs,

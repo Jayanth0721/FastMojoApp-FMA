@@ -2,6 +2,8 @@
 
 pub mod cloud;
 pub mod config;
+pub mod convert_data;
+pub mod convert_docs_media;
 pub mod media;
 pub mod party;
 pub mod qr_svg;

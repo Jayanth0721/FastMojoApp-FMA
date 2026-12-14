@@ -13,7 +13,7 @@ use serde_json::json;
 use tokio_util::io::ReaderStream;
 
 use crate::config::safe_resolve;
-use crate::{cloud, media, party, vault};
+use crate::{cloud, convert_docs_media, media, party, vault};
 use crate::system::{self, AppState};
 
 /// Returns `501 Not Implemented` for endpoints scheduled in Tasks 3–6, draining small request bodies cleanly.
@@ -214,16 +214,34 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/cloud/test/{provider}", post(cloud::test_connection))
         .route("/api/cloud/browse/{provider}", get(cloud::browse_remote))
         .route("/api/cloud/import", post(cloud::import_remote))
-        // Task 5: File & Format Converter routes (TDD 501 stubs until Task 5)
-        .route("/api/convert", post(not_implemented))
-        .route("/api/convert/formats", get(not_implemented))
-        .route("/api/convert/list", get(not_implemented))
-        .route("/api/convert/batch-zip", get(not_implemented))
-        .route("/api/convert/download/{filename}", get(not_implemented))
-        .route("/api/convert/delete/{filename}", delete(not_implemented))
-        .route("/api/convert/jobs", post(not_implemented))
-        .route("/api/convert/jobs/{job_id}", get(not_implemented))
-        .route("/api/convert/jobs/{job_id}/cancel", post(not_implemented))
+        // Task 5: File & Format Converter routes
+        .route(
+            "/api/convert",
+            post(convert_docs_media::convert_file).layer(DefaultBodyLimit::disable()),
+        )
+        .route("/api/convert/formats", get(convert_docs_media::convert_formats))
+        .route("/api/convert/list", get(convert_docs_media::convert_list))
+        .route("/api/convert/batch-zip", get(convert_docs_media::download_batch_zip))
+        .route(
+            "/api/convert/download/{filename}",
+            get(convert_docs_media::download_converted),
+        )
+        .route(
+            "/api/convert/delete/{filename}",
+            delete(convert_docs_media::delete_converted),
+        )
+        .route(
+            "/api/convert/jobs",
+            post(convert_docs_media::create_convert_job).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/convert/jobs/{job_id}",
+            get(convert_docs_media::read_convert_job),
+        )
+        .route(
+            "/api/convert/jobs/{job_id}/cancel",
+            post(convert_docs_media::cancel_convert_job),
+        )
         // Task 6: PDF Studio 23 endpoints (TDD 501 stubs until Task 6)
         .route("/api/pdf/inspect", post(not_implemented))
         .route("/api/pdf/images-to-pdf", post(not_implemented))

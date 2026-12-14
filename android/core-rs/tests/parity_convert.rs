@@ -107,6 +107,35 @@ async fn test_convert_formats_images_docs_list_delete_batch_zip_and_traversal_pa
         .unwrap();
     assert!(matches!(trav.status().as_u16(), 400 | 404));
 
+    let del_trav = client
+        .delete(format!("{base}/api/convert/delete/..%2Fsettings.json"))
+        .send()
+        .await
+        .unwrap();
+    assert!(matches!(del_trav.status().as_u16(), 400 | 404));
+
+    let del_hidden = client
+        .delete(format!("{base}/api/convert/delete/.hidden"))
+        .send()
+        .await
+        .unwrap();
+    assert!(matches!(del_hidden.status().as_u16(), 400 | 404));
+
+    // Verify WEBP output has genuine RIFF....WEBP magic header
+    let webp_name = to_webp["filename"].as_str().unwrap();
+    let webp_bytes = client
+        .get(format!("{base}/api/convert/download/{webp_name}"))
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert!(
+        webp_bytes.len() >= 12 && &webp_bytes[0..4] == b"RIFF" && &webp_bytes[8..12] == b"WEBP",
+        "invalid WEBP header"
+    );
+
     handle.abort();
 }
 
@@ -132,6 +161,22 @@ async fn test_structured_data_subtitles_archives_and_async_jobs_parity() {
             .to_vec();
         let back = upload_convert(&client, &base, fname, dl, "json").await;
         assert_eq!(back["success"], true, "{tgt} -> json");
+        if tgt == "xlsx" {
+            let back_name = back["filename"].as_str().unwrap();
+            let back_bytes = client
+                .get(format!("{base}/api/convert/download/{back_name}"))
+                .send()
+                .await
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap();
+            let back_json: serde_json::Value = serde_json::from_slice(&back_bytes).unwrap();
+            assert_eq!(back_json[0]["name"], "FastMojo");
+            assert_eq!(back_json[0]["version"], 3);
+            assert_eq!(back_json[1]["name"], "Vault");
+            assert_eq!(back_json[1]["version"], 2);
+        }
     }
 
     // Subtitles roundtrips
@@ -169,6 +214,11 @@ async fn test_structured_data_subtitles_archives_and_async_jobs_parity() {
         .to_vec();
     let tbz = upload_convert(&client, &base, "hello.tar.gz", tgz_bytes, "tar.bz2").await;
     assert_eq!(tbz["success"], true);
+
+    // Archive path-traversal entry rejection over HTTP
+    let evil_zip = common::make_zip_bytes("../evil.txt", b"escape");
+    let evil_res = upload_convert(&client, &base, "evil.zip", evil_zip, "tar.gz").await;
+    assert_eq!(evil_res["success"], false);
 
     // Async job submission & completion
     let job_form = reqwest::multipart::Form::new()
@@ -219,6 +269,45 @@ async fn test_structured_data_subtitles_archives_and_async_jobs_parity() {
         .await
         .unwrap();
     assert_eq!(cancel_missing["success"], false);
+
+    // Submit a large conversion job and cancel immediately
+    let mut big_csv = String::from("id,name,score\n");
+    for i in 0..8_000 {
+        big_csv.push_str(&format!("{i},Name_{i},{}\n", i % 50));
+    }
+    let cancel_form = reqwest::multipart::Form::new()
+        .part(
+            "file",
+            reqwest::multipart::Part::bytes(big_csv.into_bytes())
+                .file_name("cancel_me.csv")
+                .mime_str("text/csv")
+                .unwrap(),
+        )
+        .text("target_format", "xlsx");
+    let cancel_sub: serde_json::Value = client
+        .post(format!("{base}/api/convert/jobs"))
+        .multipart(cancel_form)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(cancel_sub["success"], true);
+    let cjid = cancel_sub["job_id"].as_str().unwrap();
+    let cancel_res: serde_json::Value = client
+        .post(format!("{base}/api/convert/jobs/{cjid}/cancel"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(cancel_res["success"], true);
+    assert!(
+        matches!(cancel_res["status"].as_str(), Some("cancelled" | "completed")),
+        "unexpected cancel status: {cancel_res}"
+    );
 
     handle.abort();
 }

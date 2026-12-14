@@ -701,7 +701,7 @@ fn format_snapshot_ts(stem: &str) -> String {
     stem.to_string()
 }
 
-fn escape_html(s: &str) -> String {
+pub(crate) fn escape_html(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
@@ -830,7 +830,7 @@ fn is_ordered_list_item(trimmed: &str) -> Option<&str> {
 }
 
 /// Pure-Rust Markdown-to-HTML converter supporting headings, fences, tables, lists, checkboxes, quotes, and inline styles.
-fn markdown_to_html(md: &str) -> String {
+pub(crate) fn markdown_to_html(md: &str) -> String {
     let lines: Vec<&str> = md.lines().collect();
     let mut out = String::new();
     let mut i = 0;
@@ -1039,7 +1039,7 @@ fn wrap_pdf_line(text: &str, max_cols: usize) -> Vec<String> {
 }
 
 /// Pure-Rust multi-page `%PDF-1.4` exporter using Type1 Helvetica / Helvetica-Bold fonts.
-fn render_note_pdf(title: &str, body_md: &str) -> Vec<u8> {
+pub(crate) fn render_note_pdf(title: &str, body_md: &str) -> Vec<u8> {
     // Styled line: (is_bold, font_size, line_height, text)
     let mut styled_lines: Vec<(bool, u32, u32, String)> = Vec::new();
     styled_lines.push((true, 16, 24, sanitize_pdf_ascii(title)));

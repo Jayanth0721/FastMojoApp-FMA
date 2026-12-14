@@ -85,18 +85,26 @@ pub fn media_mime_type(path: &Path) -> &'static str {
     }
 }
 
-fn locate_binary(name: &str) -> Option<PathBuf> {
+/// Locates `ffmpeg` / `ffprobe` by checking an explicit `native_lib_dir`, then
+/// `FASTMOJO_NATIVE_LIB_DIR` (`lib<tool>.so` for Android 10+ W^X), and finally `PATH`.
+pub(crate) fn resolve_media_tool(native_lib_dir: Option<&Path>, tool_name: &str) -> Option<PathBuf> {
+    if let Some(dir) = native_lib_dir {
+        let lib_candidate = dir.join(format!("lib{tool_name}.so"));
+        if lib_candidate.is_file() {
+            return Some(lib_candidate);
+        }
+    }
     if let Ok(native_dir) = std::env::var("FASTMOJO_NATIVE_LIB_DIR") {
-        let lib_candidate = Path::new(&native_dir).join(format!("lib{name}.so"));
+        let lib_candidate = Path::new(&native_dir).join(format!("lib{tool_name}.so"));
         if lib_candidate.is_file() {
             return Some(lib_candidate);
         }
     }
     let path_var = std::env::var_os("PATH")?;
     let candidates: Vec<String> = if cfg!(windows) {
-        vec![format!("{name}.exe"), name.to_string()]
+        vec![format!("{tool_name}.exe"), tool_name.to_string()]
     } else {
-        vec![name.to_string()]
+        vec![tool_name.to_string()]
     };
     for dir in std::env::split_paths(&path_var) {
         for cand_name in &candidates {
@@ -107,6 +115,10 @@ fn locate_binary(name: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn locate_binary(name: &str) -> Option<PathBuf> {
+    resolve_media_tool(None, name)
 }
 
 fn parse_byte_range(headers: &HeaderMap, file_size: u64) -> RangeDecision {

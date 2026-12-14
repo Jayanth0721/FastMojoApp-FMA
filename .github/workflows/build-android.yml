@@ -50,10 +50,11 @@ jobs:
       - name: Run Rust Core Unit & Parity Tests
         working-directory: android/core-rs
         run: |
-          cargo test --lib --test parity_system_and_guard --test parity_media_and_party --test parity_vault_and_cloud
+          cargo test --lib --test parity_system_and_guard --test parity_media_and_party --test parity_vault_and_cloud --test parity_convert
           cargo test --test perf_parity perf_streaming
           cargo test --test perf_parity perf_concurrent
           cargo test --test perf_parity perf_vault_500_notes_list_search_and_tags
+          cargo test --test perf_parity perf_data_image_and_batch_zip_throughput
 
       - name: Restore Dioxus CLI (dx 0.7.10) cache
         id: cache-dx
