@@ -161,6 +161,7 @@ class MainActivity : AppCompatActivity() {
         requestNotificationPermissionIfNeeded()
 
         CoreBridge.registerKeepAwakeListener(keepAwakeListener)
+        PdfOcrBridge.attach(applicationContext)
         bootLocalCoreAndLoad()
     }
 
@@ -190,6 +191,7 @@ class MainActivity : AppCompatActivity() {
         if (isFinishing) {
             CoreBridge.setUiAttached(false)
             if (!CoreBridge.isKeepAwakeActive) {
+                PdfOcrBridge.detach()
                 StreamingService.setKeepAwake(applicationContext, false)
                 CoreBridge.stopLocalServer()
             }

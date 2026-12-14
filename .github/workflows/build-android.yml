@@ -47,14 +47,32 @@ jobs:
             frontend
             android/core-rs
 
+      - name: Restore PDFium Linux x64 Host Test Cache
+        id: cache-pdfium-linux
+        uses: actions/cache/restore@v4
+        with:
+          path: .tools/pdfium
+          key: ${{ runner.os }}-pdfium-linux-x64-v1
+
+      - name: Download PDFium Linux x64 for Host Tests
+        if: steps.cache-pdfium-linux.outputs.cache-hit != 'true'
+        run: bash android/native-libs/build_pdfium_android.sh --host linux-x64
+
+      - name: Save PDFium Linux x64 Host Test Cache
+        if: steps.cache-pdfium-linux.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .tools/pdfium
+          key: ${{ runner.os }}-pdfium-linux-x64-v1
+
       - name: Run Rust Core Unit & Parity Tests
         working-directory: android/core-rs
+        env:
+          PDFIUM_PATH: ${{ github.workspace }}/.tools/pdfium/lib/libpdfium.so
+          LD_LIBRARY_PATH: ${{ github.workspace }}/.tools/pdfium/lib
         run: |
-          cargo test --lib --test parity_system_and_guard --test parity_media_and_party --test parity_vault_and_cloud --test parity_convert
-          cargo test --test perf_parity perf_streaming
-          cargo test --test perf_parity perf_concurrent
-          cargo test --test perf_parity perf_vault_500_notes_list_search_and_tags
-          cargo test --test perf_parity perf_data_image_and_batch_zip_throughput
+          cargo test --lib --test parity_system_and_guard --test parity_media_and_party --test parity_vault_and_cloud --test parity_convert --test parity_pdf_studio
+          cargo test --test perf_parity
 
       - name: Restore Dioxus CLI (dx 0.7.10) cache
         id: cache-dx
@@ -116,19 +134,41 @@ jobs:
           cargo ndk -t arm64-v8a --platform 26 -o ../app/src/main/jniLibs -- build --release
           test -f ../app/src/main/jniLibs/arm64-v8a/libfastmojo_core.so
 
-      - name: Verify 16 KB ELF PT_LOAD Alignment on libfastmojo_core.so
+      - name: Restore PDFium Android arm64 Cache
+        id: cache-pdfium-android
+        uses: actions/cache/restore@v4
+        with:
+          path: android/app/src/main/jniLibs/arm64-v8a/libpdfium.so
+          key: ${{ runner.os }}-pdfium-android-arm64-v1
+
+      - name: Download PDFium Android arm64 & Verify 16 KB Alignment
+        if: steps.cache-pdfium-android.outputs.cache-hit != 'true'
+        run: bash android/native-libs/build_pdfium_android.sh --android
+
+      - name: Save PDFium Android arm64 Cache
+        if: steps.cache-pdfium-android.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: android/app/src/main/jniLibs/arm64-v8a/libpdfium.so
+          key: ${{ runner.os }}-pdfium-android-arm64-v1
+
+      - name: Verify 16 KB ELF PT_LOAD Alignment on libfastmojo_core.so & libpdfium.so
         run: |
           python3 - <<'PY'
           import subprocess
-          so_path = "android/app/src/main/jniLibs/arm64-v8a/libfastmojo_core.so"
-          out = subprocess.check_output(["readelf", "-lW", so_path], text=True)
-          print(out)
-          loads = [line for line in out.splitlines() if line.strip().startswith("LOAD")]
-          assert loads, "No PT_LOAD segments found in libfastmojo_core.so"
-          for line in loads:
-              align = int(line.split()[-1], 16)
-              assert align >= 0x4000 and align % 0x4000 == 0, f"Unaligned PT_LOAD ({hex(align)}): {line}"
-          print(f"Verified 16 KB PT_LOAD alignment across {len(loads)} ELF segments.")
+          for so_path in [
+              "android/app/src/main/jniLibs/arm64-v8a/libfastmojo_core.so",
+              "android/app/src/main/jniLibs/arm64-v8a/libpdfium.so",
+          ]:
+              out = subprocess.check_output(["readelf", "-lW", so_path], text=True)
+              print(f"=== {so_path} ===")
+              print(out)
+              loads = [line for line in out.splitlines() if line.strip().startswith("LOAD")]
+              assert loads, f"No PT_LOAD segments found in {so_path}"
+              for line in loads:
+                  align = int(line.split()[-1], 16)
+                  assert align >= 0x4000 and align % 0x4000 == 0, f"Unaligned PT_LOAD ({hex(align)}) in {so_path}: {line}"
+              print(f"Verified 16 KB PT_LOAD alignment across {len(loads)} ELF segments for {so_path}.")
           PY
 
       - name: Set up Gradle 8.11.1
@@ -145,18 +185,21 @@ jobs:
           APK="android/app/build/outputs/apk/debug/app-debug.apk"
           test -f "$APK"
           unzip -l "$APK" | grep -q "lib/arm64-v8a/libfastmojo_core\.so"
+          unzip -l "$APK" | grep -q "lib/arm64-v8a/libpdfium\.so"
           unzip -l "$APK" | grep -q "assets/web/index\.html"
           mkdir -p /tmp/apk-verify
-          unzip -o "$APK" "lib/arm64-v8a/libfastmojo_core.so" -d /tmp/apk-verify
+          unzip -o "$APK" "lib/arm64-v8a/libfastmojo_core.so" "lib/arm64-v8a/libpdfium.so" -d /tmp/apk-verify
           python3 - <<'PY'
           import subprocess
-          out = subprocess.check_output(["readelf", "-lW", "/tmp/apk-verify/lib/arm64-v8a/libfastmojo_core.so"], text=True)
-          loads = [line for line in out.splitlines() if line.strip().startswith("LOAD")]
-          assert loads, "No PT_LOAD segments found in packaged libfastmojo_core.so"
-          for line in loads:
-              align = int(line.split()[-1], 16)
-              assert align >= 0x4000 and align % 0x4000 == 0, f"Unaligned PT_LOAD ({hex(align)}): {line}"
-          print(f"Verified packaged APK contains 16 KB aligned libfastmojo_core.so ({len(loads)} segments)")
+          for so_name in ["libfastmojo_core.so", "libpdfium.so"]:
+              so_path = f"/tmp/apk-verify/lib/arm64-v8a/{so_name}"
+              out = subprocess.check_output(["readelf", "-lW", so_path], text=True)
+              loads = [line for line in out.splitlines() if line.strip().startswith("LOAD")]
+              assert loads, f"No PT_LOAD segments found in packaged {so_name}"
+              for line in loads:
+                  align = int(line.split()[-1], 16)
+                  assert align >= 0x4000 and align % 0x4000 == 0, f"Unaligned PT_LOAD ({hex(align)}) in {so_name}: {line}"
+              print(f"Verified packaged APK contains 16 KB aligned {so_name} ({len(loads)} segments)")
           PY
           ls -lh "$APK"
 

@@ -367,7 +367,7 @@ fn encode_image_to_pdf(rgb: &RgbImage, jpeg_quality: u8) -> Result<Vec<u8>, Stri
     Ok(pdf)
 }
 
-fn decode_image_bounded(image_bytes: &[u8]) -> Result<DynamicImage, String> {
+pub(crate) fn decode_image_bounded(image_bytes: &[u8]) -> Result<DynamicImage, String> {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_IMAGE_DIM);
     limits.max_image_height = Some(MAX_IMAGE_DIM);

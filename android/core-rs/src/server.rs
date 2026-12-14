@@ -13,20 +13,8 @@ use serde_json::json;
 use tokio_util::io::ReaderStream;
 
 use crate::config::safe_resolve;
-use crate::{cloud, convert_docs_media, media, party, vault};
+use crate::{cloud, convert_docs_media, media, party, pdf_core, pdf_edit, vault};
 use crate::system::{self, AppState};
-
-/// Returns `501 Not Implemented` for endpoints scheduled in Tasks 3–6, draining small request bodies cleanly.
-async fn not_implemented(req: Request) -> impl IntoResponse {
-    let _ = axum::body::to_bytes(req.into_body(), 8 * 1024 * 1024).await;
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        Json(json!({
-            "success": false,
-            "error": "Android core endpoint not implemented yet (scheduled in Tasks 3-6)"
-        })),
-    )
-}
 
 /// Restricts non-loopback LAN clients (and requests without peer address) to stream/watch/party/asset routes.
 async fn lan_privacy_guard(
@@ -242,30 +230,30 @@ pub fn build_app(state: AppState) -> Router {
             "/api/convert/jobs/{job_id}/cancel",
             post(convert_docs_media::cancel_convert_job),
         )
-        // Task 6: PDF Studio 23 endpoints (TDD 501 stubs until Task 6)
-        .route("/api/pdf/inspect", post(not_implemented))
-        .route("/api/pdf/images-to-pdf", post(not_implemented))
-        .route("/api/pdf/merge", post(not_implemented))
-        .route("/api/pdf/organize", post(not_implemented))
-        .route("/api/pdf/page-numbers", post(not_implemented))
-        .route("/api/pdf/stamp-image", post(not_implemented))
-        .route("/api/pdf/annotate-text", post(not_implemented))
-        .route("/api/pdf/ocr", post(not_implemented))
-        .route("/api/pdf/apply-cards", post(not_implemented))
-        .route("/api/pdf/markup", post(not_implemented))
-        .route("/api/pdf/security-meta", post(not_implemented))
-        .route("/api/pdf/split-zip", post(not_implemented))
-        .route("/api/pdf/render-page", post(not_implemented))
-        .route("/api/pdf/thumbnails", post(not_implemented))
-        .route("/api/pdf/search", post(not_implemented))
-        .route("/api/pdf/compress", post(not_implemented))
-        .route("/api/pdf/compare", post(not_implemented))
-        .route("/api/pdf/forms/inspect", post(not_implemented))
-        .route("/api/pdf/forms/apply", post(not_implemented))
-        .route("/api/pdf/cert/sign", post(not_implemented))
-        .route("/api/pdf/cert/inspect", post(not_implemented))
-        .route("/api/pdf/standards", post(not_implemented))
-        .route("/api/pdf/guided-pipeline", post(not_implemented))
+        // Task 6: PDF Studio 23 endpoints (Apache-2.0 PDFium + pure-Rust lopdf/ECDSA + ML Kit OCR)
+        .route("/api/pdf/inspect", post(pdf_core::pdf_inspect).layer(DefaultBodyLimit::disable()))
+        .route("/api/pdf/images-to-pdf", post(pdf_core::pdf_images_to_pdf).layer(DefaultBodyLimit::disable()))
+        .route("/api/pdf/merge", post(pdf_edit::pdf_merge).layer(DefaultBodyLimit::disable()))
+        .route("/api/pdf/organize", post(pdf_edit::pdf_organize).layer(DefaultBodyLimit::disable()))
+        .route("/api/pdf/page-numbers", post(pdf_edit::pdf_page_numbers).layer(DefaultBodyLimit::disable()))
+        .route("/api/pdf/stamp-image", post(pdf_edit::pdf_stamp_image).layer(DefaultBodyLimit::disable()))
+        .route("/api/pdf/annotate-text", post(pdf_edit::pdf_annotate_text).layer(DefaultBodyLimit::disable()))
+        .route("/api/pdf/ocr", post(pdf_core::pdf_ocr).layer(DefaultBodyLimit::disable()))
+        .route("/api/pdf/apply-cards", post(pdf_edit::pdf_apply_cards).layer(DefaultBodyLimit::disable()))
+        .route("/api/pdf/markup", post(pdf_edit::pdf_markup).layer(DefaultBodyLimit::disable()))
+        .route("/api/pdf/security-meta", post(pdf_edit::pdf_security_meta).layer(DefaultBodyLimit::disable()))
+        .route("/api/pdf/split-zip", post(pdf_edit::pdf_split_zip).layer(DefaultBodyLimit::disable()))
+        .route("/api/pdf/render-page", post(pdf_core::pdf_render_page).layer(DefaultBodyLimit::disable()))
+        .route("/api/pdf/thumbnails", post(pdf_core::pdf_thumbnails).layer(DefaultBodyLimit::disable()))
+        .route("/api/pdf/search", post(pdf_core::pdf_search).layer(DefaultBodyLimit::disable()))
+        .route("/api/pdf/compress", post(pdf_edit::pdf_compress).layer(DefaultBodyLimit::disable()))
+        .route("/api/pdf/compare", post(pdf_core::pdf_compare).layer(DefaultBodyLimit::disable()))
+        .route("/api/pdf/forms/inspect", post(pdf_edit::pdf_forms_inspect).layer(DefaultBodyLimit::disable()))
+        .route("/api/pdf/forms/apply", post(pdf_edit::pdf_forms_apply).layer(DefaultBodyLimit::disable()))
+        .route("/api/pdf/cert/sign", post(pdf_edit::pdf_cert_sign).layer(DefaultBodyLimit::disable()))
+        .route("/api/pdf/cert/inspect", post(pdf_edit::pdf_cert_inspect).layer(DefaultBodyLimit::disable()))
+        .route("/api/pdf/standards", post(pdf_edit::pdf_standards).layer(DefaultBodyLimit::disable()))
+        .route("/api/pdf/guided-pipeline", post(pdf_edit::pdf_guided_pipeline).layer(DefaultBodyLimit::disable()))
         .fallback(spa_or_404)
         .layer(middleware::from_fn_with_state(state.clone(), lan_privacy_guard))
         .with_state(state)

@@ -333,11 +333,26 @@ class AndroidBridgeUnitTest {
 
     @Test
     fun ocrBoundingBoxClampsToNormalizedPageCoordinates() {
-        val norm = normalizeOcrBox(left = -10f, top = 50f, right = 1050f, bottom = 500f, imgW = 1000f, imgH = 1000f)
+        val norm = PdfOcrBridge.normalizeOcrBox(
+            left = -10f,
+            top = 50f,
+            right = 1050f,
+            bottom = 500f,
+            imgW = 1000f,
+            imgH = 1000f,
+        )
         assertEquals(0.0f, norm.xPct, 0.001f)
         assertEquals(5.0f, norm.yPct, 0.001f)
         assertEquals(100.0f, norm.wPct, 0.001f)
         assertEquals(45.0f, norm.hPct, 0.001f)
+    }
+
+    @Test
+    fun coreBridgeDispatchesOfflineOcrCallbackWithoutNativeLibOnJvm() {
+        CoreBridge.registerOcrHandler { path -> "OCR:$path" }
+        assertEquals("OCR:/tmp/scan.png", CoreBridge.runOfflineOcr("/tmp/scan.png"))
+        CoreBridge.registerOcrHandler(null)
+        assertEquals("", CoreBridge.runOfflineOcr("/tmp/scan.png"))
     }
 
     private class InMemoryAssetSource(
@@ -360,16 +375,5 @@ class AndroidBridgeUnitTest {
             openCount++
             return ByteArrayInputStream(bytes)
         }
-    }
-
-    // OCR box normalization moves to PdfOcrBridge.kt in Task 6
-    private data class NormBox(val xPct: Float, val yPct: Float, val wPct: Float, val hPct: Float)
-
-    private fun normalizeOcrBox(left: Float, top: Float, right: Float, bottom: Float, imgW: Float, imgH: Float): NormBox {
-        val x1 = (left / imgW).coerceIn(0f, 1f)
-        val y1 = (top / imgH).coerceIn(0f, 1f)
-        val x2 = (right / imgW).coerceIn(x1, 1f)
-        val y2 = (bottom / imgH).coerceIn(y1, 1f)
-        return NormBox(x1 * 100f, y1 * 100f, (x2 - x1) * 100f, (y2 - y1) * 100f)
     }
 }

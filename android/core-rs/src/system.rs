@@ -52,6 +52,7 @@ pub struct AppStateInner {
     pub local_ip: RwLock<String>,
     pub parties: crate::party::PartyRegistry,
     pub convert_jobs: crate::convert_docs_media::ConvertJobQueue,
+    pub pdf_ocr_hook: RwLock<Option<crate::pdf_core::PdfOcrHook>>,
 }
 
 impl AppState {
@@ -78,8 +79,16 @@ impl AppState {
                 local_ip: RwLock::new("127.0.0.1".to_string()),
                 parties: crate::party::PartyRegistry::new(),
                 convert_jobs: crate::convert_docs_media::ConvertJobQueue::new(),
+                pdf_ocr_hook: RwLock::new(None),
             }),
         })
+    }
+
+    /// Installs or clears the optional native OCR callback (e.g. Android ML Kit JNI bridge).
+    pub fn set_pdf_ocr_hook(&self, hook: Option<crate::pdf_core::PdfOcrHook>) {
+        if let Ok(mut guard) = self.inner.pdf_ocr_hook.write() {
+            *guard = hook;
+        }
     }
 
     /// Emits a desktop-parity JSON event frame on the `/api/events` SSE channel.

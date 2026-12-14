@@ -6,6 +6,8 @@ pub mod convert_data;
 pub mod convert_docs_media;
 pub mod media;
 pub mod party;
+pub mod pdf_core;
+pub mod pdf_edit;
 pub mod qr_svg;
 pub mod server;
 pub mod system;
@@ -46,6 +48,17 @@ pub fn start_local_server(
     preferred_port: u16,
     keep_awake_hook: Option<system::KeepAwakeHook>,
 ) -> Result<u16, String> {
+    start_local_server_with_ocr(root_dir, web_dir, preferred_port, keep_awake_hook, None)
+}
+
+/// Starts the embedded Axum server with optional keep-awake and offline OCR platform hooks.
+pub fn start_local_server_with_ocr(
+    root_dir: PathBuf,
+    web_dir: Option<PathBuf>,
+    preferred_port: u16,
+    keep_awake_hook: Option<system::KeepAwakeHook>,
+    pdf_ocr_hook: Option<pdf_core::PdfOcrHook>,
+) -> Result<u16, String> {
     let mut guard = slot().lock().map_err(|_| "Server lock poisoned".to_string())?;
     if let Some(existing) = guard.as_ref() {
         return Ok(existing.port);
@@ -53,6 +66,7 @@ pub fn start_local_server(
 
     let state = system::AppState::new(root_dir, web_dir, keep_awake_hook)
         .map_err(|e| format!("Workspace init error: {e}"))?;
+    state.set_pdf_ocr_hook(pdf_ocr_hook);
     let state_for_srv = state.clone();
     let app = server::build_app(state_for_srv);
     let (tx, rx) = oneshot::channel::<()>();
@@ -162,6 +176,39 @@ mod android_jni {
         }))
     }
 
+    /// Builds a `PdfOcrHook` backed by `JavaVM` + `GlobalRef` to `CoreBridge` calling
+    /// `CoreBridge.runOfflineOcr(String): String` on background Tokio worker threads.
+    fn build_pdf_ocr_hook(env: &JNIEnv, class: &JClass) -> Option<pdf_core::PdfOcrHook> {
+        let jvm = env.get_java_vm().ok()?;
+        let class_ref: GlobalRef = env.new_global_ref(class).ok()?;
+        Some(std::sync::Arc::new(move |image_path: &std::path::Path| {
+            let mut guard = jvm.attach_current_thread().ok()?;
+            let jpath = guard.new_string(image_path.to_string_lossy().as_ref()).ok()?;
+            let val = match guard.call_static_method(
+                &class_ref,
+                "runOfflineOcr",
+                "(Ljava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(&jpath)],
+            ) {
+                Ok(v) => v,
+                Err(_) => {
+                    let _ = guard.exception_clear();
+                    return None;
+                }
+            };
+            let jobj = val.l().ok()?;
+            if jobj.is_null() {
+                return None;
+            }
+            let jstr = JString::from(jobj);
+            guard
+                .get_string(&jstr)
+                .ok()
+                .map(|s| s.into())
+                .filter(|s: &String| !s.trim().is_empty())
+        }))
+    }
+
     #[no_mangle]
     pub extern "system" fn Java_com_fastmojo_app_CoreBridge_startServer(
         mut env: JNIEnv,
@@ -194,7 +241,8 @@ mod android_jni {
 
         let port_u16 = u16::try_from(preferred_port).unwrap_or(8765);
         let hook = build_keep_awake_hook(&env, &class);
-        match start_local_server(PathBuf::from(root), web_opt, port_u16, hook) {
+        let ocr_hook = build_pdf_ocr_hook(&env, &class);
+        match start_local_server_with_ocr(PathBuf::from(root), web_opt, port_u16, hook, ocr_hook) {
             Ok(p) => p as jint,
             Err(_) => -1,
         }

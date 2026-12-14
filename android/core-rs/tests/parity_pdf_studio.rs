@@ -1,5 +1,4 @@
-//! Full 23-endpoint PDF Studio parity tests (MuPDF NDK + lopdf + ML Kit OCR bridge).
-//! Expected RED (`501`) until Task 6 implements `pdf_core.rs`, `pdf_edit.rs`, and `PdfOcrBridge.kt`.
+//! Full 23-endpoint PDF Studio parity tests (Apache-2.0 PDFium + pure-Rust lopdf/ECDSA + ML Kit OCR bridge).
 
 mod common;
 
@@ -394,6 +393,119 @@ async fn test_all_23_pdf_studio_endpoints_parity() {
         .await
         .unwrap();
     assert_eq!(r_pipe["steps_applied"].as_array().unwrap().len(), 4);
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn test_cert_tamper_wrong_password_traversal_and_corrupt_pdf() {
+    let (base, tmp, _hooks, handle) = common::spawn_test_server().await;
+    let client = reqwest::Client::new();
+    let text_pdf = common::make_text_pdf(&["SENSITIVE CONTRACT 2026", "SECOND PAGE"]);
+
+    // 1. Tampering 1 byte outside /Contents flips cert/inspect intact from true -> false.
+    let r_cert: serde_json::Value = client
+        .post(format!("{base}/api/pdf/cert/sign"))
+        .multipart(pdf_form("doc.pdf", text_pdf.clone()).text("signer_name", "Tamper Check"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(r_cert["success"], true);
+    let mut signed_bytes = dl_converted(&client, &base, r_cert["filename"].as_str().unwrap()).await;
+    let ok_insp: serde_json::Value = client
+        .post(format!("{base}/api/pdf/cert/inspect"))
+        .multipart(pdf_form("signed.pdf", signed_bytes.clone()))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ok_insp["count"], 1);
+    assert_eq!(ok_insp["signatures"][0]["intact"], true);
+
+    // Flip a byte inside the visible `/Reason` string (outside `/Contents`, keeping PDF valid).
+    if let Some(pos) = signed_bytes.windows(8).position(|w| w == b"Approved") {
+        signed_bytes[pos] = b'X';
+    } else {
+        signed_bytes[16] ^= 0x01;
+    }
+    let bad_insp: serde_json::Value = client
+        .post(format!("{base}/api/pdf/cert/inspect"))
+        .multipart(pdf_form("tampered.pdf", signed_bytes))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(bad_insp["count"], 1);
+    assert_eq!(bad_insp["signatures"][0]["intact"], false);
+
+    // 2. Wrong password on AES-256 encrypted PDF returns encrypted: true, page_count: 0.
+    let r_enc: serde_json::Value = client
+        .post(format!("{base}/api/pdf/security-meta"))
+        .multipart(pdf_form("doc.pdf", text_pdf.clone()).text("new_password", "correct_horse"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(r_enc["success"], true);
+    let enc_bytes = dl_converted(&client, &base, r_enc["filename"].as_str().unwrap()).await;
+    let wrong: serde_json::Value = client
+        .post(format!("{base}/api/pdf/inspect"))
+        .multipart(pdf_form("enc.pdf", enc_bytes).text("password", "wrong_pass"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(wrong["encrypted"], true);
+    assert_eq!(wrong["page_count"], 0);
+
+    // 3. Traversal output_name (`../../evil`) is rejected / never escapes converted/.
+    let r_trav: serde_json::Value = client
+        .post(format!("{base}/api/pdf/compress"))
+        .multipart(pdf_form("doc.pdf", text_pdf).text("output_name", "../../evil"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(r_trav["success"], false);
+    assert!(!tmp.path().join("evil.pdf").exists());
+    assert!(!tmp.path().parent().unwrap().join("evil.pdf").exists());
+
+    // 4. Corrupt PDF bytes return graceful success: false JSON without panicking.
+    let r_corrupt: serde_json::Value = client
+        .post(format!("{base}/api/pdf/inspect"))
+        .multipart(pdf_form("broken.pdf", b"not-a-pdf-at-all".to_vec()))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(r_corrupt["success"], false);
+    assert!(!r_corrupt["error"].as_str().unwrap_or("").is_empty());
+
+    let r_corrupt_ren: serde_json::Value = client
+        .post(format!("{base}/api/pdf/render-page"))
+        .multipart(pdf_form("broken.pdf", b"%PDF-1.4\ngarbage".to_vec()))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(r_corrupt_ren["success"], false);
 
     handle.abort();
 }

@@ -1,6 +1,7 @@
 package com.fastmojo.app
 
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * JNI bridge between Kotlin Android shell and embedded Rust `libfastmojo_core.so`.
@@ -24,6 +25,7 @@ object CoreBridge {
         private set
 
     private val keepAwakeListeners = CopyOnWriteArraySet<(Boolean) -> Unit>()
+    private val ocrHandlerRef = AtomicReference<((String) -> String)?>(null)
 
     /** Loads `libfastmojo_core.so` once before any JNI call. */
     fun ensureNativeLoaded() {
@@ -83,9 +85,15 @@ object CoreBridge {
         keepAwakeListeners.remove(listener)
     }
 
+    /** Registers an optional on-device OCR handler invoked by Rust `PdfOcrHook` via JNI. */
+    fun registerOcrHandler(handler: ((String) -> String)?) {
+        ocrHandlerRef.set(handler)
+    }
+
     /** Clears all registered keep-awake listeners (primarily for isolated JVM unit tests). */
     internal fun clearKeepAwakeListeners() {
         keepAwakeListeners.clear()
+        ocrHandlerRef.set(null)
         isKeepAwakeActive = false
         isUiAttached = false
     }
@@ -112,5 +120,15 @@ object CoreBridge {
         for (listener in keepAwakeListeners) {
             runCatching { listener(enabled) }
         }
+    }
+
+    /**
+     * Invoked via JNI from Rust `PdfOcrHook` (`android/core-rs/src/lib.rs`) to perform
+     * offline Google ML Kit OCR on a workspace-staged PNG image file.
+     */
+    @JvmStatic
+    fun runOfflineOcr(imagePath: String): String {
+        val handler = ocrHandlerRef.get() ?: return ""
+        return runCatching { handler(imagePath) }.getOrDefault("")
     }
 }
