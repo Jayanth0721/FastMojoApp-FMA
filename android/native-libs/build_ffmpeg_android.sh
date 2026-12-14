@@ -109,20 +109,23 @@ CONFIGURE_FLAGS=(
   --enable-swscale
   --enable-jni
   --enable-mediacodec
+  --enable-zlib
   --enable-protocol=file,pipe
-  --enable-demuxer=mov,matroska,webm,avi,gif,apng,mp3,wav,aac,flac,ogg,image2,png_pipe,mjpeg
+  --enable-demuxer=mov,matroska,avi,gif,apng,mp3,wav,aac,flac,ogg,image2,png_pipe,mjpeg
   --enable-muxer=mp4,mov,matroska,webm,avi,gif,apng,mp3,wav,adts,flac,ogg,ipod,null
-  --enable-decoder=h264,hevc,vp8,vp9,mpeg4,gif,apng,png,mjpeg,webp,aac,mp3,mp3float,flac,vorbis,opus,pcm_s16le,pcm_f32le,alac
-  --enable-encoder=h264_mediacodec,mpeg4,gif,apng,png,mjpeg,aac,flac,vorbis,opus,pcm_s16le
-  --enable-parser=h264,hevc,vp8,vp9,mpeg4video,aac,mpegaudio,flac,vorbis,opus,gif,png
+  --enable-decoder=h264,hevc,vp8,vp9,mpeg4,gif,apng,png,mjpeg,webp,aac,mp3,mp3float,flac,vorbis,opus,pcm_s16le,pcm_s24le,pcm_s32le,pcm_u8,pcm_f32le,alac
+  --enable-encoder=h264_mediacodec,mpeg4,gif,apng,png,mjpeg,aac,flac,pcm_s16le
+  --enable-parser=h264,hevc,vp8,vp9,mpeg4video,mjpeg,aac,mpegaudio,flac,vorbis,opus,gif,png
   --enable-bsf=h264_mp4toannexb,aac_adtstoasc,extract_extradata
-  --enable-filter=scale,fps,format,pad,palettegen,paletteuse,aresample,aformat,trim,atrim,null,anull,copy
+  --enable-filter=buffer,abuffer,buffersink,abuffersink,scale,fps,format,pad,palettegen,paletteuse,aresample,aformat,trim,atrim,null,anull,copy
   --enable-ffmpeg
   --enable-ffprobe
   --disable-ffplay
 )
 
 # Optional LGPL/BSD external codec libraries (never GPL/nonfree).
+# LAME_PREFIX, VPX_PREFIX, and OPUS_PREFIX supply mp3, webm, and ogg encoding
+# (native experimental vorbis/opus encoders are intentionally omitted).
 if [[ -n "${OPENH264_PREFIX:-}" && -d "${OPENH264_PREFIX}" ]]; then
   CONFIGURE_FLAGS+=(--enable-libopenh264 --enable-encoder=libopenh264)
   EXTRA_CFLAGS="${EXTRA_CFLAGS} -I${OPENH264_PREFIX}/include"

@@ -2027,7 +2027,7 @@ impl ConvertJobQueue {
 
     pub fn submit(
         &self,
-        params: ConvertRequestParams,
+        mut params: ConvertRequestParams,
         converted_dir: PathBuf,
         config_home: PathBuf,
     ) -> Result<String, String> {
@@ -2060,6 +2060,22 @@ impl ConvertJobQueue {
             store.jobs.insert(job_id.clone(), rec);
         }
 
+        // Spill payload to config_home so queued jobs never retain up to 250 MiB in RAM.
+        let staged_in = match TempFileGuard::in_config(&config_home, "fastmojo_job_in", "bin") {
+            Ok(g) => g,
+            Err(err) => {
+                self.fail_job_if_active(&job_id, &cancel_flag, &err);
+                return Err(err);
+            }
+        };
+        let payload = std::mem::take(&mut params.content);
+        if let Err(err) = fs::write(&staged_in.path, &payload) {
+            let msg = format!("Failed staging conversion job payload: {err}");
+            self.fail_job_if_active(&job_id, &cancel_flag, &msg);
+            return Err(msg);
+        }
+        drop(payload);
+
         let queue = self.clone();
         let jid = job_id.clone();
         tokio::spawn(async move {
@@ -2069,6 +2085,7 @@ impl ConvertJobQueue {
                 cancel_flag: Arc::clone(&cancel_flag),
                 finished: false,
             };
+            let _staged_in = staged_in;
             let Ok(_permit) = Arc::clone(&queue.permits).acquire_owned().await else {
                 queue.fail_job_if_active(&jid, &cancel_flag, "Job scheduler shut down");
                 guard.finished = true;
@@ -2080,13 +2097,23 @@ impl ConvertJobQueue {
             }
             let cancel_for_work = Arc::clone(&cancel_flag);
             let res = tokio::task::spawn_blocking(move || {
+                let staged = _staged_in;
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    convert_document_sync(
-                        params,
-                        &converted_dir,
-                        &config_home,
-                        Some(&cancel_for_work),
-                    )
+                    match fs::read(&staged.path) {
+                        Ok(bytes) => {
+                            params.content = bytes;
+                            drop(staged);
+                            convert_document_sync(
+                                params,
+                                &converted_dir,
+                                &config_home,
+                                Some(&cancel_for_work),
+                            )
+                        }
+                        Err(e) => {
+                            json!({ "success": false, "error": format!("Failed reading staged job payload: {e}") })
+                        }
+                    }
                 }))
             })
             .await;
@@ -2242,6 +2269,17 @@ pub async fn convert_file(State(state): State<AppState>, multipart: Multipart) -
     let (converted_dir, config_home) = match state.inner.dirs.read() {
         Ok(d) => (d.converted.clone(), d.config_home.clone()),
         Err(_) => return Json(json!({ "success": false, "error": "Workspace lock poisoned" })).into_response(),
+    };
+    // Share the MAX_CONCURRENT_JOBS semaphore with async jobs so sync uploads cannot bypass it.
+    let Ok(_permit) = Arc::clone(&state.inner.convert_jobs.permits)
+        .acquire_owned()
+        .await
+    else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "success": false, "error": "Conversion scheduler unavailable" })),
+        )
+            .into_response();
     };
     match tokio::task::spawn_blocking(move || {
         convert_document_sync(params, &converted_dir, &config_home, None)
@@ -2715,17 +2753,41 @@ mod tests {
 
     #[test]
     fn decode_image_bounded_rejects_oversized_png_dimensions() {
-        // Minimal PNG signature + 20000x20000 IHDR header (no pixel payload needed to trip guard).
+        fn ieee_crc32(data: &[u8]) -> u32 {
+            let mut crc: u32 = 0xFFFF_FFFF;
+            for &b in data {
+                crc ^= b as u32;
+                for _ in 0..8 {
+                    let mask = (crc & 1).wrapping_neg();
+                    crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+                }
+            }
+            !crc
+        }
+
+        // Valid PNG signature + 20000x20000 IHDR with genuine IEEE CRC32 + valid IEND.
+        let mut ihdr_chunk = Vec::with_capacity(17);
+        ihdr_chunk.extend_from_slice(b"IHDR");
+        ihdr_chunk.extend_from_slice(&20_000u32.to_be_bytes());
+        ihdr_chunk.extend_from_slice(&20_000u32.to_be_bytes());
+        ihdr_chunk.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let ihdr_crc = ieee_crc32(&ihdr_chunk);
+
         let mut png = Vec::new();
         png.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
         png.extend_from_slice(&13u32.to_be_bytes());
-        png.extend_from_slice(b"IHDR");
-        png.extend_from_slice(&20_000u32.to_be_bytes());
-        png.extend_from_slice(&20_000u32.to_be_bytes());
-        png.extend_from_slice(&[8, 6, 0, 0, 0]);
-        png.extend_from_slice(&0u32.to_be_bytes()); // dummy CRC
+        png.extend_from_slice(&ihdr_chunk);
+        png.extend_from_slice(&ihdr_crc.to_be_bytes());
+        png.extend_from_slice(&0u32.to_be_bytes());
+        png.extend_from_slice(b"IEND");
+        png.extend_from_slice(&ieee_crc32(b"IEND").to_be_bytes());
+
         let err = decode_image_bounded(&png).unwrap_err();
-        assert!(!err.is_empty());
+        let err_l = err.to_ascii_lowercase();
+        assert!(
+            err_l.contains("dimension") || err_l.contains("limit") || err_l.contains("20000"),
+            "expected dimension/limit error, got: {err}"
+        );
     }
 
     #[test]
