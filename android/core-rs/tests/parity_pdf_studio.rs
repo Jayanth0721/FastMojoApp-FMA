@@ -931,3 +931,347 @@ async fn test_round1_redaction_security_cert_and_standards_regressions() {
 
     handle.abort();
 }
+
+/// Builds a multi-page PDF where `/Font` (with indirect child `/Encoding`), `/MediaBox`, and
+/// `/CropBox` live ONLY on `/Pages` (not on individual `/Page` dictionaries).
+fn make_inherited_resources_pdf() -> Vec<u8> {
+    let mut doc = lopdf::Document::with_version("1.4");
+    let pages_id = doc.new_object_id();
+    let enc_id = doc.add_object(lopdf::dictionary! {
+        "Type" => "Encoding",
+        "BaseEncoding" => "WinAnsiEncoding",
+    });
+    let font_id = doc.add_object(lopdf::dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+        "Encoding" => enc_id,
+    });
+    let mut kids = Vec::new();
+    for i in 1..=3 {
+        let content_id = doc.add_object(lopdf::Stream::new(
+            lopdf::dictionary! {},
+            format!("BT /F1 16 Tf 72 600 Td (INHERITED FONT PAGE {i}) Tj ET").into_bytes(),
+        ));
+        let page_id = doc.add_object(lopdf::dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Contents" => content_id,
+        });
+        kids.push(page_id.into());
+    }
+    doc.objects.insert(
+        pages_id,
+        lopdf::Object::Dictionary(lopdf::dictionary! {
+            "Type" => "Pages",
+            "Kids" => kids,
+            "Count" => 3,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "CropBox" => vec![0.into(), 0.into(), 500.into(), 700.into()],
+            "Resources" => lopdf::dictionary! {
+                "Font" => lopdf::dictionary! { "F1" => font_id },
+            },
+        }),
+    );
+    let cat_id = doc.add_object(lopdf::dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", cat_id);
+    let mut out = Vec::new();
+    doc.save_to(&mut out).unwrap();
+    out
+}
+
+fn assert_no_dangling_refs(doc: &lopdf::Document, obj: &lopdf::Object, seen: &mut std::collections::HashSet<lopdf::ObjectId>) {
+    match obj {
+        lopdf::Object::Reference(id) => {
+            assert!(
+                doc.objects.contains_key(id),
+                "dangling indirect reference {id:?} missing from chunk doc.objects"
+            );
+            if seen.insert(*id) {
+                assert_no_dangling_refs(doc, doc.objects.get(id).unwrap(), seen);
+            }
+        }
+        lopdf::Object::Array(items) => {
+            for item in items {
+                assert_no_dangling_refs(doc, item, seen);
+            }
+        }
+        lopdf::Object::Dictionary(dict) => {
+            for (_, v) in dict.iter() {
+                assert_no_dangling_refs(doc, v, seen);
+            }
+        }
+        lopdf::Object::Stream(stream) => {
+            for (_, v) in stream.dict.iter() {
+                assert_no_dangling_refs(doc, v, seen);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Builds a valid PDF 1.5 with a Flate-compressed cross-reference stream whose trailer carries
+/// `/Type /XRef`, `/W`, `/Index`, `/Filter`, `/DecodeParms`, `/Length`, `/Info`, `/ID`, and
+/// Catalog `/Outlines` (plus optional `/XRefStm` entry).
+fn make_xref_stream_pdf() -> Vec<u8> {
+    use std::io::Write;
+    let stream_body = b"BT /F1 14 Tf 72 720 Td (XREF STREAM OK) Tj ET";
+    let objs: Vec<(u32, Vec<u8>)> = vec![
+        (1, b"<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>".to_vec()),
+        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+        (3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R >>".to_vec()),
+        (4, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec()),
+        (5, b"<< /Type /Outlines /Count 0 >>".to_vec()),
+        (6, format!("<< /Length {} >>\nstream\n{}\nendstream", stream_body.len(), std::str::from_utf8(stream_body).unwrap()).into_bytes()),
+        (7, b"<< /Title (XRef Stream Title) >>".to_vec()),
+    ];
+
+    let mut pdf = b"%PDF-1.5\n%\xe2\xe3\xcf\xd3\n".to_vec();
+    let mut offsets: Vec<u32> = vec![0; 9]; // index 0..=8 (8 is XRef stream)
+    for (num, body) in &objs {
+        offsets[*num as usize] = pdf.len() as u32;
+        pdf.extend_from_slice(format!("{num} 0 obj\n").as_bytes());
+        pdf.extend_from_slice(body);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref_offset = pdf.len() as u32;
+    offsets[8] = xref_offset;
+
+    // Build W [1 4 2] binary xref table for objects 0..=8.
+    let mut raw_xref = Vec::with_capacity(9 * 7);
+    raw_xref.extend_from_slice(&[0u8, 0, 0, 0, 0, 0xFF, 0xFF]); // obj 0 free
+    for &off in &offsets[1..=8] {
+        raw_xref.push(1);
+        raw_xref.extend_from_slice(&off.to_be_bytes());
+        raw_xref.extend_from_slice(&0u16.to_be_bytes());
+    }
+    let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    enc.write_all(&raw_xref).unwrap();
+    let zxref = enc.finish().unwrap();
+
+    pdf.extend_from_slice(
+        format!(
+            "8 0 obj\n\
+             << /Type /XRef /Size 9 /Root 1 0 R /Info 7 0 R \
+             /ID [<0102030405060708090a0b0c0d0e0f10> <0102030405060708090a0b0c0d0e0f10>] \
+             /W [1 4 2] /Index [0 9] /Filter /FlateDecode \
+             /DecodeParms << /Columns 7 /Predictor 1 >> /Length {} >>\n\
+             stream\n",
+            zxref.len()
+        )
+        .as_bytes(),
+    );
+    pdf.extend_from_slice(&zxref);
+    pdf.extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{xref_offset}\n%%EOF\n").as_bytes());
+    pdf
+}
+
+fn extract_last_classic_trailer_bytes(pdf: &[u8]) -> &[u8] {
+    let needle = b"\ntrailer\n";
+    let start = pdf
+        .windows(needle.len())
+        .rposition(|w| w == needle)
+        .expect("expected classic trailer in signed PDF")
+        + needle.len();
+    let end_rel = pdf[start..]
+        .windows(b"\nstartxref\n".len())
+        .position(|w| w == b"\nstartxref\n")
+        .expect("expected startxref after trailer");
+    &pdf[start..start + end_rel]
+}
+
+fn has_pdf_dict_key(dict_bytes: &[u8], key: &str) -> bool {
+    let needle = format!("/{key}");
+    let nb = needle.as_bytes();
+    dict_bytes.windows(nb.len() + 1).any(|w| {
+        &w[..nb.len()] == nb
+            && matches!(
+                w[nb.len()],
+                b' ' | b'\n' | b'\r' | b'\t' | b'/' | b'<' | b'[' | b'('
+            )
+    })
+}
+
+#[tokio::test]
+async fn test_round2_split_zip_inherits_resources_without_dangling_refs() {
+    let (base, _tmp, _hooks, handle) = common::spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    let src_pdf = make_inherited_resources_pdf();
+    let resp: serde_json::Value = client
+        .post(format!("{base}/api/pdf/split-zip"))
+        .multipart(pdf_form("inherited.pdf", src_pdf).text("chunk_size", "1"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(resp["success"], true, "split-zip failed: {resp}");
+    let zip_bytes = dl_converted(&client, &base, resp["filename"].as_str().unwrap()).await;
+
+    let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes)).unwrap();
+    assert_eq!(archive.len(), 3, "expected 3 single-page split PDFs");
+
+    let mut first_chunk = Vec::new();
+    for idx in 0..archive.len() {
+        let mut entry = archive.by_index(idx).unwrap();
+        let mut chunk = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut chunk).unwrap();
+        let doc = lopdf::Document::load_mem(&chunk).expect("chunk PDF must parse cleanly");
+        let pages = doc.get_pages();
+        assert_eq!(pages.len(), 1);
+        let pid = *pages.values().next().unwrap();
+        let pdict = doc.get_dictionary(pid).unwrap();
+
+        // Inherited CropBox materialized onto chunk page.
+        assert!(pdict.has(b"CropBox"), "expected inherited /CropBox on chunk page {idx}");
+        // Zero dangling indirect references anywhere reachable from the chunk page.
+        let mut seen = std::collections::HashSet::new();
+        assert_no_dangling_refs(&doc, &lopdf::Object::Dictionary(pdict.clone()), &mut seen);
+
+        // Verify `/Resources -> /Font -> /F1` and its nested `/Encoding` ref both exist.
+        let res = pdict.get(b"Resources").unwrap().as_dict().unwrap();
+        let fonts = res.get(b"Font").unwrap().as_dict().unwrap();
+        let f1_id = fonts.get(b"F1").unwrap().as_reference().unwrap();
+        let f1 = doc.get_dictionary(f1_id).unwrap();
+        assert_eq!(f1.get(b"BaseFont").unwrap().as_name().unwrap(), b"Helvetica");
+        let enc_id = f1.get(b"Encoding").unwrap().as_reference().unwrap();
+        let enc = doc.get_dictionary(enc_id).unwrap();
+        assert_eq!(enc.get(b"BaseEncoding").unwrap().as_name().unwrap(), b"WinAnsiEncoding");
+
+        if idx == 0 {
+            first_chunk = chunk;
+        }
+    }
+
+    // Confirm real PDFium finds text rendered via the inherited font inside chunk 1.
+    let srch: serde_json::Value = client
+        .post(format!("{base}/api/pdf/search"))
+        .multipart(pdf_form("chunk1.pdf", first_chunk).text("query", "INHERITED FONT PAGE 1"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!srch["matches"].as_array().unwrap().is_empty(), "expected PDFium search hit: {srch}");
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn test_round2_cert_sign_strips_xref_stream_keys_and_encrypt() {
+    let (base, _tmp, _hooks, handle) = common::spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    // 1. Sign a PDF 1.5 with an xref stream, /Info, /ID, and Catalog /Outlines.
+    let xref_pdf = make_xref_stream_pdf();
+    let src_doc = lopdf::Document::load_mem(&xref_pdf).expect("source xref-stream PDF must parse");
+    assert!(src_doc.trailer.has(b"Info"));
+    assert!(src_doc.trailer.has(b"ID"));
+    assert!(src_doc.catalog().unwrap().has(b"Outlines"));
+    // Sanity check that lopdf actually retained xref-stream keys in `doc.trailer`.
+    assert!(
+        src_doc.trailer.has(b"W") || src_doc.trailer.has(b"Type") || src_doc.trailer.has(b"Filter"),
+        "expected source xref-stream trailer keys to be present in lopdf trailer: {:?}",
+        src_doc.trailer
+    );
+
+    let sign_resp: serde_json::Value = client
+        .post(format!("{base}/api/pdf/cert/sign"))
+        .multipart(pdf_form("xref.pdf", xref_pdf).text("signer_name", "XRef Signer"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(sign_resp["success"], true, "cert/sign failed: {sign_resp}");
+    let signed_bytes = dl_converted(&client, &base, sign_resp["filename"].as_str().unwrap()).await;
+
+    let raw_trailer = extract_last_classic_trailer_bytes(&signed_bytes);
+    for forbidden in ["Type", "W", "Index", "Filter", "DecodeParms", "Length", "XRefStm", "Encrypt"] {
+        assert!(
+            !has_pdf_dict_key(raw_trailer, forbidden),
+            "classic incremental trailer must NOT contain /{forbidden}: {}",
+            String::from_utf8_lossy(raw_trailer)
+        );
+    }
+    for required in ["Size", "Root", "Prev", "Info", "ID"] {
+        assert!(
+            has_pdf_dict_key(raw_trailer, required),
+            "classic incremental trailer must preserve /{required}: {}",
+            String::from_utf8_lossy(raw_trailer)
+        );
+    }
+
+    let signed_doc = lopdf::Document::load_mem(&signed_bytes).expect("signed PDF must load cleanly");
+    assert!(signed_doc.catalog().unwrap().has(b"Outlines"), "Catalog /Outlines must be preserved");
+    let info_id = signed_doc.trailer.get(b"Info").unwrap().as_reference().unwrap();
+    let info_dict = signed_doc.get_dictionary(info_id).unwrap();
+    assert_eq!(
+        info_dict.get(b"Title").unwrap().as_str().unwrap(),
+        b"XRef Stream Title"
+    );
+
+    let insp: serde_json::Value = client
+        .post(format!("{base}/api/pdf/cert/inspect"))
+        .multipart(pdf_form("xref_signed.pdf", signed_bytes))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(insp["count"], 1);
+    assert_eq!(insp["signatures"][0]["intact"], true, "cert/inspect failed: {insp}");
+
+    // 2. Sign an unlocked AES-256 encrypted PDF -> /Encrypt must be absent in incremental trailer.
+    let plain = common::make_text_pdf(&["ENCRYPTED SIGN ME"]);
+    let enc_resp: serde_json::Value = client
+        .post(format!("{base}/api/pdf/security-meta"))
+        .multipart(pdf_form("plain.pdf", plain).text("new_password", "sigpw"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let enc_bytes = dl_converted(&client, &base, enc_resp["filename"].as_str().unwrap()).await;
+
+    let enc_sign_resp: serde_json::Value = client
+        .post(format!("{base}/api/pdf/cert/sign"))
+        .multipart(
+            pdf_form("enc.pdf", enc_bytes)
+                .text("password", "sigpw")
+                .text("signer_name", "Unlocked Signer"),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(enc_sign_resp["success"], true, "encrypted cert/sign failed: {enc_sign_resp}");
+    let enc_signed_bytes = dl_converted(&client, &base, enc_sign_resp["filename"].as_str().unwrap()).await;
+    let enc_raw_trailer = extract_last_classic_trailer_bytes(&enc_signed_bytes);
+    assert!(
+        !has_pdf_dict_key(enc_raw_trailer, "Encrypt"),
+        "signed unlocked PDF must NOT retain /Encrypt: {}",
+        String::from_utf8_lossy(enc_raw_trailer)
+    );
+    let enc_insp: serde_json::Value = client
+        .post(format!("{base}/api/pdf/cert/inspect"))
+        .multipart(pdf_form("enc_signed.pdf", enc_signed_bytes))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(enc_insp["count"], 1);
+    assert_eq!(enc_insp["signatures"][0]["intact"], true, "encrypted cert/inspect failed: {enc_insp}");
+
+    handle.abort();
+}

@@ -43,6 +43,7 @@ const MAX_NEW_FORM_FIELDS: usize = 64;
 const MAX_PIPELINE_STEPS: usize = 32;
 const MAX_STAMP_DIM: u32 = 4_096;
 const MAX_REDACT_FORM_DEPTH: u8 = 4;
+const MAX_DECOMPRESSED_STREAM_BYTES: u64 = 64 * 1024 * 1024; // 64 MiB
 
 static PIPE_OCR_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -155,7 +156,7 @@ fn page_mediabox(doc: &Document, page_id: ObjectId) -> (f64, f64, f64, f64) {
     (0.0, 0.0, 612.0, 792.0)
 }
 
-fn page_crop_or_mediabox(doc: &Document, page_id: ObjectId) -> (f64, f64, f64, f64) {
+fn inherited_cropbox(doc: &Document, page_id: ObjectId) -> Option<(f64, f64, f64, f64)> {
     let mut cur = Some(page_id);
     while let Some(id) = cur {
         if let Ok(dict) = doc.get_dictionary(id) {
@@ -165,7 +166,7 @@ fn page_crop_or_mediabox(doc: &Document, page_id: ObjectId) -> (f64, f64, f64, f
                     let y0 = obj_f64(&cb[1]).unwrap_or(0.0);
                     let x1 = obj_f64(&cb[2]).unwrap_or(612.0);
                     let y1 = obj_f64(&cb[3]).unwrap_or(792.0);
-                    return (x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1));
+                    return Some((x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)));
                 }
             }
             cur = dict.get(b"Parent").and_then(|o| o.as_reference()).ok();
@@ -173,7 +174,11 @@ fn page_crop_or_mediabox(doc: &Document, page_id: ObjectId) -> (f64, f64, f64, f
             break;
         }
     }
-    page_mediabox(doc, page_id)
+    None
+}
+
+fn page_crop_or_mediabox(doc: &Document, page_id: ObjectId) -> (f64, f64, f64, f64) {
+    inherited_cropbox(doc, page_id).unwrap_or_else(|| page_mediabox(doc, page_id))
 }
 
 fn page_rotation(doc: &Document, page_id: ObjectId) -> i64 {
@@ -383,16 +388,15 @@ fn extract_pages_subset(
     indices: &[usize],
 ) -> Result<Document, String> {
     let mut out = Document::with_version("1.5");
-    let pages_id = out.new_object_id();
     let mut kids = Vec::with_capacity(indices.len());
     let mut queue: VecDeque<ObjectId> = VecDeque::new();
     let mut seen: HashSet<ObjectId> = HashSet::new();
+    let mut inherited_pages = Vec::with_capacity(indices.len());
 
     // Reserve all original IDs safely by offsetting our synthetic root IDs past `src.max_id`.
     let synth_base = src.max_id.saturating_add(1);
-    let _ = pages_id;
     let out_pages_id = (synth_base, 0);
-    let out_catalog_id = (synth_base + 1, 0);
+    let out_catalog_id = (synth_base.saturating_add(1), 0);
 
     for &idx in indices {
         let Some(&orig_pid) = src_pages.get(idx) else {
@@ -401,6 +405,16 @@ fn extract_pages_subset(
         if seen.insert(orig_pid) {
             queue.push_back(orig_pid);
         }
+        // Enqueue refs from inherited `/Resources` BEFORE the BFS loop finishes so indirect
+        // fonts/XObjects/ExtGStates declared on `/Pages` are copied into `out.objects`.
+        let mb = page_mediabox(src, orig_pid);
+        let cb = inherited_cropbox(src, orig_pid);
+        let res = inherited_resources_dict(src, orig_pid);
+        let rot = page_rotation(src, orig_pid);
+        if !res.is_empty() {
+            collect_refs_no_parent(&Object::Dictionary(res.clone()), &mut queue, &mut seen);
+        }
+        inherited_pages.push((orig_pid, mb, cb, res, rot));
         kids.push(Object::Reference(orig_pid));
     }
     if kids.is_empty() {
@@ -415,21 +429,24 @@ fn extract_pages_subset(
         out.objects.insert(id, obj.clone());
     }
 
-    for &idx in indices {
-        let Some(&pid) = src_pages.get(idx) else {
-            continue;
-        };
-        // Inherit MediaBox/Resources/Rotate from original ancestor chain before re-parenting.
-        let (x0, y0, x1, y1) = page_mediabox(src, pid);
-        let res = inherited_resources_dict(src, pid);
-        let rot = page_rotation(src, pid);
+    let box_arr = |(x0, y0, x1, y1): (f64, f64, f64, f64)| -> Vec<Object> {
+        vec![
+            (x0 as f32).into(),
+            (y0 as f32).into(),
+            (x1 as f32).into(),
+            (y1 as f32).into(),
+        ]
+    };
+    for (pid, mb, cb, res, rot) in inherited_pages {
         if let Ok(pd) = out.get_dictionary_mut(pid) {
             pd.set("Parent", out_pages_id);
             if !pd.has(b"MediaBox") {
-                pd.set(
-                    "MediaBox",
-                    vec![(x0 as f32).into(), (y0 as f32).into(), (x1 as f32).into(), (y1 as f32).into()],
-                );
+                pd.set("MediaBox", box_arr(mb));
+            }
+            if !pd.has(b"CropBox") {
+                if let Some(crop) = cb {
+                    pd.set("CropBox", box_arr(crop));
+                }
             }
             if !pd.has(b"Resources") && !res.is_empty() {
                 pd.set("Resources", Object::Dictionary(res));
@@ -457,7 +474,7 @@ fn extract_pages_subset(
         }),
     );
     out.trailer.set("Root", out_catalog_id);
-    out.max_id = synth_base + 1;
+    out.max_id = out_catalog_id.0;
     Ok(out)
 }
 
@@ -1217,30 +1234,80 @@ fn redact_content_stream(
     })
 }
 
-/// Strictly decompresses a PDF stream without `lopdf`'s silent zlib/deflate error swallowing.
+fn read_bounded(reader: impl std::io::Read, limit: u64, label: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut decoded = Vec::new();
+    reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut decoded)
+        .map_err(|e| format!("Corrupt {label}: {e}"))?;
+    if decoded.len() as u64 > limit {
+        return Err(format!("Decompressed {label} exceeds {limit} byte limit."));
+    }
+    Ok(decoded)
+}
+
+/// Strictly decompresses a PDF stream without `lopdf`'s silent zlib/deflate error swallowing,
+/// capping decompressed output at `MAX_DECOMPRESSED_STREAM_BYTES` to block FlateDecode bombs.
 fn decompress_stream_strict(stream: &Stream) -> Result<Vec<u8>, String> {
     if !stream.is_compressed() {
+        if stream.content.len() as u64 > MAX_DECOMPRESSED_STREAM_BYTES {
+            return Err(format!(
+                "Uncompressed stream exceeds {MAX_DECOMPRESSED_STREAM_BYTES} byte limit."
+            ));
+        }
         return Ok(stream.content.clone());
     }
     let filters = stream
         .filters()
         .map_err(|e| format!("Invalid stream /Filter entry: {e}"))?;
-    if filters == [b"FlateDecode".as_slice()] {
-        use std::io::Read;
-        let mut decoded = Vec::new();
-        flate2::read::ZlibDecoder::new(stream.content.as_slice())
-            .read_to_end(&mut decoded)
-            .map_err(|e| format!("Corrupt FlateDecode stream: {e}"))?;
-        if stream.dict.has(b"DecodeParms") {
-            return stream
+    let mut owned: Option<Vec<u8>> = None;
+    for filter in filters {
+        let input = owned.as_deref().unwrap_or(stream.content.as_slice());
+        if filter == b"FlateDecode" {
+            let decoded = read_bounded(
+                flate2::read::ZlibDecoder::new(input),
+                MAX_DECOMPRESSED_STREAM_BYTES,
+                "FlateDecode stream",
+            )?;
+            if stream.dict.has(b"DecodeParms") {
+                let mut single_dict = Dictionary::new();
+                single_dict.set("Filter", "FlateDecode");
+                if let Ok(dp) = stream.dict.get(b"DecodeParms") {
+                    single_dict.set("DecodeParms", dp.clone());
+                }
+                let single = Stream::new(single_dict, input.to_vec());
+                let predicted = single
+                    .decompressed_content()
+                    .map_err(|e| format!("Failed applying FlateDecode predictor: {e}"))?;
+                if predicted.len() as u64 > MAX_DECOMPRESSED_STREAM_BYTES {
+                    return Err(format!(
+                        "Decompressed FlateDecode stream exceeds {MAX_DECOMPRESSED_STREAM_BYTES} byte limit."
+                    ));
+                }
+                owned = Some(predicted);
+            } else {
+                owned = Some(decoded);
+            }
+        } else {
+            let mut single_dict = Dictionary::new();
+            single_dict.set("Filter", Object::Name(filter.to_vec()));
+            if let Ok(dp) = stream.dict.get(b"DecodeParms") {
+                single_dict.set("DecodeParms", dp.clone());
+            }
+            let single = Stream::new(single_dict, input.to_vec());
+            let out = single
                 .decompressed_content()
-                .map_err(|e| format!("Failed applying FlateDecode predictor: {e}"));
+                .map_err(|e| format!("Failed decompressing stream: {e}"))?;
+            if out.len() as u64 > MAX_DECOMPRESSED_STREAM_BYTES {
+                return Err(format!(
+                    "Decompressed stream exceeds {MAX_DECOMPRESSED_STREAM_BYTES} byte limit."
+                ));
+            }
+            owned = Some(out);
         }
-        return Ok(decoded);
     }
-    stream
-        .decompressed_content()
-        .map_err(|e| format!("Failed decompressing stream: {e}"))
+    Ok(owned.unwrap_or_else(|| stream.content.clone()))
 }
 
 fn read_page_content_strict(doc: &Document, page_id: ObjectId) -> Result<Vec<u8>, String> {
@@ -2637,6 +2704,8 @@ fn sign_pdf_core(
         .and_then(|o| resolve_obj(&doc, o).as_dict().ok())
         .cloned()
         .unwrap_or_default();
+    // `sign_pdf_core` writes an unencrypted base document; drop any stale `/Encrypt` entry first.
+    doc.trailer.remove(b"Encrypt");
     let trailer_clone = doc.trailer.clone();
 
     let base_bytes = save_doc_bytes(&mut doc, true)?;
@@ -2645,7 +2714,7 @@ fn sign_pdf_core(
     let sig_obj = next_obj;
     let field_obj = next_obj + 1;
 
-    // 2. Append ISO 32000 `/Type /Sig` incremental update preserving ALL Catalog & Trailer keys.
+    // 2. Append ISO 32000 `/Type /Sig` incremental update preserving Catalog & valid classic Trailer keys.
     let br_placeholder = "0 0000000000 0000000000 0000000000";
     let contents_placeholder = "0".repeat(SIG_CONTENTS_HEX_LEN);
 
@@ -2700,6 +2769,19 @@ fn sign_pdf_core(
     let xref_offset = draft.len();
     let total_size = root_obj.max(field_obj) + 1;
     let mut incr_trailer = trailer_clone;
+    // Strip PDF 1.5+ cross-reference stream keys and `/Encrypt` so the classic `trailer` stays valid.
+    for key in [
+        b"Type".as_slice(),
+        b"W".as_slice(),
+        b"Index".as_slice(),
+        b"Filter".as_slice(),
+        b"DecodeParms".as_slice(),
+        b"Length".as_slice(),
+        b"XRefStm".as_slice(),
+        b"Encrypt".as_slice(),
+    ] {
+        incr_trailer.remove(key);
+    }
     incr_trailer.set("Size", total_size as i64);
     incr_trailer.set("Root", Object::Reference(root_id));
     incr_trailer.set("Prev", prev_xref as i64);
@@ -3875,5 +3957,64 @@ pub async fn pdf_guided_pipeline(State(state): State<AppState>, multipart: Multi
     match out {
         Ok(v) => Json(v).into_response(),
         Err(e) => pdf_err_json(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn zlib_zeros(total_bytes: usize) -> Vec<u8> {
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::best());
+        let chunk = [0u8; 64 * 1024];
+        let mut remaining = total_bytes;
+        while remaining > 0 {
+            let n = remaining.min(chunk.len());
+            enc.write_all(&chunk[..n]).expect("write zeros chunk");
+            remaining -= n;
+        }
+        enc.finish().expect("finish zlib stream")
+    }
+
+    #[test]
+    fn decompress_stream_strict_rejects_flate_bomb_without_oom() {
+        let bomb_bytes = zlib_zeros((MAX_DECOMPRESSED_STREAM_BYTES as usize) + 1024);
+        assert!(bomb_bytes.len() < 256 * 1024, "expected tiny compressed bomb");
+
+        let bomb = Stream::new(dictionary! { "Filter" => "FlateDecode" }, bomb_bytes.clone());
+        let err = decompress_stream_strict(&bomb).expect_err("FlateDecode bomb must fail closed");
+        assert!(err.contains("limit"), "unexpected error message: {err}");
+
+        // With DecodeParms present, the cap must still trip before invoking lopdf's predictor path.
+        let bomb_parms = Stream::new(
+            dictionary! {
+                "Filter" => "FlateDecode",
+                "DecodeParms" => dictionary! { "Predictor" => 12, "Columns" => 4 },
+            },
+            bomb_bytes,
+        );
+        let err_parms = decompress_stream_strict(&bomb_parms)
+            .expect_err("FlateDecode+DecodeParms bomb must fail closed");
+        assert!(err_parms.contains("limit"), "unexpected error message: {err_parms}");
+
+        // Valid small FlateDecode stream still round-trips cleanly.
+        let payload = b"BT /F1 12 Tf (SAFE) Tj ET".to_vec();
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(&payload).unwrap();
+        let ok_stream = Stream::new(dictionary! { "Filter" => "FlateDecode" }, enc.finish().unwrap());
+        assert_eq!(decompress_stream_strict(&ok_stream).unwrap(), payload);
+    }
+
+    #[test]
+    fn decompress_stream_strict_rejects_chained_flate_bomb() {
+        let inner = zlib_zeros((MAX_DECOMPRESSED_STREAM_BYTES as usize) + 1024);
+        let mut outer_enc = ZlibEncoder::new(Vec::new(), Compression::best());
+        outer_enc.write_all(&inner).unwrap();
+        let chained = Stream::new(
+            dictionary! { "Filter" => vec![Object::Name(b"FlateDecode".to_vec()), Object::Name(b"FlateDecode".to_vec())] },
+            outer_enc.finish().unwrap(),
+        );
+        let err = decompress_stream_strict(&chained).expect_err("chained FlateDecode bomb must fail");
+        assert!(err.contains("limit"), "unexpected error message: {err}");
     }
 }
