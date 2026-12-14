@@ -17,7 +17,7 @@ When any secret is omitted, CI still runs R8 (`isMinifyEnabled = true`) and reso
 
 ### `workflow_dispatch` Inputs
 - **`include_ffmpeg`** (default `false`): Builds and caches stripped LGPL `arm64-v8a` `libffmpeg.so` and `libffprobe.so` via `android/native-libs/build_ffmpeg_android.sh`, verifies 16 KB ELF `PT_LOAD` alignment, and bundles them into the APK/AAB.
-- **`build_universal`** (default `false`): Passes `-Pfastmojo.splits=true -Pfastmojo.universal=true` to `assembleRelease` to emit split-ABI `arm64-v8a` and universal release APKs. `bundleRelease` always runs **without** `-Pfastmojo.splits` to satisfy AGP bundle validation.
+- **`build_universal`** (default `false`): Reserved for future multi-ABI builds. **Current CI artifacts are `arm64-v8a`-only** (`libfastmojo_core.so`, `libpdfium.so`, and optional `libffmpeg.so`/`libffprobe.so`); setting `build_universal=true` fails fast in CI until `armeabi-v7a`/`x86_64` native builds are added, preventing `UnsatisfiedLinkError` on non-`arm64-v8a` devices. Locally, `android/app/build.gradle.kts` keeps `splits.abi.isUniversalApk = false` unless `-Pfastmojo.universal=true` is paired with multi-ABI `-Pfastmojo.abis`. `bundleRelease` always runs **without** `-Pfastmojo.splits` to satisfy AGP bundle validation.
 
 ---
 
@@ -64,7 +64,7 @@ When any secret is omitted, CI still runs R8 (`isMinifyEnabled = true`) and reso
 - [ ] Create, edit, rename, and delete Keep notes across app restarts.
 - [ ] Create and restore snapshots (`/api/vault/snapshots`, `/api/vault/snapshots/restore`).
 - [ ] Export a note to HTML and PDF and verify saved Downloads output opens properly.
-- [ ] Run WebDAV LAN sync against a local test endpoint and confirm round-trip sync integrity.
+- [ ] Run WebDAV connection test (`POST /api/cloud/test/{provider}`), `PROPFIND` browse (`GET /api/cloud/browse/{provider}`), and one-way import into the local media library (`POST /api/cloud/import` -> `uploads`). *(Note: Vault round-trip WebDAV push/sync is not implemented on Android.)*
 
 ## 6. Format Wheel Conversions
 - [ ] Data & spreadsheets: `CSV <-> XLSX`, `JSON <-> YAML <-> TOML <-> XML`.

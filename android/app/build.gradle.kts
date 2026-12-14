@@ -44,13 +44,17 @@ android {
     }
 
     // Guard splits.abi behind -Pfastmojo.splits=true so bundleRelease passes AGP validation.
+    // Keep isUniversalApk false unless -Pfastmojo.universal=true is paired with multi-ABI fastmojo.abis.
     if (enableAbiSplits) {
+        if (includeUniversalApk && parsedAbis.size <= 1) {
+            logger.warn("Ignoring -Pfastmojo.universal=true because fastmojo.abis only includes ${parsedAbis.joinToString(",")}.")
+        }
         splits {
             abi {
                 isEnable = true
                 reset()
                 include(*parsedAbis.toTypedArray())
-                isUniversalApk = includeUniversalApk
+                isUniversalApk = includeUniversalApk && parsedAbis.size > 1
             }
         }
     }

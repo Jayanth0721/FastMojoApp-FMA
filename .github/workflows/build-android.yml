@@ -12,7 +12,7 @@ on:
         default: false
         type: boolean
       build_universal:
-        description: "Build split-ABI arm64-v8a + universal release APKs (-Pfastmojo.splits=true -Pfastmojo.universal=true)"
+        description: "Reserved (currently fails fast): CI only builds arm64-v8a native libs until armeabi-v7a/x86_64 are added"
         required: false
         default: false
         type: boolean
@@ -28,6 +28,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Guard Unsupported Universal Multi-ABI Build
+        if: github.event.inputs.build_universal == 'true'
+        run: |
+          echo "::error::build_universal=true is not supported yet: CI only builds arm64-v8a libfastmojo_core.so and libpdfium.so (plus optional libffmpeg.so/libffprobe.so). Building a universal APK without armeabi-v7a/x86_64 native libraries would cause UnsatisfiedLinkError on non-arm64-v8a devices. Add multi-ABI native builds before enabling build_universal."
+          exit 1
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -256,20 +262,16 @@ jobs:
         working-directory: android
         run: gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace
 
-      - name: Assemble Release APK (R8 + Resource Shrinking)
+      - name: Assemble Release APK (arm64-v8a, R8 + Resource Shrinking)
         working-directory: android
         env:
           ANDROID_KEYSTORE_PATH: ${{ steps.release-signing.outputs.keystore_path }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          BUILD_UNIVERSAL: ${{ github.event.inputs.build_universal }}
         run: |
-          if [ "$BUILD_UNIVERSAL" = "true" ]; then
-            gradle assembleRelease -Pfastmojo.splits=true -Pfastmojo.universal=true --no-daemon --stacktrace
-          else
-            gradle assembleRelease --no-daemon --stacktrace
-          fi
+          # CI builds arm64-v8a native libs only; build_universal=true fails fast in the guard step above.
+          gradle assembleRelease --no-daemon --stacktrace
 
       - name: Bundle Release AAB (without splits.abi)
         working-directory: android
