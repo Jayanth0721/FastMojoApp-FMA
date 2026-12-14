@@ -197,7 +197,7 @@ object ShareCastBridge {
     /**
      * Resolves WebView `FileChooserParams.acceptTypes` into Android `EXTRA_MIME_TYPES`.
      *
-     * Immediately returns `emptyArray()` whenever `"*/*"` appears (even alongside specific types)
+     * Immediately returns `emptyArray()` whenever the any-MIME wildcard appears (even alongside specific types)
      * or when an extension cannot be resolved so the SAF picker never hides valid user files.
      */
     fun resolveAcceptMimeTypes(

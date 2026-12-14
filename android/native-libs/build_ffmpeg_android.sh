@@ -96,9 +96,17 @@ CONFIGURE_FLAGS=(
   --disable-manpages
   --disable-podpages
   --disable-txtpages
+  --disable-everything
+  --disable-network
   --disable-avdevice
   --disable-postproc
   --disable-symver
+  --enable-avcodec
+  --enable-avformat
+  --enable-avutil
+  --enable-avfilter
+  --enable-swresample
+  --enable-swscale
   --enable-jni
   --enable-mediacodec
   --enable-protocol=file,pipe

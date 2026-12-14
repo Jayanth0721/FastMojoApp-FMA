@@ -39,7 +39,14 @@ use crate::vault::{escape_html, markdown_to_html, render_note_pdf};
 
 pub const MAX_CONVERT_BYTES: usize = 250 * 1024 * 1024; // 250 MiB upload cap
 const MAX_JOBS: usize = 120;
+const MAX_CONCURRENT_JOBS: usize = 2;
+const MAX_PENDING_JOBS: usize = 16;
+const MAX_IMAGE_DIM: u32 = 8_192;
+const MAX_IMAGE_ALLOC_BYTES: u64 = 256 * 1024 * 1024; // 256 MiB
 const FFMPEG_TIMEOUT: Duration = Duration::from_secs(120);
+const FFMPEG_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const STDERR_CAP_BYTES: usize = 64 * 1024;
+const STDOUT_CAP_BYTES: usize = 256 * 1024;
 const EBOOK_EXTENSIONS: &[&str] = &["epub", "rtf"];
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "tiff", "gif", "apng", "ico"];
 const MEDIA_EXTENSIONS: &[&str] = &[
@@ -279,6 +286,9 @@ fn supported_formats_json() -> Value {
 // =============================================================================
 
 fn flatten_to_rgb(img: &DynamicImage) -> RgbImage {
+    if let DynamicImage::ImageRgb8(rgb) = img {
+        return rgb.clone();
+    }
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
     let mut out = RgbImage::new(w, h);
@@ -357,6 +367,34 @@ fn encode_image_to_pdf(rgb: &RgbImage, jpeg_quality: u8) -> Result<Vec<u8>, Stri
     Ok(pdf)
 }
 
+fn decode_image_bounded(image_bytes: &[u8]) -> Result<DynamicImage, String> {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_DIM);
+    limits.max_image_height = Some(MAX_IMAGE_DIM);
+    limits.max_alloc = Some(MAX_IMAGE_ALLOC_BYTES);
+
+    let mut dim_reader = image::ImageReader::new(Cursor::new(image_bytes))
+        .with_guessed_format()
+        .map_err(|e| format!("Failed reading image header: {e}"))?;
+    dim_reader.limits(limits.clone());
+    let (w, h) = dim_reader
+        .into_dimensions()
+        .map_err(|e| format!("Image exceeds safety limits or is invalid: {e}"))?;
+    if w == 0 || h == 0 || w > MAX_IMAGE_DIM || h > MAX_IMAGE_DIM {
+        return Err(format!(
+            "Image dimensions {w}x{h} exceed maximum allowed limit ({MAX_IMAGE_DIM}x{MAX_IMAGE_DIM})."
+        ));
+    }
+
+    let mut decode_reader = image::ImageReader::new(Cursor::new(image_bytes))
+        .with_guessed_format()
+        .map_err(|e| format!("Failed reading image header: {e}"))?;
+    decode_reader.limits(limits);
+    decode_reader
+        .decode()
+        .map_err(|e| format!("Failed decoding image payload: {e}"))
+}
+
 fn convert_image_file(
     image_bytes: &[u8],
     target: &str,
@@ -364,8 +402,7 @@ fn convert_image_file(
     scale: i32,
     out_path: &Path,
 ) -> Result<(), String> {
-    let mut img = image::load_from_memory(image_bytes)
-        .map_err(|e| format!("Failed decoding image payload: {e}"))?;
+    let mut img = decode_image_bounded(image_bytes)?;
     if (1..100).contains(&scale) {
         let new_w = ((img.width() as u64 * scale as u64) / 100).max(1) as u32;
         let new_h = ((img.height() as u64 * scale as u64) / 100).max(1) as u32;
@@ -865,9 +902,9 @@ fn extract_epub_text(content: &[u8]) -> Result<String, String> {
 }
 
 fn extract_rtf_text(content: &[u8]) -> String {
-    let input = String::from_utf8_lossy(content);
-    let bytes = input.as_bytes();
-    let mut out = String::new();
+    // Byte-oriented scanner so malformed \'XX escapes or backslash + UTF-8 bytes cannot panic.
+    let bytes = content;
+    let mut out_bytes: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0usize;
     let mut depth = 0usize;
     let mut skip_depth: Option<usize> = None;
@@ -896,18 +933,24 @@ fn extract_rtf_text(content: &[u8]) -> String {
                         skip_depth = Some(depth);
                     }
                     i += 1;
-                } else if next == b'\'' && i + 2 < bytes.len() {
-                    if skip_depth.is_none() {
-                        if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                            if let Ok(val) = u8::from_str_radix(hex, 16) {
-                                out.push(val as char);
+                } else if next == b'\'' {
+                    if i + 2 < bytes.len() && bytes[i + 1].is_ascii_hexdigit() && bytes[i + 2].is_ascii_hexdigit() {
+                        if skip_depth.is_none() {
+                            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                                    let mut ch_buf = [0u8; 4];
+                                    let s = (val as char).encode_utf8(&mut ch_buf);
+                                    out_bytes.extend_from_slice(s.as_bytes());
+                                }
                             }
                         }
+                        i += 3;
+                    } else {
+                        i += 1;
                     }
-                    i += 3;
                 } else if matches!(next, b'\\' | b'{' | b'}') {
                     if skip_depth.is_none() {
-                        out.push(next as char);
+                        out_bytes.push(next);
                     }
                     i += 1;
                 } else if next.is_ascii_alphabetic() {
@@ -915,7 +958,7 @@ fn extract_rtf_text(content: &[u8]) -> String {
                     while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
                         i += 1;
                     }
-                    let word = &input[word_start..i];
+                    let word = std::str::from_utf8(&bytes[word_start..i]).unwrap_or("");
                     let num_start = i;
                     if i < bytes.len() && bytes[i] == b'-' {
                         i += 1;
@@ -923,7 +966,7 @@ fn extract_rtf_text(content: &[u8]) -> String {
                     while i < bytes.len() && bytes[i].is_ascii_digit() {
                         i += 1;
                     }
-                    let num_str = &input[num_start..i];
+                    let num_str = std::str::from_utf8(&bytes[num_start..i]).unwrap_or("");
                     if i < bytes.len() && bytes[i] == b' ' {
                         i += 1;
                     }
@@ -933,13 +976,15 @@ fn extract_rtf_text(content: &[u8]) -> String {
                             | "footer" => {
                                 skip_depth = Some(depth);
                             }
-                            "par" | "pard" | "line" => out.push('\n'),
-                            "tab" => out.push('\t'),
+                            "par" | "pard" | "line" => out_bytes.push(b'\n'),
+                            "tab" => out_bytes.push(b'\t'),
                             "u" => {
                                 if let Ok(code) = num_str.parse::<i32>() {
                                     let cp = if code < 0 { code + 65536 } else { code } as u32;
                                     if let Some(ch) = char::from_u32(cp) {
-                                        out.push(ch);
+                                        let mut ch_buf = [0u8; 4];
+                                        let s = ch.encode_utf8(&mut ch_buf);
+                                        out_bytes.extend_from_slice(s.as_bytes());
                                     }
                                 }
                             }
@@ -951,16 +996,17 @@ fn extract_rtf_text(content: &[u8]) -> String {
                 }
             }
             b'\r' | b'\n' => i += 1,
-            _ => {
-                let ch = input[i..].chars().next().unwrap();
+            b => {
                 if skip_depth.is_none() {
-                    out.push(ch);
+                    out_bytes.push(b);
                 }
-                i += ch.len_utf8();
+                i += 1;
             }
         }
     }
-    out.lines()
+    let decoded = String::from_utf8_lossy(&out_bytes);
+    decoded
+        .lines()
         .map(str::trim_end)
         .collect::<Vec<_>>()
         .join("\n")
@@ -1457,51 +1503,113 @@ fn sanitize_bitrate(raw: Option<&str>) -> String {
     }
 }
 
-fn available_encoders(ffmpeg_bin: &Path) -> String {
-    Command::new(ffmpeg_bin)
-        .args(["-hide_banner", "-encoders"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
+fn drain_pipe_bounded<R: Read + Send + 'static>(
+    mut reader: R,
+    cap: usize,
+) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let mut chunk = [0u8; 4_096];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if out.len() < cap {
+                        let keep = n.min(cap - out.len());
+                        out.extend_from_slice(&chunk[..keep]);
+                    }
+                }
+            }
+        }
+        out
+    })
 }
 
-fn pick_encoder<'a>(list: &str, candidates: &[&'a str], fallback: &'a str) -> &'a str {
-    candidates
-        .iter()
-        .copied()
-        .find(|name| list.contains(name))
-        .unwrap_or(fallback)
-}
-
-fn run_command_with_timeout(mut cmd: Command, timeout: Duration) -> Result<(bool, String), String> {
+fn run_command_with_timeout(
+    mut cmd: Command,
+    timeout: Duration,
+    capture_stdout: bool,
+) -> Result<(bool, String, String), String> {
     let mut child = cmd
-        .stdout(Stdio::null())
+        .stdin(Stdio::null())
+        .stdout(if capture_stdout {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Failed launching FFmpeg: {e}"))?;
+
+    // Drain pipes concurrently on helper threads so >64 KiB output can never deadlock wait.
+    let stdout_handle = child
+        .stdout
+        .take()
+        .map(|s| drain_pipe_bounded(s, STDOUT_CAP_BYTES));
+    let stderr_handle = child
+        .stderr
+        .take()
+        .map(|s| drain_pipe_bounded(s, STDERR_CAP_BYTES));
+
     let deadline = Instant::now() + timeout;
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(status)) => {
-                let mut err_buf = Vec::new();
-                if let Some(se) = child.stderr.take() {
-                    let _ = se.take(8_192).read_to_end(&mut err_buf);
-                }
-                return Ok((status.success(), String::from_utf8_lossy(&err_buf).into_owned()));
-            }
+            Ok(Some(st)) => break Ok(st),
             Ok(None) => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err("FFmpeg conversion timed out.".to_string());
+                    break Err("FFmpeg command timed out.".to_string());
                 }
-                std::thread::sleep(Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(25));
             }
-            Err(e) => return Err(format!("Failed monitoring FFmpeg process: {e}")),
+            Err(e) => break Err(format!("Failed monitoring FFmpeg process: {e}")),
+        }
+    };
+
+    let stdout_bytes = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr_bytes = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let st = status?;
+    Ok((
+        st.success(),
+        String::from_utf8_lossy(&stdout_bytes).into_owned(),
+        String::from_utf8_lossy(&stderr_bytes).into_owned(),
+    ))
+}
+
+fn available_encoders(ffmpeg_bin: &Path) -> String {
+    let mut cmd = Command::new(ffmpeg_bin);
+    cmd.args(["-hide_banner", "-encoders"]);
+    run_command_with_timeout(cmd, FFMPEG_PROBE_TIMEOUT, true)
+        .map(|(ok, out, _)| if ok { out } else { String::new() })
+        .unwrap_or_default()
+}
+
+/// Parses exact column-2 encoder token from `ffmpeg -encoders` output (never substring match).
+fn pick_encoder<'a>(list: &str, candidates: &[&'a str]) -> Option<&'a str> {
+    let mut found: Vec<&str> = Vec::new();
+    for line in list.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(flags), Some(name)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        if flags.len() >= 6
+            && matches!(flags.as_bytes()[0], b'A' | b'V' | b'S')
+            && flags
+                .bytes()
+                .all(|b| matches!(b, b'A' | b'V' | b'S' | b'F' | b'X' | b'B' | b'D' | b'.'))
+        {
+            found.push(name);
         }
     }
+    candidates
+        .iter()
+        .copied()
+        .find(|cand| found.contains(cand))
 }
 
 fn convert_media(
@@ -1521,7 +1629,17 @@ fn convert_media(
     let br = sanitize_bitrate(bitrate);
     let encoders = available_encoders(&ffmpeg_bin);
     let mut cmd = Command::new(&ffmpeg_bin);
-    cmd.args(["-y", "-i"]).arg(&tmp_in.path);
+    cmd.args([
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-nostats",
+        "-protocol_whitelist",
+        "file,pipe",
+        "-y",
+        "-i",
+    ])
+    .arg(&tmp_in.path);
 
     match target {
         "gif" => {
@@ -1540,7 +1658,9 @@ fn convert_media(
             ]);
         }
         "mp3" => {
-            let enc = pick_encoder(&encoders, &["libmp3lame", "mp3"], "aac");
+            let Some(enc) = pick_encoder(&encoders, &["libmp3lame", "mp3_mf"]) else {
+                return Err("No MP3 encoder (libmp3lame/mp3_mf) is available in this FFmpeg build.".to_string());
+            };
             cmd.args(["-vn", "-b:a", &br, "-c:a", enc]);
         }
         "mp4a" => {
@@ -1550,7 +1670,9 @@ fn convert_media(
             cmd.args(["-vn", "-b:a", &br, "-c:a", "aac"]);
         }
         "ogg" => {
-            let enc = pick_encoder(&encoders, &["libvorbis", "vorbis", "libopus"], "vorbis");
+            let Some(enc) = pick_encoder(&encoders, &["libvorbis", "libopus"]) else {
+                return Err("No OGG encoder (libvorbis/libopus) is available in this FFmpeg build.".to_string());
+            };
             cmd.args(["-vn", "-b:a", &br, "-c:a", enc]);
         }
         "wav" | "flac" => {
@@ -1560,20 +1682,24 @@ fn convert_media(
             let v_enc = pick_encoder(
                 &encoders,
                 &["libx264", "libopenh264", "h264_mediacodec", "mpeg4"],
-                "mpeg4",
-            );
+            )
+            .unwrap_or("mpeg4");
             cmd.args(["-c:v", v_enc, "-c:a", "aac"]);
         }
         "webm" => {
-            let v_enc = pick_encoder(&encoders, &["libvpx-vp9", "libvpx", "vp9"], "libvpx");
-            let a_enc = pick_encoder(&encoders, &["libopus", "libvorbis", "opus"], "vorbis");
+            let Some(v_enc) = pick_encoder(&encoders, &["libvpx-vp9", "libvpx"]) else {
+                return Err("No WebM video encoder (libvpx-vp9/libvpx) is available in this FFmpeg build.".to_string());
+            };
+            let Some(a_enc) = pick_encoder(&encoders, &["libopus", "libvorbis"]) else {
+                return Err("No WebM audio encoder (libopus/libvorbis) is available in this FFmpeg build.".to_string());
+            };
             cmd.args(["-c:v", v_enc, "-c:a", a_enc]);
         }
         _ => {}
     }
     cmd.arg(out_path);
 
-    let (ok, stderr) = run_command_with_timeout(cmd, FFMPEG_TIMEOUT)?;
+    let (ok, _stdout, stderr) = run_command_with_timeout(cmd, FFMPEG_TIMEOUT, false)?;
     let out_size = fs::metadata(out_path).map(|m| m.len()).unwrap_or(0);
     if !ok || out_size == 0 {
         let tail: String = stderr.chars().rev().take(360).collect::<String>().chars().rev().collect();
@@ -1762,6 +1888,10 @@ struct JobStore {
 }
 
 impl JobStore {
+    fn active_count(&self) -> usize {
+        self.jobs.values().filter(|j| !j.is_terminal()).count()
+    }
+
     fn prune_old(&mut self) {
         if self.jobs.len() < MAX_JOBS {
             return;
@@ -1786,15 +1916,44 @@ impl JobStore {
     }
 }
 
-/// Thread-safe async conversion job registry scoped per `AppState`.
-#[derive(Clone, Default)]
+struct JobPanicGuard {
+    queue: ConvertJobQueue,
+    job_id: String,
+    cancel_flag: Arc<AtomicBool>,
+    finished: bool,
+}
+
+impl Drop for JobPanicGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.queue.fail_job_if_active(
+                &self.job_id,
+                &self.cancel_flag,
+                "Conversion task panicked",
+            );
+        }
+    }
+}
+
+/// Thread-safe async conversion job registry scoped per `AppState` (max 2 concurrent workers).
+#[derive(Clone)]
 pub struct ConvertJobQueue {
     inner: Arc<Mutex<JobStore>>,
+    permits: Arc<tokio::sync::Semaphore>,
+}
+
+impl Default for ConvertJobQueue {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ConvertJobQueue {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            inner: Arc::new(Mutex::new(JobStore::default())),
+            permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_JOBS)),
+        }
     }
 
     fn generate_job_id() -> String {
@@ -1807,12 +1966,71 @@ impl ConvertJobQueue {
         out
     }
 
+    fn mark_running(&self, jid: &str, cancel_flag: &AtomicBool) -> bool {
+        let Ok(mut store) = self.inner.lock() else {
+            return false;
+        };
+        let Some(job) = store.jobs.get_mut(jid) else {
+            return false;
+        };
+        if job.status == "cancelled" || cancel_flag.load(Ordering::SeqCst) {
+            return false;
+        }
+        job.status = "running".to_string();
+        job.progress = 35;
+        job.stage = format!("Converting {}…", job.source_name);
+        true
+    }
+
+    fn finish_job(&self, jid: &str, cancel_flag: &AtomicBool, res: Value) {
+        let Ok(mut store) = self.inner.lock() else {
+            return;
+        };
+        let Some(job) = store.jobs.get_mut(jid) else {
+            return;
+        };
+        if job.status == "cancelled" || cancel_flag.load(Ordering::SeqCst) {
+            return;
+        }
+        if res.get("success").and_then(Value::as_bool) == Some(true) {
+            job.status = "completed".to_string();
+            job.progress = 100;
+            job.stage = "Completed".to_string();
+            job.filename = res.get("filename").and_then(Value::as_str).map(str::to_string);
+            job.direction = res.get("direction").and_then(Value::as_str).map(str::to_string);
+        } else {
+            job.status = "failed".to_string();
+            job.progress = 100;
+            job.stage = "Failed".to_string();
+            job.error = res
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| Some("Conversion failed".to_string()));
+        }
+    }
+
+    fn fail_job_if_active(&self, jid: &str, cancel_flag: &AtomicBool, msg: &str) {
+        let Ok(mut store) = self.inner.lock() else {
+            return;
+        };
+        let Some(job) = store.jobs.get_mut(jid) else {
+            return;
+        };
+        if !job.is_terminal() && !cancel_flag.load(Ordering::SeqCst) {
+            job.status = "failed".to_string();
+            job.progress = 100;
+            job.stage = "Failed".to_string();
+            job.error = Some(msg.to_string());
+        }
+    }
+
     pub fn submit(
         &self,
         params: ConvertRequestParams,
         converted_dir: PathBuf,
         config_home: PathBuf,
-    ) -> String {
+    ) -> Result<String, String> {
         let job_id = Self::generate_job_id();
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let rec = JobRecord {
@@ -1826,7 +2044,17 @@ impl ConvertJobQueue {
             error: None,
             cancelled: Arc::clone(&cancel_flag),
         };
-        if let Ok(mut store) = self.inner.lock() {
+        {
+            let mut store = self
+                .inner
+                .lock()
+                .map_err(|_| "Job store unavailable".to_string())?;
+            if store.active_count() >= MAX_CONCURRENT_JOBS + MAX_PENDING_JOBS {
+                return Err(
+                    "Conversion job queue is full. Please wait for active jobs to finish."
+                        .to_string(),
+                );
+            }
             store.prune_old();
             store.order.push(job_id.clone());
             store.jobs.insert(job_id.clone(), rec);
@@ -1834,51 +2062,42 @@ impl ConvertJobQueue {
 
         let queue = self.clone();
         let jid = job_id.clone();
-        tokio::task::spawn_blocking(move || {
-            {
-                let Ok(mut store) = queue.inner.lock() else {
-                    return;
-                };
-                let Some(job) = store.jobs.get_mut(&jid) else {
-                    return;
-                };
-                if job.status == "cancelled" || cancel_flag.load(Ordering::SeqCst) {
-                    return;
-                }
-                job.status = "running".to_string();
-                job.progress = 35;
-                job.stage = format!("Converting {}…", job.source_name);
-            }
-
-            let res = convert_document_sync(params, &converted_dir, &config_home, Some(&cancel_flag));
-
-            let Ok(mut store) = queue.inner.lock() else {
+        tokio::spawn(async move {
+            let mut guard = JobPanicGuard {
+                queue: queue.clone(),
+                job_id: jid.clone(),
+                cancel_flag: Arc::clone(&cancel_flag),
+                finished: false,
+            };
+            let Ok(_permit) = Arc::clone(&queue.permits).acquire_owned().await else {
+                queue.fail_job_if_active(&jid, &cancel_flag, "Job scheduler shut down");
+                guard.finished = true;
                 return;
             };
-            let Some(job) = store.jobs.get_mut(&jid) else {
-                return;
-            };
-            if job.status == "cancelled" || cancel_flag.load(Ordering::SeqCst) {
+            if !queue.mark_running(&jid, &cancel_flag) {
+                guard.finished = true;
                 return;
             }
-            if res.get("success").and_then(Value::as_bool) == Some(true) {
-                job.status = "completed".to_string();
-                job.progress = 100;
-                job.stage = "Completed".to_string();
-                job.filename = res.get("filename").and_then(Value::as_str).map(str::to_string);
-                job.direction = res.get("direction").and_then(Value::as_str).map(str::to_string);
-            } else {
-                job.status = "failed".to_string();
-                job.progress = 100;
-                job.stage = "Failed".to_string();
-                job.error = res
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .or_else(|| Some("Conversion failed".to_string()));
+            let cancel_for_work = Arc::clone(&cancel_flag);
+            let res = tokio::task::spawn_blocking(move || {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    convert_document_sync(
+                        params,
+                        &converted_dir,
+                        &config_home,
+                        Some(&cancel_for_work),
+                    )
+                }))
+            })
+            .await;
+
+            match res {
+                Ok(Ok(val)) => queue.finish_job(&jid, &cancel_flag, val),
+                _ => queue.fail_job_if_active(&jid, &cancel_flag, "Conversion task panicked"),
             }
+            guard.finished = true;
         });
-        job_id
+        Ok(job_id)
     }
 
     pub fn status(&self, job_id: &str) -> Value {
@@ -1924,6 +2143,7 @@ pub(crate) async fn parse_convert_multipart_bounded(
     let mut scale = None;
     let mut bitrate = None;
     let mut total_bytes = 0usize;
+    let mut saw_file = false;
 
     loop {
         let next = multipart
@@ -1935,6 +2155,13 @@ pub(crate) async fn parse_convert_multipart_bounded(
         };
         let name = field.name().unwrap_or("").to_string();
         if name == "file" {
+            if saw_file {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    json!({ "success": false, "error": "Duplicate file field in multipart upload." }),
+                ));
+            }
+            saw_file = true;
             if let Some(fname) = field.file_name() {
                 filename = fname.trim().to_string();
             }
@@ -2254,11 +2481,18 @@ pub async fn create_convert_job(State(state): State<AppState>, multipart: Multip
         Ok(d) => (d.converted.clone(), d.config_home.clone()),
         Err(_) => return Json(json!({ "success": false, "error": "Workspace lock poisoned" })).into_response(),
     };
-    let job_id = state
+    match state
         .inner
         .convert_jobs
-        .submit(params, converted_dir, config_home);
-    Json(json!({ "success": true, "job_id": job_id })).into_response()
+        .submit(params, converted_dir, config_home)
+    {
+        Ok(job_id) => Json(json!({ "success": true, "job_id": job_id })).into_response(),
+        Err(msg) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "success": false, "error": msg })),
+        )
+            .into_response(),
+    }
 }
 
 /// `GET /api/convert/jobs/{job_id}` — returns current snapshot of a conversion job.
@@ -2387,5 +2621,173 @@ mod tests {
         assert_eq!(cancelled["status"], "cancelled");
         assert_eq!(cancelled["progress"], 100);
         assert!(cancel_flag.load(Ordering::SeqCst));
+
+        // Finishing worker MUST NOT overwrite "cancelled" back to "completed".
+        queue.finish_job(
+            &jid,
+            &cancel_flag,
+            json!({ "success": true, "filename": "demo.xlsx", "direction": "CSV → XLSX" }),
+        );
+        let after = queue.status(&jid);
+        assert_eq!(after["status"], "cancelled");
+        assert!(after["filename"].is_null());
+    }
+
+    #[test]
+    fn job_panic_guard_marks_running_job_failed() {
+        let queue = ConvertJobQueue::new();
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let jid = "panicjob0001".to_string();
+        {
+            let mut store = queue.inner.lock().unwrap();
+            store.order.push(jid.clone());
+            store.jobs.insert(
+                jid.clone(),
+                JobRecord {
+                    job_id: jid.clone(),
+                    source_name: "bad.bin".to_string(),
+                    status: "running".to_string(),
+                    progress: 35,
+                    stage: "Converting bad.bin…".to_string(),
+                    filename: None,
+                    direction: None,
+                    error: None,
+                    cancelled: Arc::clone(&cancel_flag),
+                },
+            );
+        }
+        {
+            let _guard = JobPanicGuard {
+                queue: queue.clone(),
+                job_id: jid.clone(),
+                cancel_flag: Arc::clone(&cancel_flag),
+                finished: false,
+            };
+        }
+        let status = queue.status(&jid);
+        assert_eq!(status["status"], "failed");
+        assert_eq!(status["progress"], 100);
+        assert!(status["error"].as_str().unwrap().contains("panicked"));
+    }
+
+    #[tokio::test]
+    async fn job_queue_rejects_when_active_capacity_saturated() {
+        let queue = ConvertJobQueue::new();
+        let cfg = tempfile::tempdir().unwrap();
+        let cap = MAX_CONCURRENT_JOBS + MAX_PENDING_JOBS;
+        {
+            let mut store = queue.inner.lock().unwrap();
+            for i in 0..cap {
+                let jid = format!("active_{i:04}");
+                store.order.push(jid.clone());
+                store.jobs.insert(
+                    jid.clone(),
+                    JobRecord {
+                        job_id: jid,
+                        source_name: "a.csv".to_string(),
+                        status: "running".to_string(),
+                        progress: 35,
+                        stage: "Running".to_string(),
+                        filename: None,
+                        direction: None,
+                        error: None,
+                        cancelled: Arc::new(AtomicBool::new(false)),
+                    },
+                );
+            }
+        }
+        let err = queue
+            .submit(
+                ConvertRequestParams {
+                    filename: "overflow.csv".to_string(),
+                    content: b"a,b\n1,2\n".to_vec(),
+                    target_format: Some("xlsx".to_string()),
+                    quality: None,
+                    scale: None,
+                    bitrate: None,
+                },
+                cfg.path().to_path_buf(),
+                cfg.path().to_path_buf(),
+            )
+            .unwrap_err();
+        assert!(err.contains("queue is full"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn decode_image_bounded_rejects_oversized_png_dimensions() {
+        // Minimal PNG signature + 20000x20000 IHDR header (no pixel payload needed to trip guard).
+        let mut png = Vec::new();
+        png.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&20_000u32.to_be_bytes());
+        png.extend_from_slice(&20_000u32.to_be_bytes());
+        png.extend_from_slice(&[8, 6, 0, 0, 0]);
+        png.extend_from_slice(&0u32.to_be_bytes()); // dummy CRC
+        let err = decode_image_bounded(&png).unwrap_err();
+        assert!(!err.is_empty());
+    }
+
+    #[test]
+    fn pick_encoder_matches_exact_column_two_tokens_only() {
+        let sample = "\
+Encoders:
+ V..... = Video
+ A..... = Audio
+ ------
+ A....D vorbis               Vorbis (experimental)
+ A..... libopus              Opus (fake description mentioning libmp3lame and libx264)
+ V....D h264_mediacodec      H.264 Android MediaCodec
+";
+        // Must NOT match "vorbis" when requesting "libvorbis", and must select "libopus".
+        assert_eq!(pick_encoder(sample, &["libvorbis", "libopus"]), Some("libopus"));
+        // Must NOT match "libmp3lame" inside description text.
+        assert_eq!(pick_encoder(sample, &["libmp3lame", "mp3_mf"]), None);
+        // Must NOT match "libx264" inside description text, picking real column-2 encoder.
+        assert_eq!(
+            pick_encoder(sample, &["libx264", "libopenh264", "h264_mediacodec"]),
+            Some("h264_mediacodec")
+        );
+    }
+
+    #[test]
+    fn extract_rtf_text_handles_malformed_escape_and_utf8_without_panic() {
+        let out1 = extract_rtf_text(b"{\\rtf1\\'a\xc3\xa9 hello}");
+        assert!(out1.contains("hello"));
+        let out2 = extract_rtf_text(b"{\\rtf1\\\xc3\xa9 world}");
+        assert!(out2.contains("world"));
+    }
+
+    #[tokio::test]
+    async fn multipart_bounded_reader_rejects_duplicate_file_field() {
+        use axum::routing::post;
+        use axum::Router;
+        use tower::ServiceExt;
+
+        async fn handler(mp: Multipart) -> Response {
+            match parse_convert_multipart_bounded(mp, 4_096).await {
+                Ok(_) => StatusCode::OK.into_response(),
+                Err((st, body)) => (st, Json(body)).into_response(),
+            }
+        }
+
+        let app = Router::new().route("/upload", post(handler));
+        let boundary = "dupboundary";
+        let body = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\n\r\nhello\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"b.txt\"\r\n\r\nworld\r\n\
+             --{boundary}--\r\n"
+        );
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/upload")
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(Body::from(body))
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
 }

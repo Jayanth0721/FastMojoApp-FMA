@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use bzip2::read::BzDecoder;
 use bzip2::write::BzEncoder;
@@ -35,6 +36,9 @@ pub const ARCHIVE_WRITE_TARGETS: &[&str] = &["zip", "tar.gz", "tar.bz2", "tar.xz
 pub const MAX_ARCHIVE_ENTRIES: usize = 2_000;
 pub const MAX_ARCHIVE_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_ARCHIVE_TOTAL_BYTES: u64 = 100 * 1024 * 1024;
+const MAX_XLSX_COLS: usize = 16_384;
+const MAX_XLSX_XML_BYTES: u64 = 128 * 1024 * 1024;
+const CLI_ARCHIVE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_XML_DEPTH: usize = 128;
 
 static ARCHIVE_STAGE_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -180,22 +184,30 @@ fn push_usize_ascii(out: &mut String, mut n: usize) {
     }
 }
 
-fn parse_cell_ref_col(cell_ref: &str) -> Option<usize> {
+fn parse_cell_ref_col(cell_ref: &str) -> Result<Option<usize>, String> {
     let mut col = 0usize;
     let mut saw_letter = false;
     for b in cell_ref.bytes() {
         if b.is_ascii_alphabetic() {
             saw_letter = true;
             let val = (b.to_ascii_uppercase() - b'A') as usize + 1;
-            col = col.checked_mul(26)?.checked_add(val)?;
+            col = col
+                .checked_mul(26)
+                .and_then(|c| c.checked_add(val))
+                .ok_or_else(|| format!("XLSX cell reference overflows column limit: {cell_ref}"))?;
+            if col > MAX_XLSX_COLS {
+                return Err(format!(
+                    "XLSX cell reference '{cell_ref}' exceeds column limit ({MAX_XLSX_COLS})"
+                ));
+            }
         } else {
             break;
         }
     }
     if saw_letter {
-        Some(col - 1)
+        Ok(Some(col - 1))
     } else {
-        None
+        Ok(None)
     }
 }
 
@@ -272,7 +284,9 @@ fn is_clean_number_str(s: &str) -> bool {
     }
 }
 
-fn finalize_xlsx_zip(sheet_xml: &[u8], out_path: &Path) -> Result<(), String> {
+fn open_xlsx_sheet_writer(
+    out_path: &Path,
+) -> Result<ZipWriter<BufWriter<File>>, String> {
     const CONTENT_TYPES: &[u8] = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
@@ -302,19 +316,29 @@ fn finalize_xlsx_zip(sheet_xml: &[u8], out_path: &Path) -> Result<(), String> {
         ("_rels/.rels", ROOT_RELS),
         ("xl/workbook.xml", WORKBOOK),
         ("xl/_rels/workbook.xml.rels", WORKBOOK_RELS),
-        ("xl/worksheets/sheet1.xml", sheet_xml),
     ] {
         zw.start_file(name, opts)
             .map_err(|e| format!("Failed writing XLSX entry {name}: {e}"))?;
         zw.write_all(bytes)
             .map_err(|e| format!("Failed writing XLSX payload {name}: {e}"))?;
     }
-    zw.finish()
-        .map_err(|e| format!("Failed finalizing XLSX archive: {e}"))?;
+    zw.start_file("xl/worksheets/sheet1.xml", opts)
+        .map_err(|e| format!("Failed starting XLSX worksheet: {e}"))?;
+    Ok(zw)
+}
+
+fn write_xlsx_chunk<W: Write>(zw: &mut W, chunk: &[u8], written: &mut u64) -> Result<(), String> {
+    let next = written.saturating_add(chunk.len() as u64);
+    if next > MAX_XLSX_XML_BYTES {
+        return Err("XLSX worksheet exceeds maximum size limit (128 MiB)".to_string());
+    }
+    zw.write_all(chunk)
+        .map_err(|e| format!("Failed streaming XLSX worksheet: {e}"))?;
+    *written = next;
     Ok(())
 }
 
-/// Streaming fast path for CSV -> XLSX (10k rows << 2000 ms even in debug builds).
+/// Streaming fast path for CSV -> XLSX (constant memory, 10k rows << 2000 ms).
 pub fn convert_csv_to_xlsx(content: &[u8], out_path: &Path) -> Result<(), String> {
     let text = String::from_utf8_lossy(content);
     let trimmed = strip_bom(&text);
@@ -323,64 +347,80 @@ pub fn convert_csv_to_xlsx(content: &[u8], out_path: &Path) -> Result<(), String
         .flexible(true)
         .from_reader(trimmed.as_bytes());
 
-    let mut sheet_xml = String::with_capacity(content.len().saturating_mul(5).saturating_add(512));
-    sheet_xml.push_str(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-         <worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>",
-    );
+    let mut zw = open_xlsx_sheet_writer(out_path)?;
+    let mut written = 0u64;
+    let header = b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+                   <worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>";
+    write_xlsx_chunk(&mut zw, header, &mut written)?;
 
+    let mut row_buf = String::with_capacity(4_096);
     let mut record = csv::StringRecord::new();
     let mut row_num = 0usize;
     while rdr
         .read_record(&mut record)
         .map_err(|e| format!("Invalid CSV payload: {e}"))?
     {
-        row_num += 1;
-        sheet_xml.push_str("<row r=\"");
-        push_usize_ascii(&mut sheet_xml, row_num);
-        sheet_xml.push_str("\">");
-        for (col_idx, field) in record.iter().enumerate() {
-            write_xlsx_cell_str(&mut sheet_xml, row_num, col_idx, field);
+        if record.len() > MAX_XLSX_COLS {
+            return Err(format!("CSV row exceeds XLSX column limit ({MAX_XLSX_COLS})"));
         }
-        sheet_xml.push_str("</row>");
+        row_num += 1;
+        row_buf.clear();
+        row_buf.push_str("<row r=\"");
+        push_usize_ascii(&mut row_buf, row_num);
+        row_buf.push_str("\">");
+        for (col_idx, field) in record.iter().enumerate() {
+            write_xlsx_cell_str(&mut row_buf, row_num, col_idx, field);
+        }
+        row_buf.push_str("</row>");
+        write_xlsx_chunk(&mut zw, row_buf.as_bytes(), &mut written)?;
     }
-    sheet_xml.push_str("</sheetData></worksheet>");
-    finalize_xlsx_zip(sheet_xml.as_bytes(), out_path)
+    write_xlsx_chunk(&mut zw, b"</sheetData></worksheet>", &mut written)?;
+    zw.finish()
+        .map_err(|e| format!("Failed finalizing XLSX archive: {e}"))?;
+    Ok(())
 }
 
 fn write_xlsx_from_rows(headers: &[String], rows: &[Vec<Value>], out_path: &Path) -> Result<(), String> {
-    let est = (rows.len().saturating_add(1))
-        .saturating_mul(headers.len().max(1))
-        .saturating_mul(48)
-        .saturating_add(512);
-    let mut sheet_xml = String::with_capacity(est);
-    sheet_xml.push_str(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-         <worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>",
-    );
-
-    sheet_xml.push_str("<row r=\"1\">");
-    for (col_idx, h) in headers.iter().enumerate() {
-        sheet_xml.push_str("<c r=\"");
-        push_col_letters(&mut sheet_xml, col_idx);
-        sheet_xml.push_str("1\" t=\"inlineStr\"><is><t xml:space=\"preserve\">");
-        push_xml_escaped(&mut sheet_xml, h);
-        sheet_xml.push_str("</t></is></c>");
+    if headers.len() > MAX_XLSX_COLS {
+        return Err(format!("Spreadsheet exceeds XLSX column limit ({MAX_XLSX_COLS})"));
     }
-    sheet_xml.push_str("</row>");
+    let mut zw = open_xlsx_sheet_writer(out_path)?;
+    let mut written = 0u64;
+    let header = b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+                   <worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>";
+    write_xlsx_chunk(&mut zw, header, &mut written)?;
+
+    let mut row_buf = String::with_capacity(4_096);
+    row_buf.push_str("<row r=\"1\">");
+    for (col_idx, h) in headers.iter().enumerate() {
+        row_buf.push_str("<c r=\"");
+        push_col_letters(&mut row_buf, col_idx);
+        row_buf.push_str("1\" t=\"inlineStr\"><is><t xml:space=\"preserve\">");
+        push_xml_escaped(&mut row_buf, h);
+        row_buf.push_str("</t></is></c>");
+    }
+    row_buf.push_str("</row>");
+    write_xlsx_chunk(&mut zw, row_buf.as_bytes(), &mut written)?;
 
     for (r_idx, row) in rows.iter().enumerate() {
-        let row_num = r_idx + 2;
-        sheet_xml.push_str("<row r=\"");
-        push_usize_ascii(&mut sheet_xml, row_num);
-        sheet_xml.push_str("\">");
-        for (col_idx, val) in row.iter().enumerate() {
-            write_xlsx_cell_value(&mut sheet_xml, row_num, col_idx, val);
+        if row.len() > MAX_XLSX_COLS {
+            return Err(format!("Spreadsheet row exceeds XLSX column limit ({MAX_XLSX_COLS})"));
         }
-        sheet_xml.push_str("</row>");
+        let row_num = r_idx + 2;
+        row_buf.clear();
+        row_buf.push_str("<row r=\"");
+        push_usize_ascii(&mut row_buf, row_num);
+        row_buf.push_str("\">");
+        for (col_idx, val) in row.iter().enumerate() {
+            write_xlsx_cell_value(&mut row_buf, row_num, col_idx, val);
+        }
+        row_buf.push_str("</row>");
+        write_xlsx_chunk(&mut zw, row_buf.as_bytes(), &mut written)?;
     }
-    sheet_xml.push_str("</sheetData></worksheet>");
-    finalize_xlsx_zip(sheet_xml.as_bytes(), out_path)
+    write_xlsx_chunk(&mut zw, b"</sheetData></worksheet>", &mut written)?;
+    zw.finish()
+        .map_err(|e| format!("Failed finalizing XLSX archive: {e}"))?;
+    Ok(())
 }
 
 fn xml_unescape_text(raw: &str) -> String {
@@ -587,7 +627,7 @@ fn read_xlsx_rows(content: &[u8]) -> Result<Value, String> {
                             }
                             b"r" => {
                                 let r_str = String::from_utf8_lossy(&attr.value);
-                                cell_col = parse_cell_ref_col(&r_str);
+                                cell_col = parse_cell_ref_col(&r_str)?;
                             }
                             _ => {}
                         }
@@ -604,6 +644,11 @@ fn read_xlsx_rows(content: &[u8]) -> Result<Value, String> {
                     in_cell = false;
                     let val = parse_xlsx_cell_value(&cell_type, std::mem::take(&mut cell_buf), &shared);
                     let target_col = cell_col.unwrap_or(cur_row.len());
+                    if target_col >= MAX_XLSX_COLS {
+                        return Err(format!(
+                            "XLSX cell column index exceeds limit ({MAX_XLSX_COLS})"
+                        ));
+                    }
                     if target_col > cur_row.len() {
                         cur_row.resize(target_col, Value::String(String::new()));
                     }
@@ -1256,17 +1301,15 @@ fn fmt_ass_ts(ms: u64) -> String {
 }
 
 fn parse_frac_ms(frac: &str) -> u64 {
-    if frac.is_empty() {
+    let digits: String = frac.chars().filter(char::is_ascii_digit).take(3).collect();
+    if digits.is_empty() {
         return 0;
     }
-    if frac.len() == 2 {
-        return frac.parse::<u64>().unwrap_or(0) * 10;
+    match digits.len() {
+        1 => digits.parse::<u64>().unwrap_or(0) * 100,
+        2 => digits.parse::<u64>().unwrap_or(0) * 10,
+        _ => digits.parse::<u64>().unwrap_or(0),
     }
-    let mut padded = frac.to_string();
-    while padded.len() < 3 {
-        padded.push('0');
-    }
-    padded[..3].parse::<u64>().unwrap_or(0)
 }
 
 fn parse_ts_ms(raw: &str) -> u64 {
@@ -1710,6 +1753,94 @@ fn collect_stage_files(root: &Path) -> Vec<(String, PathBuf)> {
     out
 }
 
+fn clear_dir_contents(dir: &Path) {
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
+                let _ = fs::remove_dir_all(&p);
+            } else {
+                let _ = fs::remove_file(&p);
+            }
+        }
+    }
+}
+
+fn verify_extracted_tree(root: &Path) -> Result<usize, String> {
+    let mut stack = vec![(root.to_path_buf(), String::new())];
+    let mut count = 0usize;
+    let mut total_bytes = 0u64;
+    while let Some((dir, prefix)) = stack.pop() {
+        let entries = fs::read_dir(&dir)
+            .map_err(|e| format!("Failed inspecting extracted archive dir: {e}"))?;
+        for item in entries {
+            let entry = item.map_err(|e| format!("Failed reading extracted entry: {e}"))?;
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)
+                .map_err(|e| format!("Failed stating extracted entry: {e}"))?;
+            let ft = meta.file_type();
+            if ft.is_symlink() {
+                return Err("Unsafe symlink entry rejected from archive".to_string());
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let rel = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            validate_archive_entry_path(&rel)?;
+            count += 1;
+            if count > MAX_ARCHIVE_ENTRIES {
+                return Err(format!(
+                    "Archive exceeds maximum entry limit ({MAX_ARCHIVE_ENTRIES})"
+                ));
+            }
+            if ft.is_dir() {
+                stack.push((path, rel));
+            } else if ft.is_file() {
+                if meta.len() > MAX_ARCHIVE_ENTRY_BYTES {
+                    return Err("Archive entry exceeds size safety limit".to_string());
+                }
+                total_bytes = total_bytes.saturating_add(meta.len());
+                if total_bytes > MAX_ARCHIVE_TOTAL_BYTES {
+                    return Err(
+                        "Archive exceeds maximum decompressed size safety limit (100 MiB)"
+                            .to_string(),
+                    );
+                }
+            } else {
+                return Err(format!("Unsupported special archive entry rejected: {rel}"));
+            }
+        }
+    }
+    Ok(count)
+}
+
+fn run_cli_with_timeout(bin: &str, args: &[String], timeout: Duration) -> Result<bool, String> {
+    let mut child = Command::new(bin)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Unavailable CLI '{bin}': {e}"))?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status.success()),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("Archive extraction via '{bin}' timed out."));
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => return Err(format!("Failed monitoring '{bin}': {e}")),
+        }
+    }
+}
+
 fn try_extract_cli_archive(in_file: &Path, stage_dir: &Path, src_ext: &str) -> Result<(), String> {
     let commands: Vec<(&str, Vec<String>)> = vec![
         (
@@ -1717,6 +1848,8 @@ fn try_extract_cli_archive(in_file: &Path, stage_dir: &Path, src_ext: &str) -> R
             vec![
                 "x".to_string(),
                 "-y".to_string(),
+                "-bd".to_string(),
+                "-p".to_string(),
                 format!("-o{}", stage_dir.display()),
                 in_file.to_string_lossy().into_owned(),
             ],
@@ -1732,9 +1865,18 @@ fn try_extract_cli_archive(in_file: &Path, stage_dir: &Path, src_ext: &str) -> R
         ),
     ];
     for (bin, args) in commands {
-        if let Ok(status) = Command::new(bin).args(&args).status() {
-            if status.success() && !collect_stage_files(stage_dir).is_empty() {
-                return Ok(());
+        clear_dir_contents(stage_dir);
+        match run_cli_with_timeout(bin, &args, CLI_ARCHIVE_TIMEOUT) {
+            Ok(true) => match verify_extracted_tree(stage_dir) {
+                Ok(n) if n > 0 => return Ok(()),
+                Ok(_) => {}
+                Err(err) => {
+                    clear_dir_contents(stage_dir);
+                    return Err(err);
+                }
+            },
+            Ok(false) | Err(_) => {
+                clear_dir_contents(stage_dir);
             }
         }
     }
@@ -1785,15 +1927,24 @@ pub fn convert_archive(
                 safe_extract_tar(bz, &extract_dir)?;
             }
             "tar.xz" | "txz" => {
-                let mut tar_bytes = Vec::new();
-                let mut bounded = BoundedWriter {
-                    inner: &mut tar_bytes,
-                    written: 0,
-                    limit: MAX_ARCHIVE_TOTAL_BYTES,
-                };
-                lzma_rs::xz_decompress(&mut BufReader::new(Cursor::new(content)), &mut bounded)
-                    .map_err(|e| format!("Invalid XZ archive: {e}"))?;
-                safe_extract_tar(Cursor::new(tar_bytes), &extract_dir)?;
+                let tmp_tar = stage.path.join("decoded.tar");
+                {
+                    let tar_file = File::create(&tmp_tar)
+                        .map_err(|e| format!("Failed creating XZ staging file: {e}"))?;
+                    let mut bounded = BoundedWriter {
+                        inner: BufWriter::with_capacity(65_536, tar_file),
+                        written: 0,
+                        limit: MAX_ARCHIVE_TOTAL_BYTES,
+                    };
+                    lzma_rs::xz_decompress(&mut BufReader::new(Cursor::new(content)), &mut bounded)
+                        .map_err(|e| format!("Invalid XZ archive: {e}"))?;
+                    bounded
+                        .flush()
+                        .map_err(|e| format!("Failed flushing XZ staging file: {e}"))?;
+                }
+                let tar_reader = File::open(&tmp_tar)
+                    .map_err(|e| format!("Failed opening XZ staging file: {e}"))?;
+                safe_extract_tar(BufReader::with_capacity(65_536, tar_reader), &extract_dir)?;
             }
             _ => {
                 let in_file = stage.path.join(format!("input.{src_ext}"));
@@ -1863,11 +2014,22 @@ pub fn convert_archive(
                 .map_err(|e| format!("Failed flushing output TAR.BZ2: {e}"))?;
         }
         "tar.xz" => {
-            let tar_bytes = write_tar_entries(Vec::new(), &files)?;
+            let tmp_tar = stage.path.join("packed.tar");
+            {
+                let tar_file = File::create(&tmp_tar)
+                    .map_err(|e| format!("Failed creating TAR staging file: {e}"))?;
+                let mut writer =
+                    write_tar_entries(BufWriter::with_capacity(65_536, tar_file), &files)?;
+                writer
+                    .flush()
+                    .map_err(|e| format!("Failed flushing TAR staging file: {e}"))?;
+            }
+            let tar_reader = File::open(&tmp_tar)
+                .map_err(|e| format!("Failed opening TAR staging file: {e}"))?;
             let file = File::create(out_path)
                 .map_err(|e| format!("Failed creating output TAR.XZ: {e}"))?;
             let mut out = BufWriter::with_capacity(65_536, file);
-            lzma_rs::xz_compress(&mut Cursor::new(tar_bytes), &mut out)
+            lzma_rs::xz_compress(&mut BufReader::with_capacity(65_536, tar_reader), &mut out)
                 .map_err(|e| format!("Failed compressing XZ stream: {e}"))?;
             out.flush()
                 .map_err(|e| format!("Failed flushing output TAR.XZ: {e}"))?;
@@ -1979,5 +2141,34 @@ mod tests {
         assert_eq!(arr[0]["version"], 3);
         assert_eq!(arr[1]["name"], "Vault");
         assert_eq!(arr[1]["version"], 2);
+    }
+
+    #[test]
+    fn xlsx_rejects_crafted_huge_column_ref_without_oom() {
+        assert!(parse_cell_ref_col("ZZZZZZ1").is_err());
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = ZipWriter::new(&mut buf);
+            zw.start_file("xl/worksheets/sheet1.xml", fast_deflate_opts())
+                .unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData><row r="1"><c r="ZZZZZZ1" t="inlineStr"><is><t>boom</t></is></c></row></sheetData>
+</worksheet>"#,
+            )
+            .unwrap();
+            zw.finish().unwrap();
+        }
+        let err = read_xlsx_rows(&buf.into_inner()).unwrap_err();
+        assert!(err.contains("column limit"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn parse_frac_ms_handles_multibyte_utf8_without_panic() {
+        assert_eq!(parse_frac_ms("éé"), 0);
+        assert_eq!(parse_frac_ms("5"), 500);
+        assert_eq!(parse_frac_ms("25"), 250);
+        assert_eq!(parse_frac_ms("123"), 123);
     }
 }
