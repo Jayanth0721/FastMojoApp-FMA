@@ -4,10 +4,10 @@ use std::collections::HashMap;
 use std::io::SeekFrom;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::extract::{
@@ -30,9 +30,10 @@ static UPLOAD_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 static TRACK_CACHE_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 static TRACK_REMUX_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
 
+const FFPROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "avi", "mkv", "mov", "webm", "flv", "wmv", "m4v"];
 const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac", "wma"];
-const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "tiff"];
+const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "tiff", "tif"];
 
 #[derive(Debug, Deserialize)]
 pub struct ServeMediaQuery {
@@ -213,19 +214,77 @@ async fn extract_form_fields(
     }
 }
 
-fn probe_duration_sync(ffprobe_bin: &Path, file_path: &Path) -> Option<f64> {
-    let output = Command::new(ffprobe_bin)
-        .args([
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
-        ])
-        .arg(file_path)
-        .output()
+/// Runs a short-lived subprocess (e.g. `ffprobe`) with piped I/O and kills it if `timeout` elapses.
+fn run_command_with_timeout(
+    cmd: &mut Command,
+    timeout: Duration,
+) -> Option<std::process::Output> {
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .ok()?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stdout_pipe {
+            let _ = std::io::Read::read_to_end(&mut r, &mut buf);
+        }
+        buf
+    });
+    let stderr_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stderr_pipe {
+            let _ = std::io::Read::read_to_end(&mut r, &mut buf);
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return None;
+            }
+        }
+    };
+    let stdout = stdout_handle.join().unwrap_or_default();
+    let stderr = stderr_handle.join().unwrap_or_default();
+    Some(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+fn probe_duration_sync(ffprobe_bin: &Path, file_path: &Path) -> Option<f64> {
+    let mut cmd = Command::new(ffprobe_bin);
+    cmd.args([
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+    ])
+    .arg(file_path);
+    let output = run_command_with_timeout(&mut cmd, FFPROBE_TIMEOUT)?;
     if !output.status.success() {
         return None;
     }
@@ -233,22 +292,21 @@ fn probe_duration_sync(ffprobe_bin: &Path, file_path: &Path) -> Option<f64> {
 }
 
 fn probe_video_meta_sync(ffprobe_bin: &Path, file_path: &Path) -> Value {
-    let Ok(output) = Command::new(ffprobe_bin)
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=width,height,codec_name,duration",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "json",
-        ])
-        .arg(file_path)
-        .output()
-    else {
+    let mut cmd = Command::new(ffprobe_bin);
+    cmd.args([
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=width,height,codec_name,duration",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "json",
+    ])
+    .arg(file_path);
+    let Some(output) = run_command_with_timeout(&mut cmd, FFPROBE_TIMEOUT) else {
         return json!({});
     };
     if !output.status.success() {
@@ -292,20 +350,19 @@ fn probe_audio_tracks_sync(file_path: &Path) -> Vec<Value> {
     let Some(ffprobe_bin) = locate_binary("ffprobe") else {
         return Vec::new();
     };
-    let Ok(output) = Command::new(ffprobe_bin)
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "a",
-            "-show_entries",
-            "stream=index,codec_name,channels:stream_tags=language,title",
-            "-of",
-            "json",
-        ])
-        .arg(file_path)
-        .output()
-    else {
+    let mut cmd = Command::new(ffprobe_bin);
+    cmd.args([
+        "-v",
+        "error",
+        "-select_streams",
+        "a",
+        "-show_entries",
+        "stream=index,codec_name,channels:stream_tags=language,title",
+        "-of",
+        "json",
+    ])
+    .arg(file_path);
+    let Some(output) = run_command_with_timeout(&mut cmd, FFPROBE_TIMEOUT) else {
         return Vec::new();
     };
     if !output.status.success() {
@@ -877,6 +934,7 @@ pub async fn rename_media(
     if tokio::fs::rename(&old_path, &new_path).await.is_err() {
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed renaming file");
     }
+    let _ = state.inner.parties.disable_normal(&clean_old);
 
     state.emit_event(
         "media.renamed",
@@ -944,14 +1002,32 @@ pub async fn trim_media(State(state): State<AppState>, req: Request) -> Response
         .get("source_area")
         .cloned()
         .unwrap_or_else(|| "uploads".to_string());
-    let start_sec = fields
-        .get("start_sec")
-        .and_then(|s| s.trim().parse::<f64>().ok())
-        .unwrap_or(0.0);
-    let end_sec = fields
-        .get("end_sec")
-        .and_then(|s| s.trim().parse::<f64>().ok())
-        .unwrap_or(10.0);
+    let start_sec = match fields.get("start_sec").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        None => 0.0,
+        Some(raw) => match raw.parse::<f64>() {
+            Ok(v) if v.is_finite() => v,
+            _ => {
+                return Json(json!({
+                    "success": false,
+                    "error": "Invalid start_sec value."
+                }))
+                .into_response()
+            }
+        },
+    };
+    let end_sec = match fields.get("end_sec").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        None => 10.0,
+        Some(raw) => match raw.parse::<f64>() {
+            Ok(v) if v.is_finite() => v,
+            _ => {
+                return Json(json!({
+                    "success": false,
+                    "error": "Invalid end_sec value."
+                }))
+                .into_response()
+            }
+        },
+    };
     let output_name = fields.get("output_name").cloned().unwrap_or_default();
 
     let (uploads_dir, converted_dir) = match state.inner.dirs.read() {

@@ -699,6 +699,39 @@ async fn test_vault_security_and_utf8_regression_guards() {
         .collect();
     assert!(leftover_bomb_files.is_empty());
 
+    // Aborted ZIP bomb colliding with a pre-existing note must NOT delete that pre-existing note
+    let keep_dir = tmp.path().join("vault").join("BombCollide");
+    std::fs::create_dir_all(&keep_dir).unwrap();
+    let existing_note = keep_dir.join("part_0.md");
+    std::fs::write(&existing_note, b"PREEXISTING_IMPORTANT_NOTE").unwrap();
+
+    let mut collide_buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut collide_buf);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        let chunk = vec![b'B'; 9 * 1024 * 1024];
+        for i in 0..6 {
+            zw.start_file(format!("part_{i}.md"), opts).unwrap();
+            zw.write_all(&chunk).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+    let collide_form = reqwest::multipart::Form::new()
+        .part("file", reqwest::multipart::Part::bytes(collide_buf.into_inner()).file_name("collide.zip"))
+        .text("folder", "BombCollide");
+    let collide_resp = client
+        .post(format!("{base}/api/vault/import"))
+        .multipart(collide_form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(collide_resp.status(), 413);
+    assert!(existing_note.exists(), "pre-existing colliding note must survive aborted ZIP import");
+    for i in 1..6 {
+        assert!(!keep_dir.join(format!("part_{i}.md")).exists(), "newly created entry part_{i}.md must be rolled back");
+    }
+
     handle.abort();
 }
 

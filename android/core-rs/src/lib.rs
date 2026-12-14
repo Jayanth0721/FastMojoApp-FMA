@@ -125,20 +125,28 @@ pub fn disable_projector_keep_awake() {
 pub fn stop_local_server() {
     let srv_opt = slot().lock().ok().and_then(|mut guard| guard.take());
     if let Some(mut srv) = srv_opt {
-        srv.state
-            .inner
-            .manual_projector_enabled
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        srv.state.inner.parties.clear_projector_modes();
-        srv.state
-            .inner
-            .projector_enabled
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        srv.state
-            .inner
-            .keep_awake_active
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        (srv.state.inner.keep_awake_hook)(false);
+        {
+            let _guard = srv
+                .state
+                .inner
+                .projector_sync_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            srv.state
+                .inner
+                .manual_projector_enabled
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            srv.state.inner.parties.clear_projector_modes();
+            srv.state
+                .inner
+                .projector_enabled
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            srv.state
+                .inner
+                .keep_awake_active
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            (srv.state.inner.keep_awake_hook)(false);
+        }
         if let Some(tx) = srv.shutdown_tx.take() {
             let _ = tx.send(());
         }
@@ -183,7 +191,13 @@ mod android_jni {
         let class_ref: GlobalRef = env.new_global_ref(class).ok()?;
         Some(std::sync::Arc::new(move |image_path: &std::path::Path| {
             let mut guard = jvm.attach_current_thread().ok()?;
-            let jpath = guard.new_string(image_path.to_string_lossy().as_ref()).ok()?;
+            let jpath = match guard.new_string(image_path.to_string_lossy().as_ref()) {
+                Ok(s) => s,
+                Err(_) => {
+                    let _ = guard.exception_clear();
+                    return None;
+                }
+            };
             let val = match guard.call_static_method(
                 &class_ref,
                 "runOfflineOcr",
@@ -196,16 +210,27 @@ mod android_jni {
                     return None;
                 }
             };
-            let jobj = val.l().ok()?;
+            let jobj = match val.l() {
+                Ok(o) => o,
+                Err(_) => {
+                    let _ = guard.exception_clear();
+                    return None;
+                }
+            };
             if jobj.is_null() {
                 return None;
             }
             let jstr = JString::from(jobj);
-            guard
-                .get_string(&jstr)
-                .ok()
-                .map(|s| s.into())
-                .filter(|s: &String| !s.trim().is_empty())
+            match guard.get_string(&jstr) {
+                Ok(s) => {
+                    let text: String = s.into();
+                    (!text.trim().is_empty()).then_some(text)
+                }
+                Err(_) => {
+                    let _ = guard.exception_clear();
+                    None
+                }
+            }
         }))
     }
 
@@ -222,7 +247,10 @@ mod android_jni {
         }
         let root: String = match env.get_string(&root_dir) {
             Ok(s) => s.into(),
-            Err(_) => return -1,
+            Err(_) => {
+                let _ = env.exception_clear();
+                return -1;
+            }
         };
         if root.trim().is_empty() {
             return -1;
@@ -231,7 +259,13 @@ mod android_jni {
         let web: String = if web_dir.is_null() {
             String::new()
         } else {
-            env.get_string(&web_dir).map(Into::into).unwrap_or_default()
+            match env.get_string(&web_dir) {
+                Ok(s) => s.into(),
+                Err(_) => {
+                    let _ = env.exception_clear();
+                    String::new()
+                }
+            }
         };
         let web_opt = if web.trim().is_empty() {
             None
@@ -265,9 +299,14 @@ mod android_jni {
         if ip.is_null() {
             return;
         }
-        if let Ok(s) = env.get_string(&ip) {
-            let ip_str: String = s.into();
-            update_cached_lan_ip(&ip_str);
+        match env.get_string(&ip) {
+            Ok(s) => {
+                let ip_str: String = s.into();
+                update_cached_lan_ip(&ip_str);
+            }
+            Err(_) => {
+                let _ = env.exception_clear();
+            }
         }
     }
 

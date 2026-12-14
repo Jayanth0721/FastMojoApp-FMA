@@ -13,7 +13,7 @@ Configure these four GitHub Repository Secrets to produce signed release APK/AAB
 | `ANDROID_KEY_ALIAS` | Signing key alias (`ANDROID_KEY_ALIAS`) |
 | `ANDROID_KEY_PASSWORD` | Signing key password (`ANDROID_KEY_PASSWORD`) |
 
-When any secret is omitted, CI still runs R8 (`isMinifyEnabled = true`) and resource shrinking (`isShrinkResources = true`) and emits unsigned release artifacts.
+When all four secrets are omitted, CI still runs R8 (`isMinifyEnabled = true`) and resource shrinking (`isShrinkResources = true`) and emits unsigned release artifacts. If only 1–3 secrets are configured, CI fails fast to prevent accidental partial-signing misconfigurations.
 
 ### `workflow_dispatch` Inputs
 - **`include_ffmpeg`** (default `false`): Builds and caches stripped LGPL `arm64-v8a` `libffmpeg.so` and `libffprobe.so` via `android/native-libs/build_ffmpeg_android.sh`, verifies 16 KB ELF `PT_LOAD` alignment, and bundles them into the APK/AAB.

@@ -134,6 +134,18 @@ class AndroidBridgeUnitTest {
             }
             assertTrue(threw)
             assertFalse(tempDir.resolve("tx-over.part").exists())
+
+            // Closing the manager aborts active transfers and rejects new ones.
+            manager.start("tx-close", "active.bin", "application/octet-stream")
+            manager.close()
+            assertFalse(tempDir.resolve("tx-close.part").exists())
+            var startAfterCloseThrew = false
+            try {
+                manager.start("tx-after", "new.bin", "application/octet-stream")
+            } catch (_: IllegalStateException) {
+                startAfterCloseThrew = true
+            }
+            assertTrue(startAfterCloseThrew)
         } finally {
             tempDir.deleteRecursively()
         }
@@ -345,6 +357,11 @@ class AndroidBridgeUnitTest {
         assertEquals(5.0f, norm.yPct, 0.001f)
         assertEquals(100.0f, norm.wPct, 0.001f)
         assertEquals(45.0f, norm.hPct, 0.001f)
+
+        val nanBox = PdfOcrBridge.normalizeOcrBox(0f, 0f, 10f, 10f, Float.NaN, 100f)
+        assertEquals(PdfOcrBridge.NormBox(0f, 0f, 0f, 0f), nanBox)
+        val infBox = PdfOcrBridge.normalizeOcrBox(0f, 0f, 10f, 10f, 100f, Float.POSITIVE_INFINITY)
+        assertEquals(PdfOcrBridge.NormBox(0f, 0f, 0f, 0f), infBox)
     }
 
     @Test

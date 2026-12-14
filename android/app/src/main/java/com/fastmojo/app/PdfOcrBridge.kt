@@ -24,6 +24,7 @@ object PdfOcrBridge {
 
     @Volatile
     private var recognizer: TextRecognizer? = null
+    private var detached: Boolean = false
 
     /** Normalized bounding box in percentage coordinates [0, 100]. */
     data class NormBox(
@@ -45,7 +46,7 @@ object PdfOcrBridge {
         imgW: Float,
         imgH: Float,
     ): NormBox {
-        if (imgW <= 0f || imgH <= 0f) {
+        if (!imgW.isFinite() || !imgH.isFinite() || imgW <= 0f || imgH <= 0f) {
             return NormBox(0f, 0f, 0f, 0f)
         }
         val x1 = (left / imgW).coerceIn(0f, 1f)
@@ -58,6 +59,9 @@ object PdfOcrBridge {
     /** Registers this bridge as the JNI OCR callback invoked by Rust `PdfOcrHook`. */
     fun attach(context: Context) {
         val appContext = context.applicationContext
+        synchronized(recognizerLock) {
+            detached = false
+        }
         CoreBridge.registerOcrHandler { imagePath ->
             recognizeFile(appContext, imagePath)
         }
@@ -67,6 +71,7 @@ object PdfOcrBridge {
     fun detach() {
         CoreBridge.registerOcrHandler(null)
         synchronized(recognizerLock) {
+            detached = true
             runCatching { recognizer?.close() }
             recognizer = null
         }
@@ -116,8 +121,9 @@ object PdfOcrBridge {
     private fun awaitRecognition(image: InputImage, timeoutMs: Long): String {
         val boundedMs = timeoutMs.coerceIn(1_000L, 60_000L)
         // Invoke process() under recognizerLock so detach() cannot close the client mid-call,
-        // while keeping Tasks.await() outside the lock so detach() never blocks on recognition.
+        // and refuse lazy recreation once detached while keeping Tasks.await() outside the lock.
         val task = synchronized(recognizerLock) {
+            if (detached) return ""
             clientLocked().process(image)
         }
         val result = Tasks.await(task, boundedMs, TimeUnit.MILLISECONDS)

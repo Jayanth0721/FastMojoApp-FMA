@@ -922,18 +922,23 @@ pub async fn watch_stream_meta(
     headers: HeaderMap,
     Path(filename): Path<String>,
 ) -> Response {
-    let (clean_name, _) = match verify_upload_exists(&state, &filename) {
-        Ok(v) => v,
-        Err(resp) => return resp,
+    let clean_name = match safe_filename(&filename) {
+        Ok(name) => name,
+        Err(s) => return api_error(s, "Invalid filename"),
     };
     let is_loopback =
         matches!(connect_info, Some(Extension(ConnectInfo(addr))) if addr.ip().is_loopback());
+    // Authorize before verifying disk presence so unshared probes cannot leak file existence.
     if !state.is_lan_full_access() && !is_loopback && !state.inner.parties.is_normal_enabled(&clean_name) {
         return api_error(
             StatusCode::FORBIDDEN,
             "Normal LAN stream has been stopped by host",
         );
     }
+    let (clean_name, _) = match verify_upload_exists(&state, &clean_name) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
 
     let (base_url, lan_ip) = lan_origin_for_request(&state, &headers);
     let encoded = encode_uri_component(&clean_name);

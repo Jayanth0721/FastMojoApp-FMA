@@ -383,6 +383,14 @@ async fn test_non_loopback_uploads_403_isolation_and_range_edge_cases() {
     unauth_watch.extensions_mut().insert(remote_ip);
     assert_eq!(app.clone().oneshot(unauth_watch).await.unwrap().status(), StatusCode::FORBIDDEN);
 
+    // Unshared non-existent path must return 403 (not 404) so remote probes cannot enumerate uploads
+    let mut oracle_watch = Request::builder()
+        .uri("/api/watch/does_not_exist.mp4")
+        .body(Body::empty())
+        .unwrap();
+    oracle_watch.extensions_mut().insert(remote_ip);
+    assert_eq!(app.clone().oneshot(oracle_watch).await.unwrap().status(), StatusCode::FORBIDDEN);
+
     let mut remote_create = Request::builder()
         .method("POST")
         .uri("/api/party/create")
@@ -508,4 +516,69 @@ async fn test_non_loopback_uploads_403_isolation_and_range_edge_cases() {
         .unwrap();
     post_stop_stream.extensions_mut().insert(remote_ip);
     assert_eq!(app.clone().oneshot(post_stop_stream).await.unwrap().status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn test_rename_revokes_normal_lan_stream_exposure_and_rejects_bad_trim_numbers() {
+    let dir = TempDir::new().unwrap();
+    let state = AppState::new(dir.path().to_path_buf(), None, None).unwrap();
+    std::fs::write(dir.path().join("uploads").join("old.mp4"), b"SHARED_DATA").unwrap();
+
+    let app = build_app(state);
+    let local_ip = ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 43000)));
+    let remote_ip = ConnectInfo(SocketAddr::from(([192, 168, 1, 77], 55200)));
+
+    // Enable zero-auth Normal Cast for old.mp4
+    let mut en_req = Request::builder()
+        .method("POST")
+        .uri("/api/stream/normal/enable")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "filename": "old.mp4" }).to_string()))
+        .unwrap();
+    en_req.extensions_mut().insert(local_ip);
+    assert_eq!(app.clone().oneshot(en_req).await.unwrap().status(), StatusCode::OK);
+
+    // Confirm remote peer can access old.mp4 before rename
+    let mut before_watch = Request::builder().uri("/api/watch/old.mp4").body(Body::empty()).unwrap();
+    before_watch.extensions_mut().insert(remote_ip);
+    assert_eq!(app.clone().oneshot(before_watch).await.unwrap().status(), StatusCode::OK);
+
+    // Rename old.mp4 -> new.mp4, then place a brand new private file at old.mp4
+    let mut ren_req = Request::builder()
+        .method("POST")
+        .uri("/api/media/rename/old.mp4")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("new_name=new.mp4"))
+        .unwrap();
+    ren_req.extensions_mut().insert(local_ip);
+    assert_eq!(app.clone().oneshot(ren_req).await.unwrap().status(), StatusCode::OK);
+
+    std::fs::write(dir.path().join("uploads").join("old.mp4"), b"NEW_PRIVATE_DATA").unwrap();
+
+    // Re-uploaded private file under old name must NOT leak unauthenticated to LAN clients
+    let mut after_upload = Request::builder().uri("/uploads/old.mp4").body(Body::empty()).unwrap();
+    after_upload.extensions_mut().insert(remote_ip);
+    assert_eq!(app.clone().oneshot(after_upload).await.unwrap().status(), StatusCode::FORBIDDEN);
+
+    let mut after_watch = Request::builder().uri("/api/watch/old.mp4").body(Body::empty()).unwrap();
+    after_watch.extensions_mut().insert(remote_ip);
+    assert_eq!(app.clone().oneshot(after_watch).await.unwrap().status(), StatusCode::FORBIDDEN);
+
+    // Renamed destination must remain unshared unless explicitly re-enabled
+    let mut new_watch = Request::builder().uri("/api/watch/new.mp4").body(Body::empty()).unwrap();
+    new_watch.extensions_mut().insert(remote_ip);
+    assert_eq!(app.clone().oneshot(new_watch).await.unwrap().status(), StatusCode::FORBIDDEN);
+
+    // Unparseable trim numeric fields must fail explicitly instead of defaulting to 0..10s
+    let mut bad_trim = Request::builder()
+        .method("POST")
+        .uri("/api/media/trim")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("filename=new.mp4&start_sec=abc&end_sec=5"))
+        .unwrap();
+    bad_trim.extensions_mut().insert(local_ip);
+    let bad_trim_body = app.clone().oneshot(bad_trim).await.unwrap().into_body().collect().await.unwrap().to_bytes();
+    let bad_trim_json: serde_json::Value = serde_json::from_slice(&bad_trim_body).unwrap();
+    assert_eq!(bad_trim_json["success"], false);
+    assert!(bad_trim_json["error"].as_str().unwrap().contains("start_sec"));
 }

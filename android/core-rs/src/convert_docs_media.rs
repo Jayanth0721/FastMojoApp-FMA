@@ -2271,7 +2271,7 @@ pub async fn convert_file(State(state): State<AppState>, multipart: Multipart) -
         Err(_) => return Json(json!({ "success": false, "error": "Workspace lock poisoned" })).into_response(),
     };
     // Share the MAX_CONCURRENT_JOBS semaphore with async jobs so sync uploads cannot bypass it.
-    let Ok(_permit) = Arc::clone(&state.inner.convert_jobs.permits)
+    let Ok(permit) = Arc::clone(&state.inner.convert_jobs.permits)
         .acquire_owned()
         .await
     else {
@@ -2282,6 +2282,8 @@ pub async fn convert_file(State(state): State<AppState>, multipart: Multipart) -
             .into_response();
     };
     match tokio::task::spawn_blocking(move || {
+        // Hold the permit inside the blocking task so client disconnects never bypass concurrency limits.
+        let _permit = permit;
         convert_document_sync(params, &converted_dir, &config_home, None)
     })
     .await

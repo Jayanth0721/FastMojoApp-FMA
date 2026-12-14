@@ -8,6 +8,8 @@ val parsedAbis = requestedAbis
     .split(",")
     .map { it.trim() }
     .filter { it.isNotEmpty() }
+    .distinct()
+    .ifEmpty { listOf("arm64-v8a") }
 val enableAbiSplits = (project.findProperty("fastmojo.splits") as String?)?.toBooleanStrictOrNull() == true
 val includeUniversalApk = (project.findProperty("fastmojo.universal") as String?)?.toBooleanStrictOrNull() == true
 

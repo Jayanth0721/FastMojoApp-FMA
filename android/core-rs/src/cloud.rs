@@ -22,6 +22,9 @@ use crate::vault::utc_timestamp_display;
 
 const CLOUD_CONFIG_FILE: &str = "cloud_configs.json";
 const MAX_PROPFIND_XML_BYTES: usize = 2 * 1024 * 1024;
+const MAX_CLOUD_IMPORT_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB cap
+const CLOUD_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const CLOUD_CHUNK_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const PASSWORD_MASK: &str = "****";
 const DESKTOP_PASSWORD_MASK: &str = "••••••••";
 const PATH_SEGMENT_ENCODE: &AsciiSet = &CONTROLS
@@ -635,6 +638,31 @@ pub async fn save_config(
     Ok(Json(json!({ "success": true, "config": public })))
 }
 
+/// Redacts embedded `user:pass@` userinfo from URLs inside error strings before returning them to clients.
+fn redact_url_credentials(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(scheme_idx) = rest.find("://") {
+        let after_scheme = &rest[scheme_idx + 3..];
+        let auth_end = after_scheme
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, '/' | '?' | '#' | ')' | '"' | '\'' | '>' | ',')
+            })
+            .unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..auth_end];
+        out.push_str(&rest[..scheme_idx + 3]);
+        if let Some(at_idx) = authority.rfind('@') {
+            out.push_str("***@");
+            out.push_str(&authority[at_idx + 1..]);
+        } else {
+            out.push_str(authority);
+        }
+        rest = &after_scheme[auth_end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// `POST /api/cloud/test/{provider}`: performs HTTP WebDAV `PROPFIND` (`Depth: 0`) with 3s timeout.
 pub async fn test_connection(
     State(state): State<AppState>,
@@ -697,12 +725,15 @@ pub async fn test_connection(
                     "quota": "Offline / Reachability error",
                 }))
                 .into_response(),
-                Err(err) => Json(json!({
-                    "ok": false,
-                    "message": format!("Network check: {err}. Check IP, port, and credentials for CasaOS / NAS."),
-                    "quota": "Offline / Reachability error",
-                }))
-                .into_response(),
+                Err(err) => {
+                    let safe_err = redact_url_credentials(&err.to_string());
+                    Json(json!({
+                        "ok": false,
+                        "message": format!("Network check: {safe_err}. Check IP, port, and credentials for CasaOS / NAS."),
+                        "quota": "Offline / Reachability error",
+                    }))
+                    .into_response()
+                }
             }
         }
         "google_drive" => {
@@ -747,7 +778,10 @@ async fn read_response_text_capped(
                 buf.extend_from_slice(&chunk);
             }
             Ok(None) => break,
-            Err(err) => return Err(format!("Failed reading WebDAV response: {err}")),
+            Err(err) => {
+                let safe_err = redact_url_credentials(&err.to_string());
+                return Err(format!("Failed reading WebDAV response: {safe_err}"));
+            }
         }
     }
     Ok(String::from_utf8_lossy(&buf).into_owned())
@@ -826,12 +860,15 @@ pub async fn browse_remote(
                         .into_response()
                     }
                 }
-                Err(err) => Json(json!({
-                    "current_path": clean_path,
-                    "files": [],
-                    "error": format!("Network check: {err}"),
-                }))
-                .into_response(),
+                Err(err) => {
+                    let safe_err = redact_url_credentials(&err.to_string());
+                    Json(json!({
+                        "current_path": clean_path,
+                        "files": [],
+                        "error": format!("Network check: {safe_err}"),
+                    }))
+                    .into_response()
+                }
             };
         }
     }
@@ -873,7 +910,10 @@ pub async fn import_remote(
     if let Some(cfg) = cfg_opt {
         if cfg.config_type == "webdav" && !cfg.url.trim().is_empty() {
             let target_url = join_webdav_url(&cfg.url, &clean_remote);
-            let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(15)).build() else {
+            let Ok(client) = reqwest::Client::builder()
+                .connect_timeout(CLOUD_CONNECT_TIMEOUT)
+                .build()
+            else {
                 return Json(json!({
                     "success": false,
                     "filename": filename,
@@ -886,11 +926,12 @@ pub async fn import_remote(
             let mut resp = match req_builder.send().await {
                 Ok(r) => r,
                 Err(err) => {
+                    let safe_err = redact_url_credentials(&err.to_string());
                     return Json(json!({
                         "success": false,
                         "filename": filename,
                         "size": 0,
-                        "message": format!("Network check: {err}"),
+                        "message": format!("Network check: {safe_err}"),
                     }))
                     .into_response();
                 }
@@ -904,6 +945,18 @@ pub async fn import_remote(
                 }))
                 .into_response();
             }
+            if resp
+                .content_length()
+                .is_some_and(|len| len > MAX_CLOUD_IMPORT_BYTES)
+            {
+                return Json(json!({
+                    "success": false,
+                    "filename": filename,
+                    "size": 0,
+                    "message": "Remote file exceeds 2 GiB import limit",
+                }))
+                .into_response();
+            }
             let _ = tokio::fs::create_dir_all(&uploads_dir).await;
             let seq = IMPORT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
             let tmp_path = uploads_dir.join(format!(".cloud_import.{}.{seq}.tmp", std::process::id()));
@@ -912,22 +965,51 @@ pub async fn import_remote(
             };
             let mut written = 0u64;
             loop {
-                match resp.chunk().await {
-                    Ok(Some(chunk)) => {
-                        if file.write_all(&chunk).await.is_err() {
-                            let _ = tokio::fs::remove_file(&tmp_path).await;
-                            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "success": false, "message": "Disk write error" }))).into_response();
-                        }
-                        written += chunk.len() as u64;
-                    }
-                    Ok(None) => break,
-                    Err(err) => {
+                let chunk_res = match tokio::time::timeout(CLOUD_CHUNK_IDLE_TIMEOUT, resp.chunk()).await {
+                    Ok(r) => r,
+                    Err(_) => {
+                        drop(file);
                         let _ = tokio::fs::remove_file(&tmp_path).await;
                         return Json(json!({
                             "success": false,
                             "filename": filename,
                             "size": 0,
-                            "message": format!("Download interrupted: {err}"),
+                            "message": "Download timed out waiting for remote server",
+                        }))
+                        .into_response();
+                    }
+                };
+                match chunk_res {
+                    Ok(Some(chunk)) => {
+                        let next_written = written.saturating_add(chunk.len() as u64);
+                        if next_written > MAX_CLOUD_IMPORT_BYTES {
+                            drop(file);
+                            let _ = tokio::fs::remove_file(&tmp_path).await;
+                            return Json(json!({
+                                "success": false,
+                                "filename": filename,
+                                "size": 0,
+                                "message": "Remote file exceeds 2 GiB import limit",
+                            }))
+                            .into_response();
+                        }
+                        if file.write_all(&chunk).await.is_err() {
+                            drop(file);
+                            let _ = tokio::fs::remove_file(&tmp_path).await;
+                            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "success": false, "message": "Disk write error" }))).into_response();
+                        }
+                        written = next_written;
+                    }
+                    Ok(None) => break,
+                    Err(err) => {
+                        drop(file);
+                        let _ = tokio::fs::remove_file(&tmp_path).await;
+                        let safe_err = redact_url_credentials(&err.to_string());
+                        return Json(json!({
+                            "success": false,
+                            "filename": filename,
+                            "size": 0,
+                            "message": format!("Download interrupted: {safe_err}"),
                         }))
                         .into_response();
                     }
@@ -970,6 +1052,26 @@ pub async fn import_remote(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redact_url_credentials_strips_userinfo_and_preserves_host_and_query() {
+        assert_eq!(
+            redact_url_credentials("error sending request for url (http://alice:s3cr3t@192.168.1.10:8080/dav)"),
+            "error sending request for url (http://***@192.168.1.10:8080/dav)"
+        );
+        assert_eq!(
+            redact_url_credentials("https://u:p@ss@nas.local:8443/media/clip.mp4"),
+            "https://***@nas.local:8443/media/clip.mp4"
+        );
+        assert_eq!(
+            redact_url_credentials("failed http://token@host.local/dav"),
+            "failed http://***@host.local/dav"
+        );
+        assert_eq!(
+            redact_url_credentials("http://host.local/path?email=a@b.com"),
+            "http://host.local/path?email=a@b.com"
+        );
+    }
 
     #[test]
     fn webdav_multistatus_parser_handles_prefixed_and_unprefixed_xml() {

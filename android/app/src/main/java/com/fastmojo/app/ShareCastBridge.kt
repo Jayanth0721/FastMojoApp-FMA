@@ -104,9 +104,13 @@ object ShareCastBridge {
         )
 
         private val sessions = ConcurrentHashMap<String, Session>()
+        private var closed = false
 
         @Synchronized
         fun start(transferId: String, rawFileName: String, mimeType: String?) {
+            if (closed) {
+                throw IllegalStateException("BlobTransferManager is closed")
+            }
             val safeId = transferId.replace(SAFE_TRANSFER_ID_REGEX, "_")
                 .ifEmpty { "blob_${System.nanoTime()}" }
             abort(safeId)
@@ -126,6 +130,10 @@ object ShareCastBridge {
         @Synchronized
         fun appendBase64Chunk(transferId: String, base64Chunk: String) {
             val safeId = transferId.replace(SAFE_TRANSFER_ID_REGEX, "_")
+            if (closed) {
+                abort(safeId)
+                throw IllegalStateException("BlobTransferManager is closed")
+            }
             val session = sessions[safeId] ?: error("Unknown blob transfer: $safeId")
             if (base64Chunk.length > MAX_BLOB_CHUNK_BASE64_CHARS) {
                 abort(safeId)
@@ -148,6 +156,10 @@ object ShareCastBridge {
         @Synchronized
         fun finishToTempFile(transferId: String): CompletedBlob? {
             val safeId = transferId.replace(SAFE_TRANSFER_ID_REGEX, "_")
+            if (closed) {
+                abort(safeId)
+                return null
+            }
             val session = sessions.remove(safeId) ?: return null
             session.output.flush()
             session.output.close()
@@ -167,6 +179,12 @@ object ShareCastBridge {
             for (id in sessions.keys.toList()) {
                 abort(id)
             }
+        }
+
+        @Synchronized
+        fun close() {
+            closed = true
+            abortAll()
         }
     }
 

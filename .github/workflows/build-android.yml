@@ -245,17 +245,27 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+          set_count=0
+          for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -n "${!var}" ]; then
+              set_count=$((set_count + 1))
+            fi
+          done
+          if [ "$set_count" -eq 4 ]; then
+            umask 077
             KEYSTORE_FILE="$RUNNER_TEMP/release.jks"
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
             chmod 600 "$KEYSTORE_FILE"
             echo "keystore_path=$KEYSTORE_FILE" >> "$GITHUB_OUTPUT"
             echo "signed=true" >> "$GITHUB_OUTPUT"
             echo "Release signing keystore decoded to temporary path."
-          else
+          elif [ "$set_count" -eq 0 ]; then
             echo "keystore_path=" >> "$GITHUB_OUTPUT"
             echo "signed=false" >> "$GITHUB_OUTPUT"
             echo "Release signing secrets not configured; building unsigned release artifacts."
+          else
+            echo "::error::Incomplete release signing configuration ($set_count/4 secrets set). Configure all 4 signing secrets or leave all 4 empty for unsigned artifacts."
+            exit 1
           fi
 
       - name: Run Kotlin Unit Tests & Assemble Arm64 Debug APK
@@ -311,18 +321,16 @@ jobs:
 
           targets = [(debug_apk, "")] + [(p, "") for p in release_apks] + [(release_aab, "base/")]
 
-          def check_so_alignment(so_path: str, label: str, enforce: bool = True) -> None:
+          def check_so_alignment(so_path: str, label: str) -> tuple[list[str], list[int]]:
               out = subprocess.check_output(["readelf", "-lW", so_path], text=True)
               loads = [line for line in out.splitlines() if line.strip().startswith("LOAD")]
               assert loads, f"No PT_LOAD segments found in {label}"
               aligns = [int(line.split()[-1], 16) for line in loads]
               align_summary = ", ".join(hex(a) for a in aligns)
-              if enforce:
-                  for line, align in zip(loads, aligns):
-                      assert align >= 0x4000 and align % 0x4000 == 0, (
-                          f"Unaligned PT_LOAD ({hex(align)}) in {label}: {line}"
-                      )
               print(f"ELF PT_LOAD {label}: {len(loads)} segments [{align_summary}]")
+              return loads, aligns
+
+          owned_libs = set(required_libs) | (set(optional_libs) if include_ffmpeg else set())
 
           with tempfile.TemporaryDirectory() as tmpdir:
               for pkg_path, prefix in targets:
@@ -333,14 +341,32 @@ jobs:
                       for lib in required_libs:
                           entry = f"{prefix}lib/arm64-v8a/{lib}"
                           assert entry in names, f"Missing {entry} in {pkg_path}"
-                          extracted = zf.extract(entry, path=tmpdir)
-                          check_so_alignment(extracted, f"{os.path.basename(pkg_path)}:{entry}", enforce=True)
                       if include_ffmpeg:
                           for lib in optional_libs:
                               entry = f"{prefix}lib/arm64-v8a/{lib}"
                               assert entry in names, f"Missing {entry} in {pkg_path} (include_ffmpeg=true)"
-                              extracted = zf.extract(entry, path=tmpdir)
-                              check_so_alignment(extracted, f"{os.path.basename(pkg_path)}:{entry}", enforce=True)
+                      so_prefix = f"{prefix}lib/arm64-v8a/"
+                      so_entries = sorted(n for n in names if n.startswith(so_prefix) and n.endswith(".so"))
+                      for entry in so_entries:
+                          lib_name = os.path.basename(entry)
+                          extracted = zf.extract(entry, path=tmpdir)
+                          label = f"{os.path.basename(pkg_path)}:{entry}"
+                          loads, aligns = check_so_alignment(extracted, label)
+                          unaligned = [
+                              (line, align)
+                              for line, align in zip(loads, aligns)
+                              if align < 0x4000 or align % 0x4000 != 0
+                          ]
+                          if unaligned:
+                              if lib_name in owned_libs:
+                                  line, align = unaligned[0]
+                                  raise AssertionError(
+                                      f"Unaligned PT_LOAD ({hex(align)}) in {label}: {line}"
+                                  )
+                              bad_aligns = ", ".join(hex(a) for _, a in unaligned)
+                              print(
+                                  f"::warning::Third-party native library {label} has non-16KB PT_LOAD alignment [{bad_aligns}]."
+                              )
           PY
 
       - name: Size Audit (Exact Bytes & Top-15 Entries)

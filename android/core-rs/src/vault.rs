@@ -1885,7 +1885,14 @@ pub async fn import_vault(State(state): State<AppState>, mut mp: Multipart) -> R
     let mut file_bytes: Vec<u8> = Vec::new();
     let mut folder = "Imported".to_string();
 
-    while let Ok(Some(mut field)) = mp.next_field().await {
+    loop {
+        let mut field = match mp.next_field().await {
+            Ok(Some(f)) => f,
+            Ok(None) => break,
+            Err(_) => {
+                return err_response(StatusCode::BAD_REQUEST, "Malformed multipart upload");
+            }
+        };
         let name = field.name().unwrap_or("").to_string();
         if name == "file" {
             if let Some(fname) = field.file_name() {
@@ -2002,9 +2009,17 @@ pub async fn import_vault(State(state): State<AppState>, mut mp: Multipart) -> R
                 }
                 total_extracted_bytes = total_extracted_bytes.saturating_add(read_len);
                 let text = String::from_utf8_lossy(&buf);
-                if let Ok(saved) = write_vault_note_sync(&vault_dir, &format!("{folder}/{rel}"), &text) {
-                    if let Ok(target) = safe_resolve(&vault_dir, &saved) {
-                        created_targets.push(target);
+                let raw_rel = format!("{folder}/{rel}");
+                let existed_before = normalize_note_path(&raw_rel)
+                    .and_then(|clean| safe_resolve(&vault_dir, &clean))
+                    .map(|p| p.exists())
+                    .unwrap_or(true);
+                if let Ok(saved) = write_vault_note_sync(&vault_dir, &raw_rel, &text) {
+                    // Only track newly created targets so an aborted ZIP never deletes pre-existing notes.
+                    if !existed_before {
+                        if let Ok(target) = safe_resolve(&vault_dir, &saved) {
+                            created_targets.push(target);
+                        }
                     }
                     imported.push(saved);
                 }

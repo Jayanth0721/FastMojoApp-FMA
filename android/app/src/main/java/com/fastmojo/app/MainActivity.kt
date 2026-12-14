@@ -32,7 +32,10 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 /**
  * Native Android `WebView` host launching the embedded Rust HTTP server + offline Dioxus UI.
@@ -73,6 +76,8 @@ class MainActivity : AppCompatActivity() {
 
     private val ioExecutor = Executors.newCachedThreadPool()
     private val blobExecutor = Executors.newSingleThreadExecutor()
+    private val blobNames = ConcurrentHashMap<String, String>()
+    private val failedBlobIds = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     private var serverPort: Int = -1
@@ -127,7 +132,9 @@ class MainActivity : AppCompatActivity() {
         if (pending == null) return@registerForActivityResult
 
         if (granted) {
-            ioExecutor.execute { executeDownload(pending) }
+            if (!submitIo { executeDownload(pending) }) {
+                cleanupPendingDownload(pending)
+            }
         } else {
             cleanupPendingDownload(pending)
             Toast.makeText(
@@ -167,7 +174,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        ioExecutor.execute {
+        submitIo {
             val ip = ShareCastBridge.getDeviceLanIp(applicationContext)
             CoreBridge.updateLanIp(ip)
         }
@@ -181,7 +188,9 @@ class MainActivity : AppCompatActivity() {
             cleanupPendingDownload(pendingLegacyDownload)
             pendingLegacyDownload = null
         }
-        blobTransferManager.abortAll()
+        blobTransferManager.close()
+        blobNames.clear()
+        failedBlobIds.clear()
 
         if (bridgeAttachedPort > 0 && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             runCatching { WebViewCompat.removeWebMessageListener(webView, NATIVE_BRIDGE_NAME) }
@@ -336,33 +345,57 @@ class MainActivity : AppCompatActivity() {
                 val id = msg.optString("id", "")
                 val name = msg.optString("name", "download.bin")
                 val mime = msg.optString("mime", "application/octet-stream")
-                blobExecutor.execute {
-                    runCatching { blobTransferManager.start(id, name, mime) }
+                val safeName = ShareCastBridge.sanitizeDisplayName(name)
+                failedBlobIds.remove(id)
+                blobNames[id] = safeName
+                submitBlob {
+                    if (runCatching { blobTransferManager.start(id, name, mime) }.isFailure) {
+                        recordBlobFailure(id)
+                        blobNames.remove(id)
+                        notifyDownloadResult(safeName, false)
+                    }
                 }
             }
             "blob_chunk" -> {
                 val id = msg.optString("id", "")
                 val chunk = msg.optString("chunk", "")
-                blobExecutor.execute {
-                    runCatching { blobTransferManager.appendBase64Chunk(id, chunk) }
+                submitBlob {
+                    if (failedBlobIds.contains(id)) return@submitBlob
+                    try {
+                        blobTransferManager.appendBase64Chunk(id, chunk)
+                    } catch (_: Throwable) {
+                        blobTransferManager.abort(id)
+                        recordBlobFailure(id)
+                        val displayName = blobNames.remove(id) ?: "download.bin"
+                        notifyDownloadResult(displayName, false)
+                    }
                 }
             }
             "blob_end" -> {
                 val id = msg.optString("id", "")
-                blobExecutor.execute {
+                submitBlob {
+                    val displayName = blobNames.remove(id) ?: "download.bin"
+                    if (failedBlobIds.remove(id)) return@submitBlob
                     val completed = runCatching { blobTransferManager.finishToTempFile(id) }.getOrNull()
                     if (completed != null) {
                         scheduleOrRequestPermission(PendingDownload.BlobFile(completed))
+                    } else {
+                        blobTransferManager.abort(id)
+                        notifyDownloadResult(displayName, false)
                     }
                 }
             }
             "blob_abort" -> {
                 val id = msg.optString("id", "")
                 val name = msg.optString("name", "download.bin")
-                blobExecutor.execute {
+                val alreadyFailed = !failedBlobIds.add(id)
+                val displayName = blobNames.remove(id) ?: ShareCastBridge.sanitizeDisplayName(name)
+                submitBlob {
                     blobTransferManager.abort(id)
                 }
-                notifyDownloadResult(ShareCastBridge.sanitizeDisplayName(name), false)
+                if (!alreadyFailed) {
+                    notifyDownloadResult(displayName, false)
+                }
             }
         }
     }
@@ -462,7 +495,9 @@ class MainActivity : AppCompatActivity() {
             }
             return
         }
-        ioExecutor.execute { executeDownload(pending) }
+        if (!submitIo { executeDownload(pending) }) {
+            cleanupPendingDownload(pending)
+        }
     }
 
     private fun executeDownload(pending: PendingDownload) {
@@ -571,11 +606,35 @@ class MainActivity : AppCompatActivity() {
         webView.evaluateJavascript(js, null)
     }
 
+    private fun submitIo(task: () -> Unit): Boolean = submitSafely(ioExecutor, task)
+
+    private fun submitBlob(task: () -> Unit): Boolean = submitSafely(blobExecutor, task)
+
+    private fun submitSafely(executor: ExecutorService, task: () -> Unit): Boolean {
+        if (executor.isShutdown) return false
+        return try {
+            executor.execute(task)
+            true
+        } catch (_: RejectedExecutionException) {
+            false
+        }
+    }
+
+    private fun recordBlobFailure(id: String) {
+        if (failedBlobIds.size > 128) {
+            failedBlobIds.clear()
+        }
+        failedBlobIds.add(id)
+    }
+
     private fun bootLocalCoreAndLoad() {
-        ioExecutor.execute {
+        submitIo {
+            if (isDestroyed || isFinishing) return@submitIo
+            val assetStamp = "${BuildConfig.VERSION_NAME}+${BuildConfig.VERSION_CODE}"
             val webDir = runCatching {
-                WebAssetExtractor.extractWebAssets(applicationContext, BuildConfig.VERSION_NAME)
+                WebAssetExtractor.extractWebAssets(applicationContext, assetStamp)
             }.getOrNull()
+            if (isDestroyed || isFinishing) return@submitIo
             val port = runCatching {
                 CoreBridge.startLocalServer(
                     rootDir = filesDir.absolutePath,
@@ -585,18 +644,25 @@ class MainActivity : AppCompatActivity() {
             }.getOrDefault(-1)
 
             if (port > 0) {
+                if (isDestroyed || isFinishing) {
+                    // Do not tear down an active foreground projector during an Activity restart.
+                    if (!CoreBridge.isKeepAwakeActive) {
+                        CoreBridge.stopLocalServer()
+                    }
+                    return@submitIo
+                }
                 serverPort = port
                 val lanIp = ShareCastBridge.getDeviceLanIp(applicationContext)
                 CoreBridge.updateLanIp(lanIp)
                 runOnUiThread {
-                    if (!isDestroyed) {
+                    if (!isDestroyed && !isFinishing) {
                         attachOriginScopedWebBridge(port)
                         webView.loadUrl("http://127.0.0.1:$port/")
                     }
                 }
             } else {
                 runOnUiThread {
-                    if (!isDestroyed) {
+                    if (!isDestroyed && !isFinishing) {
                         Toast.makeText(
                             this,
                             "Failed to start local FastMojo core",

@@ -66,14 +66,44 @@ object WebAssetExtractor {
             return false
         }
 
-        if (targetDir.exists()) {
-            targetDir.deleteRecursively()
-        }
-        targetDir.mkdirs()
+        val parentDir = targetDir.absoluteFile.parentFile
+            ?: throw IllegalStateException("Target directory has no parent: ${targetDir.path}")
+        parentDir.mkdirs()
 
-        copyAssetTree(source, assetRoot, targetDir, targetDir.canonicalFile)
-        stampFile.writeText(bundledVersion.trim())
-        return true
+        val nonce = System.nanoTime()
+        val tmpDir = File(parentDir, ".${targetDir.name}.tmp_$nonce")
+        val backupDir = File(parentDir, ".${targetDir.name}.bak_$nonce")
+        try {
+            if (tmpDir.exists()) tmpDir.deleteRecursively()
+            tmpDir.mkdirs()
+            copyAssetTree(source, assetRoot, tmpDir, tmpDir.canonicalFile)
+            File(tmpDir, STAMP_FILE).writeText(bundledVersion.trim())
+
+            val hadExisting = targetDir.exists()
+            val movedOld = if (hadExisting) {
+                if (backupDir.exists()) backupDir.deleteRecursively()
+                targetDir.renameTo(backupDir)
+            } else {
+                false
+            }
+            if ((!hadExisting || movedOld) && tmpDir.renameTo(targetDir)) {
+                if (movedOld) backupDir.deleteRecursively()
+                return true
+            }
+            // Fallback if atomic rename fails (e.g. Windows handle contention across directories).
+            if (movedOld && !targetDir.exists()) {
+                backupDir.renameTo(targetDir)
+            }
+            if (targetDir.exists()) {
+                targetDir.deleteRecursively()
+            }
+            targetDir.mkdirs()
+            tmpDir.copyRecursively(targetDir, overwrite = true)
+            return true
+        } finally {
+            if (tmpDir.exists()) tmpDir.deleteRecursively()
+            if (backupDir.exists() && targetDir.exists()) backupDir.deleteRecursively()
+        }
     }
 
     /** Extracts APK `assets/web/` into `context.filesDir/web` and returns that directory. */
