@@ -107,19 +107,19 @@ object PdfOcrBridge {
         }
     }
 
-    private fun client(): TextRecognizer {
-        val existing = recognizer
-        if (existing != null) return existing
-        return synchronized(recognizerLock) {
-            recognizer ?: TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).also {
-                recognizer = it
-            }
+    private fun clientLocked(): TextRecognizer {
+        return recognizer ?: TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).also {
+            recognizer = it
         }
     }
 
     private fun awaitRecognition(image: InputImage, timeoutMs: Long): String {
         val boundedMs = timeoutMs.coerceIn(1_000L, 60_000L)
-        val task = client().process(image)
+        // Invoke process() under recognizerLock so detach() cannot close the client mid-call,
+        // while keeping Tasks.await() outside the lock so detach() never blocks on recognition.
+        val task = synchronized(recognizerLock) {
+            clientLocked().process(image)
+        }
         val result = Tasks.await(task, boundedMs, TimeUnit.MILLISECONDS)
         return result.text.trim()
     }

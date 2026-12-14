@@ -52,10 +52,13 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .tools/pdfium
-          key: ${{ runner.os }}-pdfium-linux-x64-v1
+          key: ${{ runner.os }}-pdfium-linux-x64-chromium-8206
 
       - name: Download PDFium Linux x64 for Host Tests
         if: steps.cache-pdfium-linux.outputs.cache-hit != 'true'
+        env:
+          PDFIUM_VERSION: chromium/8206
+          PDFIUM_SHA256: d9a0530e58ba813240eb699ad47c1c699e4dd6f967941b4a76ca1e9e61f38d89
         run: bash android/native-libs/build_pdfium_android.sh --host linux-x64
 
       - name: Save PDFium Linux x64 Host Test Cache
@@ -63,7 +66,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: .tools/pdfium
-          key: ${{ runner.os }}-pdfium-linux-x64-v1
+          key: ${{ runner.os }}-pdfium-linux-x64-chromium-8206
 
       - name: Run Rust Core Unit & Parity Tests
         working-directory: android/core-rs
@@ -139,10 +142,13 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: android/app/src/main/jniLibs/arm64-v8a/libpdfium.so
-          key: ${{ runner.os }}-pdfium-android-arm64-v1
+          key: ${{ runner.os }}-pdfium-android-arm64-chromium-8206
 
       - name: Download PDFium Android arm64 & Verify 16 KB Alignment
         if: steps.cache-pdfium-android.outputs.cache-hit != 'true'
+        env:
+          PDFIUM_VERSION: chromium/8206
+          PDFIUM_SHA256: d8112248d71d55a8a6d95377ae3fb9a683fdc795f29577d41c11fc6d9646ff9f
         run: bash android/native-libs/build_pdfium_android.sh --android
 
       - name: Save PDFium Android arm64 Cache
@@ -150,7 +156,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: android/app/src/main/jniLibs/arm64-v8a/libpdfium.so
-          key: ${{ runner.os }}-pdfium-android-arm64-v1
+          key: ${{ runner.os }}-pdfium-android-arm64-chromium-8206
 
       - name: Verify 16 KB ELF PT_LOAD Alignment on libfastmojo_core.so & libpdfium.so
         run: |

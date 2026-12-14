@@ -10,14 +10,15 @@
 #   ./build_pdfium_android.sh --host win-x64   # win-x64       -> .tools/pdfium/
 #
 # Optional env vars:
-#   PDFIUM_VERSION=latest (or e.g. chromium%2F8206)
-#   OUT_DIR=...           (override android-arm64 destination dir)
+#   PDFIUM_VERSION=chromium/8206 (pinned default)
+#   PDFIUM_SHA256=...            (required only when overriding PDFIUM_VERSION)
+#   OUT_DIR=...                  (override android-arm64 destination dir)
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-PDFIUM_VERSION="${PDFIUM_VERSION:-latest}"
+PDFIUM_VERSION="${PDFIUM_VERSION:-chromium/8206}"
 OUT_DIR="${OUT_DIR:-${REPO_ROOT}/android/app/src/main/jniLibs/arm64-v8a}"
 TOOLS_DIR="${REPO_ROOT}/.tools/pdfium"
 
@@ -50,12 +51,15 @@ done
 case "${MODE}" in
   android-arm64)
     ASSET="pdfium-android-arm64.tgz"
+    PINNED_SHA256="d8112248d71d55a8a6d95377ae3fb9a683fdc795f29577d41c11fc6d9646ff9f"
     ;;
   linux-x64)
     ASSET="pdfium-linux-x64.tgz"
+    PINNED_SHA256="d9a0530e58ba813240eb699ad47c1c699e4dd6f967941b4a76ca1e9e61f38d89"
     ;;
   win-x64)
     ASSET="pdfium-win-x64.tgz"
+    PINNED_SHA256="6b24b1d1247e2471ef90042546ec8500bffc3d6948b03c367bc148e87dd45489"
     ;;
   *)
     echo "ERROR: Unsupported target '${MODE}'. Use android-arm64, --host linux-x64, or --host win-x64." >&2
@@ -63,11 +67,38 @@ case "${MODE}" in
     ;;
 esac
 
-if [[ "${PDFIUM_VERSION}" == "latest" ]]; then
-  DOWNLOAD_URL="https://github.com/bblanchon/pdfium-binaries/releases/latest/download/${ASSET}"
+if [[ "${PDFIUM_VERSION}" == "chromium/8206" ]]; then
+  EXPECTED_SHA256="${PDFIUM_SHA256:-${PINNED_SHA256}}"
 else
-  DOWNLOAD_URL="https://github.com/bblanchon/pdfium-binaries/releases/download/${PDFIUM_VERSION}/${ASSET}"
+  EXPECTED_SHA256="${PDFIUM_SHA256:-}"
 fi
+if [[ -z "${EXPECTED_SHA256}" ]]; then
+  echo "ERROR: PDFIUM_SHA256 must be set when overriding PDFIUM_VERSION (${PDFIUM_VERSION})." >&2
+  exit 1
+fi
+if [[ "${PDFIUM_VERSION}" == "latest" ]]; then
+  echo "ERROR: Unpinned PDFIUM_VERSION=latest is disallowed; pin a release tag and PDFIUM_SHA256." >&2
+  exit 1
+fi
+DOWNLOAD_URL="https://github.com/bblanchon/pdfium-binaries/releases/download/${PDFIUM_VERSION}/${ASSET}"
+
+verify_sha256() {
+  local file_path="$1"
+  local expected="$2"
+  local actual=""
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum "${file_path}" | awk '{print tolower($1)}')"
+  else
+    actual="$(python3 -c 'import hashlib,sys; h=hashlib.sha256(); f=open(sys.argv[1],"rb"); [h.update(c) for c in iter(lambda:f.read(65536), b"")]; print(h.hexdigest())' "${file_path}")"
+  fi
+  local exp_lc
+  exp_lc="$(printf '%s' "${expected}" | tr '[:upper:]' '[:lower:]')"
+  if [[ "${actual}" != "${exp_lc}" ]]; then
+    echo "ERROR: SHA-256 mismatch for ${file_path}: expected ${exp_lc}, got ${actual}" >&2
+    exit 1
+  fi
+  echo "OK: Verified SHA-256 (${actual}) for ${file_path}"
+}
 
 verify_16kb_elf_alignment() {
   local so_path="$1"
@@ -134,6 +165,7 @@ trap 'rm -rf "${STAGE_DIR}"' EXIT
 TARBALL="${STAGE_DIR}/${ASSET}"
 echo "Downloading ${DOWNLOAD_URL}..."
 curl -fsSL "${DOWNLOAD_URL}" -o "${TARBALL}"
+verify_sha256 "${TARBALL}" "${EXPECTED_SHA256}"
 
 if [[ "${MODE}" == "android-arm64" ]]; then
   EXTRACT_DIR="${STAGE_DIR}/extract"

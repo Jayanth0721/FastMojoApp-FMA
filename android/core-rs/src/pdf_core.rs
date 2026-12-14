@@ -17,7 +17,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
-use image::{ColorType, DynamicImage, GenericImageView, ImageEncoder, Rgb, RgbImage};
+use image::{ColorType, DynamicImage, GenericImageView, ImageEncoder, RgbImage};
 use lopdf::{dictionary, Document, Object, Stream};
 use pdfium_render::prelude::*;
 use serde_json::{json, Value};
@@ -31,6 +31,11 @@ use crate::system::{config_temp_path, AppState};
 /// Maximum cumulative multipart payload accepted by `/api/pdf/*` endpoints (100 MiB).
 pub(crate) const MAX_PDF_UPLOAD_BYTES: usize = 100 * 1024 * 1024;
 const MAX_PDF_TEXT_FIELD_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PDF_FIELDS: usize = 64;
+const MAX_PDF_MULTI_FILES: usize = 64;
+const MAX_OCR_PAGES: usize = 50;
+const MAX_SCAN_IMAGE_DIM: u32 = 4_096;
+const PDFIUM_QUEUE_CAPACITY: usize = 8;
 const MAX_THUMB_BASE64_CHARS: usize = 200_000;
 const MAX_RENDER_SIDE_PX: u32 = 2_400;
 const MAX_COMPARE_SIDE_PX: u32 = 480;
@@ -42,7 +47,7 @@ pub type PdfOcrHook = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
 
 type PdfiumJob = Box<dyn FnOnce(Result<&Pdfium, &str>) + Send>;
 
-static PDFIUM_WORKER: OnceLock<Result<Mutex<mpsc::Sender<PdfiumJob>>, String>> = OnceLock::new();
+static PDFIUM_WORKER: OnceLock<Result<Mutex<mpsc::SyncSender<PdfiumJob>>, String>> = OnceLock::new();
 static PDF_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Parsed multipart form payload for PDF Studio routes.
@@ -177,9 +182,21 @@ pub(crate) async fn parse_pdf_multipart(
             if is_single_file {
                 single_files.insert(name, (fname, buf));
             } else {
+                if multi_files.len() >= MAX_PDF_MULTI_FILES {
+                    return Err((
+                        StatusCode::BAD_REQUEST,
+                        format!("Too many uploaded files (max {MAX_PDF_MULTI_FILES})."),
+                    ));
+                }
                 multi_files.push((fname, buf));
             }
         } else {
+            if !fields.contains_key(&name) && fields.len() >= MAX_PDF_FIELDS {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    format!("Too many form fields (max {MAX_PDF_FIELDS})."),
+                ));
+            }
             let mut buf = Vec::new();
             while let Some(chunk) = field
                 .chunk()
@@ -405,14 +422,15 @@ fn load_pdfium_instance() -> Result<Pdfium, String> {
 }
 
 /// Executes a closure on a single dedicated PDFium OS worker thread.
-/// Guarantees zero `unsafe`, strict PDFium thread affinity, and serialized access across callers.
+/// Guarantees zero `unsafe`, strict PDFium thread affinity, bounded queue depth,
+/// serialized access, and `catch_unwind` recovery so a panic never kills the worker.
 pub(crate) fn with_pdfium<T, F>(f: F) -> Result<T, String>
 where
     T: Send + 'static,
     F: FnOnce(&Pdfium) -> Result<T, String> + Send + 'static,
 {
     let worker = PDFIUM_WORKER.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<PdfiumJob>();
+        let (tx, rx) = mpsc::sync_channel::<PdfiumJob>(PDFIUM_QUEUE_CAPACITY);
         std::thread::Builder::new()
             .name("fastmojo-pdfium".to_string())
             .spawn(move || {
@@ -428,10 +446,10 @@ where
                             Err(e) => Err(e),
                         },
                     };
-                    match arg {
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match arg {
                         Ok(p) => job(Ok(p)),
                         Err(ref e) => job(Err(e.as_str())),
-                    }
+                    }));
                 }
             })
             .map_err(|e| format!("Failed spawning PDFium worker thread: {e}"))?;
@@ -441,10 +459,11 @@ where
     let sender_mutex = worker.as_ref().map_err(Clone::clone)?;
     let (res_tx, res_rx) = mpsc::sync_channel::<Result<T, String>>(1);
     let job: PdfiumJob = Box::new(move |inst| {
-        let out = match inst {
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match inst {
             Ok(pdfium) => f(pdfium),
             Err(err) => Err(err.to_string()),
-        };
+        }))
+        .unwrap_or_else(|_| Err("PDFium worker recovered from an internal panic.".to_string()));
         let _ = res_tx.send(out);
     });
     {
@@ -636,12 +655,10 @@ fn collect_bookmarks(bm: Option<PdfBookmark<'_>>, level: i32, out: &mut Vec<Valu
     }
 }
 
-pub(crate) fn inspect_pdf_bytes(pdf_bytes: &[u8], password: &str) -> Value {
-    let pdf_owned = pdf_bytes.to_vec();
-    let pwd_owned = password.to_string();
-    let lopdf_enc = check_lopdf_encrypted(pdf_bytes);
+pub(crate) fn inspect_pdf_bytes(pdf_bytes: Vec<u8>, password: String) -> Value {
+    let lopdf_enc = check_lopdf_encrypted(&pdf_bytes);
     let res = with_pdfium(move |pdfium| {
-        let doc = match open_pdfium_doc(pdfium, &pdf_owned, &pwd_owned) {
+        let doc = match open_pdfium_doc(pdfium, &pdf_bytes, &password) {
             Ok(d) => d,
             Err(e) if is_password_error(&e) => {
                 return Ok(json!({
@@ -659,7 +676,7 @@ pub(crate) fn inspect_pdf_bytes(pdf_bytes: &[u8], password: &str) -> Value {
             Err(e) => return Err(format!("Invalid or corrupt PDF: {e}")),
         };
 
-        let is_enc = lopdf_enc || !pwd_owned.is_empty();
+        let is_enc = lopdf_enc || !password.is_empty();
         let page_count = doc.pages().len() as usize;
         let mut pages = Vec::with_capacity(page_count);
         for idx in 0..page_count {
@@ -701,11 +718,9 @@ pub(crate) fn inspect_pdf_bytes(pdf_bytes: &[u8], password: &str) -> Value {
     }
 }
 
-pub(crate) fn render_page_bytes(pdf_bytes: &[u8], page_num: i64, zoom: f64, password: &str) -> Value {
-    let pdf_owned = pdf_bytes.to_vec();
-    let pwd_owned = password.to_string();
+pub(crate) fn render_page_bytes(pdf_bytes: Vec<u8>, page_num: i64, zoom: f64, password: String) -> Value {
     let res = with_pdfium(move |pdfium| {
-        let doc = open_pdfium_doc(pdfium, &pdf_owned, &pwd_owned).map_err(|e| {
+        let doc = open_pdfium_doc(pdfium, &pdf_bytes, &password).map_err(|e| {
             if is_password_error(&e) {
                 "PDF is password-protected or password is invalid.".to_string()
             } else {
@@ -738,11 +753,9 @@ pub(crate) fn render_page_bytes(pdf_bytes: &[u8], page_num: i64, zoom: f64, pass
     }
 }
 
-pub(crate) fn render_thumbnails_bytes(pdf_bytes: &[u8], max_pages: i64, password: &str) -> Value {
-    let pdf_owned = pdf_bytes.to_vec();
-    let pwd_owned = password.to_string();
+pub(crate) fn render_thumbnails_bytes(pdf_bytes: Vec<u8>, max_pages: i64, password: String) -> Value {
     let res = with_pdfium(move |pdfium| {
-        let doc = open_pdfium_doc(pdfium, &pdf_owned, &pwd_owned).map_err(|e| {
+        let doc = open_pdfium_doc(pdfium, &pdf_bytes, &password).map_err(|e| {
             if is_password_error(&e) {
                 "PDF is password-protected or password is invalid.".to_string()
             } else {
@@ -776,7 +789,7 @@ pub(crate) fn render_thumbnails_bytes(pdf_bytes: &[u8], max_pages: i64, password
     }
 }
 
-pub(crate) fn search_pdf_bytes(pdf_bytes: &[u8], query: &str, password: &str) -> Value {
+pub(crate) fn search_pdf_bytes(pdf_bytes: Vec<u8>, query: String, password: String) -> Value {
     let cleaned = query.trim().to_string();
     if cleaned.is_empty() {
         return json!({
@@ -785,13 +798,11 @@ pub(crate) fn search_pdf_bytes(pdf_bytes: &[u8], query: &str, password: &str) ->
             "matches": [],
         });
     }
-    let pdf_owned = pdf_bytes.to_vec();
-    let pwd_owned = password.to_string();
     let max_hits = 60usize;
     let q_lower = cleaned.to_ascii_lowercase();
 
     let res = with_pdfium(move |pdfium| {
-        let doc = open_pdfium_doc(pdfium, &pdf_owned, &pwd_owned).map_err(|e| {
+        let doc = open_pdfium_doc(pdfium, &pdf_bytes, &password).map_err(|e| {
             if is_password_error(&e) {
                 "PDF is password-protected or password is invalid.".to_string()
             } else {
@@ -809,8 +820,35 @@ pub(crate) fn search_pdf_bytes(pdf_bytes: &[u8], query: &str, password: &str) ->
             let Ok(page) = doc.pages().get(idx as u16) else {
                 continue;
             };
-            let pw = page.width().value.max(1.0) as f64;
-            let ph = page.height().value.max(1.0) as f64;
+            // PDFium text segment bounds are in unrotated page user space; transform via
+            // CropBox/MediaBox origin and page rotation so highlights match visual display.
+            let rot = rotation_degrees(&page);
+            let bounds_box = page
+                .boundaries()
+                .crop()
+                .or_else(|_| page.boundaries().media())
+                .map(|b| b.bounds)
+                .ok();
+            let (bx0, by0, bw, bh) = if let Some(b) = bounds_box {
+                let x0 = (b.left().value as f64).min(b.right().value as f64);
+                let y0 = (b.bottom().value as f64).min(b.top().value as f64);
+                let x1 = (b.left().value as f64).max(b.right().value as f64);
+                let y1 = (b.bottom().value as f64).max(b.top().value as f64);
+                (x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0))
+            } else {
+                let pw_raw = page.width().value.max(1.0) as f64;
+                let ph_raw = page.height().value.max(1.0) as f64;
+                if rot == 90 || rot == 270 {
+                    (0.0, 0.0, ph_raw, pw_raw)
+                } else {
+                    (0.0, 0.0, pw_raw, ph_raw)
+                }
+            };
+            let (dw, dh) = if rot == 90 || rot == 270 {
+                (bh, bw)
+            } else {
+                (bw, bh)
+            };
             let Ok(text_page) = page.text() else {
                 continue;
             };
@@ -831,12 +869,22 @@ pub(crate) fn search_pdf_bytes(pdf_bytes: &[u8], query: &str, password: &str) ->
                         let r = seg.bounds();
                         let l = r.left().value as f64;
                         let ri = r.right().value as f64;
-                        let top = ph - r.top().value as f64;
-                        let bot = ph - r.bottom().value as f64;
-                        x0 = x0.min(l.min(ri));
-                        x1 = x1.max(l.max(ri));
-                        y0_top = y0_top.min(top.min(bot));
-                        y1_top = y1_top.max(top.max(bot));
+                        let b = r.bottom().value as f64;
+                        let t = r.top().value as f64;
+                        for (ux, uy) in [(l, b), (ri, b), (l, t), (ri, t)] {
+                            let u = ux - bx0;
+                            let v = uy - by0;
+                            let (dx, dy_top) = match rot {
+                                90 => (v, u),
+                                180 => (bw - u, v),
+                                270 => (bh - v, bw - u),
+                                _ => (u, bh - v),
+                            };
+                            x0 = x0.min(dx);
+                            x1 = x1.max(dx);
+                            y0_top = y0_top.min(dy_top);
+                            y1_top = y1_top.max(dy_top);
+                        }
                         if seg_text.is_empty() {
                             seg_text = seg.text();
                         }
@@ -844,10 +892,10 @@ pub(crate) fn search_pdf_bytes(pdf_bytes: &[u8], query: &str, password: &str) ->
                     if x0.is_finite() && x1.is_finite() {
                         matches.push(json!({
                             "page": idx + 1,
-                            "x_pct": round2((x0 / pw).clamp(0.0, 1.0) * 100.0),
-                            "y_pct": round2((y0_top / ph).clamp(0.0, 1.0) * 100.0),
-                            "w_pct": round2(((x1 - x0).max(0.0) / pw).clamp(0.0, 1.0) * 100.0),
-                            "h_pct": round2(((y1_top - y0_top).max(0.0) / ph).clamp(0.0, 1.0) * 100.0),
+                            "x_pct": round2((x0 / dw).clamp(0.0, 1.0) * 100.0),
+                            "y_pct": round2((y0_top / dh).clamp(0.0, 1.0) * 100.0),
+                            "w_pct": round2(((x1 - x0).max(0.0) / dw).clamp(0.0, 1.0) * 100.0),
+                            "h_pct": round2(((y1_top - y0_top).max(0.0) / dh).clamp(0.0, 1.0) * 100.0),
                             "snippet": if snippet.is_empty() { seg_text } else { snippet.clone() },
                         }));
                     }
@@ -933,23 +981,17 @@ fn simple_line_diff(left: &[String], right: &[String]) -> (Vec<String>, usize, u
 }
 
 pub(crate) fn compare_pdf_bytes(
-    left_bytes: &[u8],
-    right_bytes: &[u8],
-    left_name: &str,
-    right_name: &str,
-    password_a: &str,
-    password_b: &str,
+    left_bytes: Vec<u8>,
+    right_bytes: Vec<u8>,
+    left_name: String,
+    right_name: String,
+    password_a: String,
+    password_b: String,
 ) -> Value {
-    let left_owned = left_bytes.to_vec();
-    let right_owned = right_bytes.to_vec();
-    let lname = left_name.to_string();
-    let rname = right_name.to_string();
-    let pa = password_a.to_string();
-    let pb = password_b.to_string();
     let res = with_pdfium(move |pdfium| {
-        let doc_a = open_pdfium_doc(pdfium, &left_owned, &pa)
+        let doc_a = open_pdfium_doc(pdfium, &left_bytes, &password_a)
             .map_err(|e| format!("Failed opening left PDF: {e}"))?;
-        let doc_b = open_pdfium_doc(pdfium, &right_owned, &pb)
+        let doc_b = open_pdfium_doc(pdfium, &right_bytes, &password_b)
             .map_err(|e| format!("Failed opening right PDF: {e}"))?;
 
         let left_count = doc_a.pages().len() as usize;
@@ -1031,8 +1073,8 @@ pub(crate) fn compare_pdf_bytes(
 
         Ok(json!({
             "success": true,
-            "left_name": lname,
-            "right_name": rname,
+            "left_name": left_name,
+            "right_name": right_name,
             "left_pages": left_count,
             "right_pages": right_count,
             "changed_pages": changed_pages,
@@ -1047,8 +1089,23 @@ pub(crate) fn compare_pdf_bytes(
     }
 }
 
-fn enhance_scan_rgb(img: &DynamicImage) -> RgbImage {
-    let gray = img.to_luma8();
+pub(crate) fn cap_image_dim(img: DynamicImage, max_side: u32) -> DynamicImage {
+    let (w, h) = img.dimensions();
+    let biggest = w.max(h);
+    if biggest <= max_side || biggest == 0 {
+        return img;
+    }
+    let scale = max_side as f64 / biggest as f64;
+    let nw = ((w as f64 * scale).round() as u32).max(1);
+    let nh = ((h as f64 * scale).round() as u32).max(1);
+    img.resize_exact(nw, nh, image::imageops::FilterType::Triangle)
+}
+
+fn enhance_scan_rgb(img: DynamicImage) -> RgbImage {
+    let gray = match img {
+        DynamicImage::ImageLuma8(g) => g,
+        other => other.into_luma8(),
+    };
     let mut hist = [0u64; 256];
     for p in gray.pixels() {
         hist[p[0] as usize] += 1;
@@ -1076,28 +1133,36 @@ fn enhance_scan_rgb(img: &DynamicImage) -> RgbImage {
         }
     }
     let span = (hi as f32 - lo as f32).max(1.0);
-    RgbImage::from_fn(gray.width(), gray.height(), |x, y| {
-        let v = gray.get_pixel(x, y)[0] as f32;
-        let stretched = ((v - lo as f32) / span).clamp(0.0, 1.0);
+    let (gw, gh) = gray.dimensions();
+    let mut out = RgbImage::new(gw, gh);
+    for (dst, src) in out.as_chunks_mut::<3>().0.iter_mut().zip(gray.as_raw().iter()) {
+        let stretched = ((*src as f32 - lo as f32) / span).clamp(0.0, 1.0);
         // Gentle S-curve contrast boost + slight brightening for photographed paper.
         let boosted = ((stretched - 0.5) * 1.45 + 0.53).clamp(0.0, 1.0);
         let c = (boosted * 255.0).round() as u8;
-        Rgb([c, c, c])
-    })
+        dst[0] = c;
+        dst[1] = c;
+        dst[2] = c;
+    }
+    out
 }
 
-fn flatten_rgb_white(img: &DynamicImage) -> RgbImage {
-    let rgba = img.to_rgba8();
-    RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
-        let p = rgba.get_pixel(x, y);
-        let a = p[3] as u32;
+fn flatten_rgb_white(img: DynamicImage) -> RgbImage {
+    let rgba = match img {
+        DynamicImage::ImageRgb8(rgb) => return rgb,
+        DynamicImage::ImageRgba8(a) => a,
+        other => other.into_rgba8(),
+    };
+    let (w, h) = rgba.dimensions();
+    let mut out = RgbImage::new(w, h);
+    for (dst, src) in out.as_chunks_mut::<3>().0.iter_mut().zip(rgba.as_raw().as_chunks::<4>().0) {
+        let a = src[3] as u32;
         let inv = 255 - a;
-        Rgb([
-            ((p[0] as u32 * a + 255 * inv) / 255) as u8,
-            ((p[1] as u32 * a + 255 * inv) / 255) as u8,
-            ((p[2] as u32 * a + 255 * inv) / 255) as u8,
-        ])
-    })
+        dst[0] = ((src[0] as u32 * a + 255 * inv) / 255) as u8;
+        dst[1] = ((src[1] as u32 * a + 255 * inv) / 255) as u8;
+        dst[2] = ((src[2] as u32 * a + 255 * inv) / 255) as u8;
+    }
+    out
 }
 
 fn page_size_pts(page_size: &str, img_w: u32, img_h: u32) -> (f64, f64) {
@@ -1138,11 +1203,11 @@ fn build_images_pdf(
     let mut kids = Vec::with_capacity(entries.len());
 
     for (idx, (_name, raw)) in entries.iter().enumerate() {
-        let img = decode_image_bounded(raw)?;
+        let img = cap_image_dim(decode_image_bounded(raw)?, MAX_SCAN_IMAGE_DIM);
         let rgb = if scan_enhance {
-            enhance_scan_rgb(&img)
+            enhance_scan_rgb(img)
         } else {
-            flatten_rgb_white(&img)
+            flatten_rgb_white(img)
         };
         let (iw, ih) = rgb.dimensions();
         let (pw, ph) = page_size_pts(page_size, iw, ih);
@@ -1225,8 +1290,8 @@ fn invoke_ocr_hook(
     }
 }
 
-fn image_to_png_for_ocr(raw_img: &[u8]) -> Result<(Vec<u8>, RgbImage), String> {
-    let img = decode_image_bounded(raw_img)?;
+fn image_to_png_and_jpeg_for_ocr(raw_img: &[u8]) -> Result<(Vec<u8>, u32, u32, Vec<u8>), String> {
+    let img = cap_image_dim(decode_image_bounded(raw_img)?, MAX_SCAN_IMAGE_DIM);
     let (w, h) = img.dimensions();
     let scaled = if w.max(h) < 1000 && w.max(h) > 0 {
         img.resize_exact(
@@ -1237,12 +1302,17 @@ fn image_to_png_for_ocr(raw_img: &[u8]) -> Result<(Vec<u8>, RgbImage), String> {
     } else {
         img
     };
-    let rgb = flatten_rgb_white(&scaled);
-    let png = encode_rgb_png_bytes(rgb.width(), rgb.height(), rgb.as_raw())?;
-    Ok((png, rgb))
+    let rgb = flatten_rgb_white(scaled);
+    let (rw, rh) = rgb.dimensions();
+    let png = encode_rgb_png_bytes(rw, rh, rgb.as_raw())?;
+    let jpeg = encode_jpeg_rgb(&rgb, 88)?;
+    Ok((png, rw, rh, jpeg))
 }
 
-fn build_searchable_ocr_pdf(pages: &[(String, Option<RgbImage>)]) -> Result<Vec<u8>, String> {
+type OcrPageImage = (u32, u32, Vec<u8>);
+type OcrPageEntry = (String, Option<OcrPageImage>);
+
+fn build_searchable_ocr_pdf(pages: &[OcrPageEntry]) -> Result<Vec<u8>, String> {
     let mut doc = Document::with_version("1.4");
     let pages_id = doc.new_object_id();
     let font_id = doc.add_object(dictionary! {
@@ -1255,9 +1325,8 @@ fn build_searchable_ocr_pdf(pages: &[(String, Option<RgbImage>)]) -> Result<Vec<
     for (idx, (txt, img_opt)) in pages.iter().enumerate() {
         let mut content = String::new();
         let mut xobjects = lopdf::Dictionary::new();
-        let (pw, ph) = if let Some(rgb) = img_opt {
-            let (iw, ih) = rgb.dimensions();
-            let (w, h) = page_size_pts("a4", iw, ih);
+        let (pw, ph) = if let Some((iw, ih, jpeg)) = img_opt {
+            let (w, h) = page_size_pts("a4", *iw, *ih);
             // Invisible selectable OCR text layer behind image (`3 Tr`).
             content.push_str("q BT /F1 10 Tf 3 Tr 28 ");
             content.push_str(&format!("{:.2} Td 12 TL\n", h - 44.0));
@@ -1265,23 +1334,22 @@ fn build_searchable_ocr_pdf(pages: &[(String, Option<RgbImage>)]) -> Result<Vec<
                 content.push_str(&format!("({}) Tj T*\n", pdf_escape_literal(line)));
             }
             content.push_str("ET Q\n");
-            let ratio = ((w - 24.0) / iw.max(1) as f64).min((h - 24.0) / ih.max(1) as f64);
-            let dw = iw as f64 * ratio;
-            let dh = ih as f64 * ratio;
+            let ratio = ((w - 24.0) / (*iw).max(1) as f64).min((h - 24.0) / (*ih).max(1) as f64);
+            let dw = *iw as f64 * ratio;
+            let dh = *ih as f64 * ratio;
             let x = (w - dw) / 2.0;
             let y = (h - dh) / 2.0;
-            let jpeg = encode_jpeg_rgb(rgb, 90)?;
             let img_id = doc.add_object(Stream::new(
                 dictionary! {
                     "Type" => "XObject",
                     "Subtype" => "Image",
-                    "Width" => iw as i64,
-                    "Height" => ih as i64,
+                    "Width" => *iw as i64,
+                    "Height" => *ih as i64,
                     "ColorSpace" => "DeviceRGB",
                     "BitsPerComponent" => 8,
                     "Filter" => "DCTDecode",
                 },
-                jpeg,
+                jpeg.clone(),
             ));
             let im_name = format!("Im{}", idx + 1);
             xobjects.set(im_name.as_bytes(), img_id);
@@ -1350,7 +1418,7 @@ fn xml_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn write_minimal_docx(path: &Path, pages: &[(String, Option<RgbImage>)]) -> Result<(), String> {
+fn write_minimal_docx(path: &Path, pages: &[OcrPageEntry]) -> Result<(), String> {
     let file = File::create(path).map_err(|e| format!("Failed creating DOCX: {e}"))?;
     let mut zw = ZipWriter::new(BufWriter::new(file));
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
@@ -1407,6 +1475,7 @@ fn write_minimal_docx(path: &Path, pages: &[(String, Option<RgbImage>)]) -> Resu
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_ocr_core(
     config_home: &Path,
     converted_dir: &Path,
@@ -1415,6 +1484,7 @@ pub(crate) fn run_ocr_core(
     content: &[u8],
     output_format: &str,
     output_name: &str,
+    password: &str,
 ) -> Result<Value, String> {
     let ext = Path::new(source_name)
         .extension()
@@ -1430,20 +1500,30 @@ pub(crate) fn run_ocr_core(
     let default_stem = format!("{}_ocr", safe_source_stem(source_name, "ocr"));
     let (out_filename, dest) = safe_output_path(converted_dir, output_name, &default_stem, resolved_fmt)?;
 
-    let mut page_texts: Vec<(String, Option<RgbImage>)> = Vec::new();
+    let mut page_texts: Vec<OcrPageEntry> = Vec::new();
     let mut used_mlkit = false;
 
     if ext == "pdf" {
-        let pdf_owned = content.to_vec();
-        let cfg_owned = config_home.to_path_buf();
-        let hook_owned = hook.clone();
-        let (extracted_pages, did_mlkit) = with_pdfium(move |pdfium| {
-            let doc = open_pdfium_doc(pdfium, &pdf_owned, "")
+        let shared_pdf = Arc::new(content.to_vec());
+        let pwd_arc = Arc::new(password.to_string());
+        let pdf_for_cnt = Arc::clone(&shared_pdf);
+        let pwd_for_cnt = Arc::clone(&pwd_arc);
+        let total = with_pdfium(move |pdfium| {
+            let doc = open_pdfium_doc(pdfium, &pdf_for_cnt, &pwd_for_cnt)
                 .map_err(|e| format!("Failed opening PDF for OCR: {e}"))?;
-            let total = doc.pages().len() as usize;
-            let mut out_pages = Vec::with_capacity(total);
-            let mut mlkit_used = false;
-            for idx in 0..total {
+            Ok(doc.pages().len() as usize)
+        })?;
+        let capped = total.min(MAX_OCR_PAGES);
+        page_texts.reserve(capped);
+
+        for idx in 0..capped {
+            // Render/extract one page at a time and release the PDFium worker BEFORE calling ML Kit
+            // so slow OCR never stalls concurrent viewer/search/thumbnail requests.
+            let pdf_for_pg = Arc::clone(&shared_pdf);
+            let pwd_for_pg = Arc::clone(&pwd_arc);
+            let (native, rendered) = with_pdfium(move |pdfium| {
+                let doc = open_pdfium_doc(pdfium, &pdf_for_pg, &pwd_for_pg)
+                    .map_err(|e| format!("Failed opening PDF for OCR: {e}"))?;
                 let page = doc
                     .pages()
                     .get(idx as u16)
@@ -1454,33 +1534,43 @@ pub(crate) fn run_ocr_core(
                     .map(|t| t.all().trim().to_string())
                     .unwrap_or_default();
                 if native.len() > 25 {
-                    out_pages.push((native, None));
+                    Ok((native, None))
                 } else {
                     let (w, h, rgb) = render_page_rgb(&page, 1.5, 1_800)?;
                     let png = encode_rgb_png_bytes(w, h, &rgb)?;
-                    let ocr_txt = invoke_ocr_hook(&cfg_owned, &hook_owned, &png);
-                    if ocr_txt.is_some() {
-                        mlkit_used = true;
-                    }
-                    let combined = ocr_txt.unwrap_or(native);
-                    let rgb_img = RgbImage::from_raw(w, h, rgb);
-                    out_pages.push((combined, rgb_img));
+                    let jpeg = if let Some(img) = RgbImage::from_raw(w, h, rgb) {
+                        encode_jpeg_rgb(&img, 88)?
+                    } else {
+                        Vec::new()
+                    };
+                    Ok((native, Some((w, h, png, jpeg))))
                 }
+            })?;
+
+            if let Some((w, h, png, jpeg)) = rendered {
+                let ocr_txt = invoke_ocr_hook(config_home, hook, &png);
+                drop(png);
+                if ocr_txt.is_some() {
+                    used_mlkit = true;
+                }
+                let combined = ocr_txt.unwrap_or(native);
+                let img_opt = if jpeg.is_empty() { None } else { Some((w, h, jpeg)) };
+                page_texts.push((combined, img_opt));
+            } else {
+                page_texts.push((native, None));
             }
-            Ok((out_pages, mlkit_used))
-        })?;
-        page_texts = extracted_pages;
-        used_mlkit = did_mlkit;
+        }
     } else if matches!(
         ext.as_str(),
         "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tiff" | "tif" | "gif"
     ) {
-        let (png, rgb) = image_to_png_for_ocr(content)?;
+        let (png, w, h, jpeg) = image_to_png_and_jpeg_for_ocr(content)?;
         let ocr_txt = invoke_ocr_hook(config_home, hook, &png);
+        drop(png);
         if ocr_txt.is_some() {
             used_mlkit = true;
         }
-        page_texts.push((ocr_txt.unwrap_or_default(), Some(rgb)));
+        page_texts.push((ocr_txt.unwrap_or_default(), Some((w, h, jpeg))));
     } else {
         return Err(format!(
             "Unsupported OCR file '.{ext}'. Use PDF, PNG, JPG, WEBP, BMP, or TIFF."
@@ -1549,7 +1639,7 @@ pub async fn pdf_inspect(multipart: Multipart) -> Response {
         return pdf_err_json("Missing PDF file upload.");
     };
     let password = form.field("password").to_string();
-    let out = tokio::task::spawn_blocking(move || inspect_pdf_bytes(&bytes, &password))
+    let out = tokio::task::spawn_blocking(move || inspect_pdf_bytes(bytes, password))
         .await
         .unwrap_or_else(|e| json!({ "success": false, "error": format!("Inspect failed: {e}") }));
     Json(out).into_response()
@@ -1567,7 +1657,7 @@ pub async fn pdf_render_page(multipart: Multipart) -> Response {
     let page_num = form.field_i64("page_num", 1);
     let zoom = form.field_f64("zoom", 1.4);
     let password = form.field("password").to_string();
-    let out = tokio::task::spawn_blocking(move || render_page_bytes(&bytes, page_num, zoom, &password))
+    let out = tokio::task::spawn_blocking(move || render_page_bytes(bytes, page_num, zoom, password))
         .await
         .unwrap_or_else(|e| json!({ "success": false, "error": format!("Render failed: {e}") }));
     Json(out).into_response()
@@ -1584,7 +1674,7 @@ pub async fn pdf_thumbnails(multipart: Multipart) -> Response {
     };
     let max_pages = form.field_i64("max_pages", 40);
     let password = form.field("password").to_string();
-    let out = tokio::task::spawn_blocking(move || render_thumbnails_bytes(&bytes, max_pages, &password))
+    let out = tokio::task::spawn_blocking(move || render_thumbnails_bytes(bytes, max_pages, password))
         .await
         .unwrap_or_else(|e| json!({ "success": false, "error": format!("Thumbnail render failed: {e}") }));
     Json(out).into_response()
@@ -1601,7 +1691,7 @@ pub async fn pdf_search(multipart: Multipart) -> Response {
     };
     let query = form.field("query").to_string();
     let password = form.field("password").to_string();
-    let out = tokio::task::spawn_blocking(move || search_pdf_bytes(&bytes, &query, &password))
+    let out = tokio::task::spawn_blocking(move || search_pdf_bytes(bytes, query, password))
         .await
         .unwrap_or_else(|e| json!({ "success": false, "error": format!("Search failed: {e}") }));
     Json(out).into_response()
@@ -1622,7 +1712,7 @@ pub async fn pdf_compare(multipart: Multipart) -> Response {
     let pwd_a = form.field("password_a").to_string();
     let pwd_b = form.field("password_b").to_string();
     let out = tokio::task::spawn_blocking(move || {
-        compare_pdf_bytes(&bytes_a, &bytes_b, &name_a, &name_b, &pwd_a, &pwd_b)
+        compare_pdf_bytes(bytes_a, bytes_b, name_a, name_b, pwd_a, pwd_b)
     })
     .await
     .unwrap_or_else(|e| json!({ "success": false, "error": format!("Compare failed: {e}") }));
@@ -1692,8 +1782,10 @@ pub async fn pdf_ocr(State(state): State<AppState>, multipart: Multipart) -> Res
     };
     let output_name = form.field("output_name").to_string();
 
+    let password = form.field("password").to_string();
+
     let out = tokio::task::spawn_blocking(move || {
-        run_ocr_core(&config_home, &converted_dir, &hook, &src_name, &bytes, &out_fmt, &output_name)
+        run_ocr_core(&config_home, &converted_dir, &hook, &src_name, &bytes, &out_fmt, &output_name, &password)
     })
     .await
     .unwrap_or_else(|e| Err(format!("OCR failed: {e}")));
@@ -1718,4 +1810,21 @@ pub(crate) fn write_bytes_atomic_via_config(
         fs::copy(&guard.path, dest)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pdfium_worker_survives_panic_and_serves_subsequent_jobs() {
+        let panicked = with_pdfium(|_| -> Result<(), String> {
+            panic!("simulated pdfium panic");
+        });
+        assert!(panicked.is_err());
+        assert!(panicked.unwrap_err().contains("panic"));
+
+        let ok = with_pdfium(|_| Ok(42usize));
+        assert_eq!(ok.unwrap(), 42);
+    }
 }

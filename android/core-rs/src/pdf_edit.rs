@@ -2,9 +2,10 @@
 //! ISO 32000 ECDSA-P256 `/ByteRange` signing/verification, PDF/A standards cleanup, and
 //! guided pipeline endpoints (zero `openssl` / `native-tls` / `cc`).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -19,7 +20,7 @@ use lopdf::content::{Content, Operation};
 use lopdf::encryption::crypt_filters::{Aes256CryptFilter, CryptFilter};
 use lopdf::encryption::{EncryptionState, EncryptionVersion, Permissions};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream, StringFormat};
-use p256::ecdsa::signature::{Signer, Verifier};
+use p256::ecdsa::signature::hazmat::{PrehashSigner, PrehashVerifier};
 use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -29,13 +30,21 @@ use zip::{CompressionMethod, ZipWriter};
 
 use crate::convert_docs_media::decode_image_bounded;
 use crate::pdf_core::{
-    parse_hex_color, parse_pdf_multipart, pdf_err_json, pdf_escape_literal, pdf_state_ctx,
-    run_ocr_core, safe_output_path, safe_source_stem, PdfTempGuard,
+    cap_image_dim, parse_hex_color, parse_pdf_multipart, pdf_err_json, pdf_escape_literal,
+    pdf_state_ctx, run_ocr_core, safe_output_path, safe_source_stem, PdfTempGuard,
 };
 use crate::system::AppState;
 
 const SIG_MAGIC: &[u8] = b"FMSIG1\0";
 const SIG_CONTENTS_HEX_LEN: usize = 2048; // 1024 raw bytes inside `<...>`
+const MAX_MARKUP_ITEMS: usize = 500;
+const MAX_CARDS_COUNT: usize = 500;
+const MAX_NEW_FORM_FIELDS: usize = 64;
+const MAX_PIPELINE_STEPS: usize = 32;
+const MAX_STAMP_DIM: u32 = 4_096;
+const MAX_REDACT_FORM_DEPTH: u8 = 4;
+
+static PIPE_OCR_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn load_doc(pdf_bytes: &[u8], password: &str) -> Result<Document, String> {
     if !password.is_empty() {
@@ -129,7 +138,7 @@ fn page_mediabox(doc: &Document, page_id: ObjectId) -> (f64, f64, f64, f64) {
     let mut cur = Some(page_id);
     while let Some(id) = cur {
         if let Ok(dict) = doc.get_dictionary(id) {
-            if let Ok(mb) = dict.get(b"MediaBox").and_then(|o| o.as_array()) {
+            if let Ok(mb) = dict.get(b"MediaBox").and_then(|o| resolve_obj(doc, o).as_array()) {
                 if mb.len() == 4 {
                     let x0 = obj_f64(&mb[0]).unwrap_or(0.0);
                     let y0 = obj_f64(&mb[1]).unwrap_or(0.0);
@@ -144,6 +153,105 @@ fn page_mediabox(doc: &Document, page_id: ObjectId) -> (f64, f64, f64, f64) {
         }
     }
     (0.0, 0.0, 612.0, 792.0)
+}
+
+fn page_crop_or_mediabox(doc: &Document, page_id: ObjectId) -> (f64, f64, f64, f64) {
+    let mut cur = Some(page_id);
+    while let Some(id) = cur {
+        if let Ok(dict) = doc.get_dictionary(id) {
+            if let Ok(cb) = dict.get(b"CropBox").and_then(|o| resolve_obj(doc, o).as_array()) {
+                if cb.len() == 4 {
+                    let x0 = obj_f64(&cb[0]).unwrap_or(0.0);
+                    let y0 = obj_f64(&cb[1]).unwrap_or(0.0);
+                    let x1 = obj_f64(&cb[2]).unwrap_or(612.0);
+                    let y1 = obj_f64(&cb[3]).unwrap_or(792.0);
+                    return (x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1));
+                }
+            }
+            cur = dict.get(b"Parent").and_then(|o| o.as_reference()).ok();
+        } else {
+            break;
+        }
+    }
+    page_mediabox(doc, page_id)
+}
+
+fn page_rotation(doc: &Document, page_id: ObjectId) -> i64 {
+    let mut cur = Some(page_id);
+    while let Some(id) = cur {
+        if let Ok(dict) = doc.get_dictionary(id) {
+            if let Ok(rot) = dict.get(b"Rotate").and_then(|o| o.as_i64()) {
+                return rot.rem_euclid(360);
+            }
+            cur = dict.get(b"Parent").and_then(|o| o.as_reference()).ok();
+        } else {
+            break;
+        }
+    }
+    0
+}
+
+fn inherited_resources_dict(doc: &Document, page_id: ObjectId) -> Dictionary {
+    let mut cur = Some(page_id);
+    while let Some(id) = cur {
+        if let Ok(dict) = doc.get_dictionary(id) {
+            if let Ok(res_obj) = dict.get(b"Resources") {
+                if let Ok(res_d) = resolve_obj(doc, res_obj).as_dict() {
+                    return res_d.clone();
+                }
+            }
+            cur = dict.get(b"Parent").and_then(|o| o.as_reference()).ok();
+        } else {
+            break;
+        }
+    }
+    Dictionary::new()
+}
+
+/// Converts a top-down percentage rect on a displayed (rotated/cropped) page into
+/// unrotated PDF user-space coordinates `[ux0, uy0, ux1, uy1]`.
+fn display_pct_to_user_rect(
+    doc: &Document,
+    page_id: ObjectId,
+    x_pct: f64,
+    y_pct: f64,
+    w_pct: f64,
+    h_pct: f64,
+) -> (f64, f64, f64, f64) {
+    let (bx0, by0, bx1, by1) = page_crop_or_mediabox(doc, page_id);
+    let bw = (bx1 - bx0).max(1.0);
+    let bh = (by1 - by0).max(1.0);
+    let rot = page_rotation(doc, page_id);
+    let (dw, dh) = if rot == 90 || rot == 270 {
+        (bh, bw)
+    } else {
+        (bw, bh)
+    };
+    let dx0 = (x_pct / 100.0) * dw;
+    let dx1 = ((x_pct + w_pct) / 100.0) * dw;
+    let dy1 = dh - (y_pct / 100.0) * dh;
+    let dy0 = dh - ((y_pct + h_pct) / 100.0) * dh;
+
+    let inv = |dx: f64, dy: f64| -> (f64, f64) {
+        match rot {
+            90 => (bx0 + (bw - dy), by0 + dx),
+            180 => (bx0 + (bw - dx), by0 + (bh - dy)),
+            270 => (bx0 + dy, by0 + (bh - dx)),
+            _ => (bx0 + dx, by0 + dy),
+        }
+    };
+    let corners = [inv(dx0, dy0), inv(dx1, dy0), inv(dx0, dy1), inv(dx1, dy1)];
+    let mut ux0 = f64::INFINITY;
+    let mut uy0 = f64::INFINITY;
+    let mut ux1 = f64::NEG_INFINITY;
+    let mut uy1 = f64::NEG_INFINITY;
+    for (cx, cy) in corners {
+        ux0 = ux0.min(cx);
+        ux1 = ux1.max(cx);
+        uy0 = uy0.min(cy);
+        uy1 = uy1.max(cy);
+    }
+    (ux0, uy0, ux1, uy1)
 }
 
 fn page_size(doc: &Document, page_id: ObjectId) -> (f64, f64) {
@@ -233,6 +341,124 @@ fn inherit_page_attrs(doc: &mut Document, page_id: ObjectId) {
             }
         }
     }
+}
+
+fn collect_refs_no_parent(obj: &Object, queue: &mut VecDeque<ObjectId>, seen: &mut HashSet<ObjectId>) {
+    match obj {
+        Object::Reference(id) => {
+            if seen.insert(*id) {
+                queue.push_back(*id);
+            }
+        }
+        Object::Array(items) => {
+            for item in items {
+                collect_refs_no_parent(item, queue, seen);
+            }
+        }
+        Object::Dictionary(dict) => {
+            for (k, v) in dict.iter() {
+                if k == b"Parent" {
+                    continue;
+                }
+                collect_refs_no_parent(v, queue, seen);
+            }
+        }
+        Object::Stream(stream) => {
+            for (k, v) in stream.dict.iter() {
+                if k == b"Parent" {
+                    continue;
+                }
+                collect_refs_no_parent(v, queue, seen);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Extracts a subset of pages from an already-parsed `Document` by BFS-copying only
+/// reachable objects (avoiding O(N^2) full-document re-parsing in `split-zip`).
+fn extract_pages_subset(
+    src: &Document,
+    src_pages: &[ObjectId],
+    indices: &[usize],
+) -> Result<Document, String> {
+    let mut out = Document::with_version("1.5");
+    let pages_id = out.new_object_id();
+    let mut kids = Vec::with_capacity(indices.len());
+    let mut queue: VecDeque<ObjectId> = VecDeque::new();
+    let mut seen: HashSet<ObjectId> = HashSet::new();
+
+    // Reserve all original IDs safely by offsetting our synthetic root IDs past `src.max_id`.
+    let synth_base = src.max_id.saturating_add(1);
+    let _ = pages_id;
+    let out_pages_id = (synth_base, 0);
+    let out_catalog_id = (synth_base + 1, 0);
+
+    for &idx in indices {
+        let Some(&orig_pid) = src_pages.get(idx) else {
+            continue;
+        };
+        if seen.insert(orig_pid) {
+            queue.push_back(orig_pid);
+        }
+        kids.push(Object::Reference(orig_pid));
+    }
+    if kids.is_empty() {
+        return Err("No valid pages remained for split chunk.".to_string());
+    }
+
+    while let Some(id) = queue.pop_front() {
+        let Ok(obj) = src.get_object(id) else {
+            continue;
+        };
+        collect_refs_no_parent(obj, &mut queue, &mut seen);
+        out.objects.insert(id, obj.clone());
+    }
+
+    for &idx in indices {
+        let Some(&pid) = src_pages.get(idx) else {
+            continue;
+        };
+        // Inherit MediaBox/Resources/Rotate from original ancestor chain before re-parenting.
+        let (x0, y0, x1, y1) = page_mediabox(src, pid);
+        let res = inherited_resources_dict(src, pid);
+        let rot = page_rotation(src, pid);
+        if let Ok(pd) = out.get_dictionary_mut(pid) {
+            pd.set("Parent", out_pages_id);
+            if !pd.has(b"MediaBox") {
+                pd.set(
+                    "MediaBox",
+                    vec![(x0 as f32).into(), (y0 as f32).into(), (x1 as f32).into(), (y1 as f32).into()],
+                );
+            }
+            if !pd.has(b"Resources") && !res.is_empty() {
+                pd.set("Resources", Object::Dictionary(res));
+            }
+            if !pd.has(b"Rotate") && rot != 0 {
+                pd.set("Rotate", rot);
+            }
+        }
+    }
+
+    let count = kids.len();
+    out.objects.insert(
+        out_pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => kids,
+            "Count" => count as i64,
+        }),
+    );
+    out.objects.insert(
+        out_catalog_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => out_pages_id,
+        }),
+    );
+    out.trailer.set("Root", out_catalog_id);
+    out.max_id = synth_base + 1;
+    Ok(out)
 }
 
 type PageSourceSpec<'a> = (&'a [u8], String, Vec<(usize, i32)>);
@@ -522,34 +748,102 @@ fn rects_overlap(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> bool {
     a.0 < b.2 && a.2 > b.0 && a.1 < b.3 && a.3 > b.1
 }
 
-/// Filters overlapping text operators out of a PDF content stream so redacted text
-/// is physically removed from the PDF (not merely painted over).
-fn redact_content_stream(
-    raw_bytes: &[u8],
-    redact_rects: &[(f64, f64, f64, f64)],
-    initial_ctm: [f64; 6],
-) -> (Vec<u8>, bool) {
-    let Ok(content) = Content::decode(raw_bytes) else {
-        return (raw_bytes.to_vec(), false);
+fn collect_cid_fonts(doc: &Document, resources: &Dictionary) -> HashSet<Vec<u8>> {
+    let mut out = HashSet::new();
+    let Ok(font_obj) = resources.get(b"Font") else {
+        return out;
     };
+    let Ok(fonts) = resolve_obj(doc, font_obj).as_dict() else {
+        return out;
+    };
+    for (name, val) in fonts.iter() {
+        let Ok(fd) = resolve_obj(doc, val).as_dict() else {
+            continue;
+        };
+        let is_type0 = fd.get(b"Subtype").and_then(|o| o.as_name()).ok() == Some(b"Type0");
+        let is_identity = matches!(
+            fd.get(b"Encoding").and_then(|o| o.as_name()).ok(),
+            Some(b"Identity-H") | Some(b"Identity-V")
+        );
+        if is_type0 || is_identity || fd.has(b"DescendantFonts") {
+            out.insert(name.clone());
+        }
+    }
+    out
+}
 
-    let identity = [1.0f64, 0.0, 0.0, 1.0, 0.0, 0.0];
-    let mut ctm = initial_ctm;
-    let mut ctm_stack: Vec<([f64; 6], f64, f64)> = Vec::new();
-    let mut font_size = 12.0f64;
-    let mut leading = 0.0f64;
-    let mut tm = identity;
-    let mut tlm = identity;
-    let mut changed = false;
-    let mut out_ops: Vec<Operation> = Vec::with_capacity(content.operations.len());
+fn parse_matrix_6(obj: &Object) -> Option<[f64; 6]> {
+    let arr = obj.as_array().ok()?;
+    if arr.len() != 6 {
+        return None;
+    }
+    Some([
+        obj_f64(&arr[0])?,
+        obj_f64(&arr[1])?,
+        obj_f64(&arr[2])?,
+        obj_f64(&arr[3])?,
+        obj_f64(&arr[4])?,
+        obj_f64(&arr[5])?,
+    ])
+}
 
-    let filter_bytes = |bytes: &[u8], cur_tm: &mut [f64; 6], ctm_now: [f64; 6], fs: f64| -> (Vec<u8>, bool) {
-        let mut kept = Vec::with_capacity(bytes.len());
-        let mut any_dropped = false;
-        let mat = mul_mat(*cur_tm, ctm_now);
-        let mut cursor_x = 0.0f64;
+#[derive(Clone)]
+struct RedactGraphicsState {
+    ctm: [f64; 6],
+    font_size: f64,
+    leading: f64,
+    char_space: f64,
+    word_space: f64,
+    h_scale: f64,
+    font_name: Vec<u8>,
+}
+
+fn filter_text_bytes(
+    bytes: &[u8],
+    is_cid: bool,
+    cur_tm: &mut [f64; 6],
+    gs: &RedactGraphicsState,
+    redact_rects: &[(f64, f64, f64, f64)],
+) -> Result<(Vec<u8>, bool), String> {
+    let mut kept = Vec::with_capacity(bytes.len());
+    let mut any_dropped = false;
+    let mat = mul_mat(*cur_tm, gs.ctm);
+    let scale_x = gs.h_scale / 100.0;
+    let fs = gs.font_size;
+    let mut cursor_x = 0.0f64;
+
+    if is_cid {
+        if !bytes.len().is_multiple_of(2) {
+            // Check conservative full-run bbox before failing closed on malformed/variable-width CID strings.
+            let cw = (bytes.len() as f64) * fs * scale_x;
+            let (px0, py0) = transform_pt(0.0, -0.25 * fs, mat);
+            let (px1, py1) = transform_pt(cw, 0.95 * fs, mat);
+            let run_box = (px0.min(px1), py0.min(py1), px0.max(px1), py0.max(py1));
+            if redact_rects.iter().any(|&r| rects_overlap(run_box, r)) {
+                return Err(
+                    "Redaction cannot safely strip odd-length CIDFont text string.".to_string(),
+                );
+            }
+            cur_tm[4] += cw * cur_tm[0];
+            cur_tm[5] += cw * cur_tm[1];
+            return Ok((bytes.to_vec(), false));
+        }
+        for pair in bytes.as_chunks::<2>().0 {
+            let cw = (fs + gs.char_space) * scale_x;
+            let (px0, py0) = transform_pt(cursor_x, -0.25 * fs, mat);
+            let (px1, py1) = transform_pt(cursor_x + cw, 0.95 * fs, mat);
+            let char_box = (px0.min(px1), py0.min(py1), px0.max(px1), py0.max(py1));
+            if redact_rects.iter().any(|&r| rects_overlap(char_box, r)) {
+                any_dropped = true;
+            } else {
+                kept.extend_from_slice(pair);
+            }
+            cursor_x += cw;
+        }
+    } else {
         for &ch in bytes {
-            let cw = approx_char_width(ch, fs);
+            let extra_w = if ch == b' ' { gs.word_space } else { 0.0 };
+            let cw = (approx_char_width(ch, fs) + gs.char_space + extra_w) * scale_x;
             let (px0, py0) = transform_pt(cursor_x, -0.25 * fs, mat);
             let (px1, py1) = transform_pt(cursor_x + cw, 0.95 * fs, mat);
             let char_box = (px0.min(px1), py0.min(py1), px0.max(px1), py0.max(py1));
@@ -560,22 +854,74 @@ fn redact_content_stream(
             }
             cursor_x += cw;
         }
-        cur_tm[4] += cursor_x * cur_tm[0];
-        cur_tm[5] += cursor_x * cur_tm[1];
-        (kept, any_dropped)
+    }
+    cur_tm[4] += cursor_x * cur_tm[0];
+    cur_tm[5] += cursor_x * cur_tm[1];
+    Ok((kept, any_dropped))
+}
+
+struct RedactOutcome {
+    bytes: Vec<u8>,
+    changed: bool,
+    replaced_xobjects: Vec<(Vec<u8>, ObjectId)>,
+}
+
+/// Filters overlapping text operators out of a PDF content stream (and recursively any
+/// invoked Form XObjects) so redacted text is physically removed. Fails closed (`Err`)
+/// whenever a stream cannot be decoded, re-encoded, or safely redacted.
+fn redact_content_stream(
+    doc: &mut Document,
+    raw_bytes: &[u8],
+    resources: &Dictionary,
+    redact_rects: &[(f64, f64, f64, f64)],
+    initial_ctm: [f64; 6],
+    depth: u8,
+) -> Result<RedactOutcome, String> {
+    if depth > MAX_REDACT_FORM_DEPTH {
+        return Err("Form XObject nesting exceeded safe redaction depth.".to_string());
+    }
+    let content = Content::decode(raw_bytes)
+        .map_err(|e| format!("Failed decoding content stream for redaction: {e}"))?;
+    let cid_fonts = collect_cid_fonts(doc, resources);
+
+    let identity = [1.0f64, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let mut gs = RedactGraphicsState {
+        ctm: initial_ctm,
+        font_size: 12.0,
+        leading: 0.0,
+        char_space: 0.0,
+        word_space: 0.0,
+        h_scale: 100.0,
+        font_name: Vec::new(),
     };
+    let mut gs_stack: Vec<RedactGraphicsState> = Vec::new();
+    let mut tm = identity;
+    let mut tlm = identity;
+    let mut changed = false;
+    let mut replaced_xobjects: Vec<(Vec<u8>, ObjectId)> = Vec::new();
+    let mut out_ops: Vec<Operation> = Vec::with_capacity(content.operations.len());
+
+    let xobj_map: BTreeMap<Vec<u8>, ObjectId> = resources
+        .get(b"XObject")
+        .ok()
+        .map(|x| resolve_obj(doc, x))
+        .and_then(|x| x.as_dict().ok())
+        .map(|xd| {
+            xd.iter()
+                .filter_map(|(k, v)| v.as_reference().ok().map(|id| (k.clone(), id)))
+                .collect()
+        })
+        .unwrap_or_default();
 
     for op in content.operations {
         match op.operator.as_str() {
             "q" => {
-                ctm_stack.push((ctm, font_size, leading));
+                gs_stack.push(gs.clone());
                 out_ops.push(op);
             }
             "Q" => {
-                if let Some((prev_ctm, prev_fs, prev_tl)) = ctm_stack.pop() {
-                    ctm = prev_ctm;
-                    font_size = prev_fs;
-                    leading = prev_tl;
+                if let Some(prev) = gs_stack.pop() {
+                    gs = prev;
                 }
                 out_ops.push(op);
             }
@@ -588,7 +934,7 @@ fn redact_content_stream(
                     obj_f64(&op.operands[4]).unwrap_or(0.0),
                     obj_f64(&op.operands[5]).unwrap_or(0.0),
                 ];
-                ctm = mul_mat(m, ctm);
+                gs.ctm = mul_mat(m, gs.ctm);
                 out_ops.push(op);
             }
             "BT" => {
@@ -597,14 +943,35 @@ fn redact_content_stream(
                 out_ops.push(op);
             }
             "Tf" if op.operands.len() >= 2 => {
+                if let Ok(name) = op.operands[0].as_name() {
+                    gs.font_name = name.to_vec();
+                }
                 if let Some(fs) = obj_f64(&op.operands[1]) {
-                    font_size = fs.abs().max(1.0);
+                    gs.font_size = fs.abs().max(1.0);
+                }
+                out_ops.push(op);
+            }
+            "Tc" if !op.operands.is_empty() => {
+                if let Some(tc) = obj_f64(&op.operands[0]) {
+                    gs.char_space = tc;
+                }
+                out_ops.push(op);
+            }
+            "Tw" if !op.operands.is_empty() => {
+                if let Some(tw) = obj_f64(&op.operands[0]) {
+                    gs.word_space = tw;
+                }
+                out_ops.push(op);
+            }
+            "Tz" if !op.operands.is_empty() => {
+                if let Some(tz) = obj_f64(&op.operands[0]) {
+                    gs.h_scale = tz.max(1.0);
                 }
                 out_ops.push(op);
             }
             "TL" if !op.operands.is_empty() => {
                 if let Some(tl) = obj_f64(&op.operands[0]) {
-                    leading = tl;
+                    gs.leading = tl;
                 }
                 out_ops.push(op);
             }
@@ -624,21 +991,94 @@ fn redact_content_stream(
                 let tx = obj_f64(&op.operands[0]).unwrap_or(0.0);
                 let ty = obj_f64(&op.operands[1]).unwrap_or(0.0);
                 if op.operator == "TD" {
-                    leading = -ty;
+                    gs.leading = -ty;
                 }
                 tlm = mul_mat([1.0, 0.0, 0.0, 1.0, tx, ty], tlm);
                 tm = tlm;
                 out_ops.push(op);
             }
             "T*" => {
-                tlm = mul_mat([1.0, 0.0, 0.0, 1.0, 0.0, -leading], tlm);
+                tlm = mul_mat([1.0, 0.0, 0.0, 1.0, 0.0, -gs.leading], tlm);
                 tm = tlm;
+                out_ops.push(op);
+            }
+            "Do" => {
+                if let Some(Object::Name(xname)) = op.operands.first() {
+                    if let Some(&xid) = xobj_map.get(xname) {
+                        let stream_opt = doc
+                            .get_object(xid)
+                            .ok()
+                            .and_then(|o| o.as_stream().ok())
+                            .filter(|s| {
+                                s.dict.get(b"Subtype").and_then(|n| n.as_name()).ok()
+                                    == Some(b"Form")
+                            })
+                            .cloned();
+                        if let Some(mut form_stream) = stream_opt {
+                            let form_raw = decompress_stream_strict(&form_stream)
+                                .map_err(|e| format!("Failed decompressing Form XObject: {e}"))?;
+                            let form_mat = form_stream
+                                .dict
+                                .get(b"Matrix")
+                                .ok()
+                                .and_then(parse_matrix_6)
+                                .unwrap_or(identity);
+                            let form_ctm = mul_mat(form_mat, gs.ctm);
+                            let form_res = form_stream
+                                .dict
+                                .get(b"Resources")
+                                .ok()
+                                .and_then(|o| resolve_obj(doc, o).as_dict().ok())
+                                .cloned()
+                                .unwrap_or_else(|| resources.clone());
+                            let outcome = redact_content_stream(
+                                doc,
+                                &form_raw,
+                                &form_res,
+                                redact_rects,
+                                form_ctm,
+                                depth + 1,
+                            )?;
+                            if outcome.changed || !outcome.replaced_xobjects.is_empty() {
+                                changed = true;
+                                if outcome.changed {
+                                    form_stream.set_plain_content(outcome.bytes);
+                                    let _ = form_stream.compress();
+                                }
+                                if !outcome.replaced_xobjects.is_empty() {
+                                    let mut updated_res = form_res;
+                                    let mut updated_xobj = updated_res
+                                        .get(b"XObject")
+                                        .ok()
+                                        .and_then(|o| resolve_obj(doc, o).as_dict().ok())
+                                        .cloned()
+                                        .unwrap_or_default();
+                                    for (child_name, child_id) in outcome.replaced_xobjects {
+                                        updated_xobj.set(child_name, Object::Reference(child_id));
+                                    }
+                                    updated_res.set("XObject", Object::Dictionary(updated_xobj));
+                                    form_stream
+                                        .dict
+                                        .set("Resources", Object::Dictionary(updated_res));
+                                }
+                                // Clone Form XObject to a fresh ObjectId so sibling pages stay untouched.
+                                let new_xid = doc.add_object(Object::Stream(form_stream));
+                                let alias = format!("FMRed_{}_{}", depth, replaced_xobjects.len())
+                                    .into_bytes();
+                                replaced_xobjects.push((alias.clone(), new_xid));
+                                out_ops.push(Operation::new("Do", vec![Object::Name(alias)]));
+                                continue;
+                            }
+                        }
+                    }
+                }
                 out_ops.push(op);
             }
             "Tj" => {
                 if let Some(Object::String(bytes, fmt)) = op.operands.first() {
+                    let is_cid = cid_fonts.contains(&gs.font_name);
                     let mut next_tm = tm;
-                    let (kept, dropped) = filter_bytes(bytes, &mut next_tm, ctm, font_size);
+                    let (kept, dropped) = filter_text_bytes(bytes, is_cid, &mut next_tm, &gs, redact_rects)?;
                     if dropped {
                         changed = true;
                         if !kept.is_empty() {
@@ -656,11 +1096,12 @@ fn redact_content_stream(
                 }
             }
             "'" => {
-                tlm = mul_mat([1.0, 0.0, 0.0, 1.0, 0.0, -leading], tlm);
+                tlm = mul_mat([1.0, 0.0, 0.0, 1.0, 0.0, -gs.leading], tlm);
                 tm = tlm;
                 if let Some(Object::String(bytes, fmt)) = op.operands.first() {
+                    let is_cid = cid_fonts.contains(&gs.font_name);
                     let mut next_tm = tm;
-                    let (kept, dropped) = filter_bytes(bytes, &mut next_tm, ctm, font_size);
+                    let (kept, dropped) = filter_text_bytes(bytes, is_cid, &mut next_tm, &gs, redact_rects)?;
                     if dropped {
                         changed = true;
                         out_ops.push(Operation::new("T*", vec![]));
@@ -679,13 +1120,20 @@ fn redact_content_stream(
                 }
             }
             "\"" if op.operands.len() >= 3 => {
-                tlm = mul_mat([1.0, 0.0, 0.0, 1.0, 0.0, -leading], tlm);
+                let aw = obj_f64(&op.operands[0]).unwrap_or(gs.word_space);
+                let ac = obj_f64(&op.operands[1]).unwrap_or(gs.char_space);
+                gs.word_space = aw;
+                gs.char_space = ac;
+                tlm = mul_mat([1.0, 0.0, 0.0, 1.0, 0.0, -gs.leading], tlm);
                 tm = tlm;
                 if let Object::String(bytes, fmt) = &op.operands[2] {
+                    let is_cid = cid_fonts.contains(&gs.font_name);
                     let mut next_tm = tm;
-                    let (kept, dropped) = filter_bytes(bytes, &mut next_tm, ctm, font_size);
+                    let (kept, dropped) = filter_text_bytes(bytes, is_cid, &mut next_tm, &gs, redact_rects)?;
                     if dropped {
                         changed = true;
+                        out_ops.push(Operation::new("Tw", vec![op.operands[0].clone()]));
+                        out_ops.push(Operation::new("Tc", vec![op.operands[1].clone()]));
                         out_ops.push(Operation::new("T*", vec![]));
                         if !kept.is_empty() {
                             out_ops.push(Operation::new(
@@ -703,6 +1151,7 @@ fn redact_content_stream(
             }
             "TJ" => {
                 if let Some(Object::Array(items)) = op.operands.first() {
+                    let is_cid = cid_fonts.contains(&gs.font_name);
                     let mut new_items = Vec::with_capacity(items.len());
                     let mut any_dropped = false;
                     let mut has_text = false;
@@ -710,7 +1159,7 @@ fn redact_content_stream(
                         match item {
                             Object::String(bytes, fmt) => {
                                 let mut next_tm = tm;
-                                let (kept, dropped) = filter_bytes(bytes, &mut next_tm, ctm, font_size);
+                                let (kept, dropped) = filter_text_bytes(bytes, is_cid, &mut next_tm, &gs, redact_rects)?;
                                 tm = next_tm;
                                 if dropped {
                                     any_dropped = true;
@@ -721,13 +1170,13 @@ fn redact_content_stream(
                                 }
                             }
                             Object::Integer(n) => {
-                                let shift = -(*n as f64 / 1000.0) * font_size;
+                                let shift = -(*n as f64 / 1000.0) * gs.font_size * (gs.h_scale / 100.0);
                                 tm[4] += shift * tm[0];
                                 tm[5] += shift * tm[1];
                                 new_items.push(item.clone());
                             }
                             Object::Real(n) => {
-                                let shift = -(*n as f64 / 1000.0) * font_size;
+                                let shift = -(*n as f64 / 1000.0) * gs.font_size * (gs.h_scale / 100.0);
                                 tm[4] += shift * tm[0];
                                 tm[5] += shift * tm[1];
                                 new_items.push(item.clone());
@@ -752,78 +1201,109 @@ fn redact_content_stream(
     }
 
     if !changed {
-        return (raw_bytes.to_vec(), false);
+        return Ok(RedactOutcome {
+            bytes: raw_bytes.to_vec(),
+            changed: false,
+            replaced_xobjects,
+        });
     }
     let encoded = Content { operations: out_ops }
         .encode()
-        .unwrap_or_else(|_| raw_bytes.to_vec());
-    (encoded, true)
+        .map_err(|e| format!("Failed encoding redacted content stream: {e}"))?;
+    Ok(RedactOutcome {
+        bytes: encoded,
+        changed: true,
+        replaced_xobjects,
+    })
 }
 
-fn redact_form_xobjects(
+/// Strictly decompresses a PDF stream without `lopdf`'s silent zlib/deflate error swallowing.
+fn decompress_stream_strict(stream: &Stream) -> Result<Vec<u8>, String> {
+    if !stream.is_compressed() {
+        return Ok(stream.content.clone());
+    }
+    let filters = stream
+        .filters()
+        .map_err(|e| format!("Invalid stream /Filter entry: {e}"))?;
+    if filters == [b"FlateDecode".as_slice()] {
+        use std::io::Read;
+        let mut decoded = Vec::new();
+        flate2::read::ZlibDecoder::new(stream.content.as_slice())
+            .read_to_end(&mut decoded)
+            .map_err(|e| format!("Corrupt FlateDecode stream: {e}"))?;
+        if stream.dict.has(b"DecodeParms") {
+            return stream
+                .decompressed_content()
+                .map_err(|e| format!("Failed applying FlateDecode predictor: {e}"));
+        }
+        return Ok(decoded);
+    }
+    stream
+        .decompressed_content()
+        .map_err(|e| format!("Failed decompressing stream: {e}"))
+}
+
+fn read_page_content_strict(doc: &Document, page_id: ObjectId) -> Result<Vec<u8>, String> {
+    let stream_ids = doc.get_page_contents(page_id);
+    if stream_ids.is_empty() {
+        return Err("Page has /Contents entry that resolved to zero readable streams.".to_string());
+    }
+    let mut out = Vec::new();
+    for cid in stream_ids {
+        let stream = doc
+            .get_object(cid)
+            .and_then(Object::as_stream)
+            .map_err(|e| format!("Failed reading page content stream {cid:?}: {e}"))?;
+        let chunk = decompress_stream_strict(stream)?;
+        if !out.is_empty() && !out.ends_with(b"\n") {
+            out.push(b'\n');
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+fn redact_page(
     doc: &mut Document,
     page_id: ObjectId,
     redact_rects: &[(f64, f64, f64, f64)],
-    depth: u8,
-) {
-    if depth > 4 {
-        return;
-    }
-    let xobj_ids: Vec<ObjectId> = doc
+) -> Result<(), String> {
+    let has_contents = doc
         .get_dictionary(page_id)
-        .ok()
-        .and_then(|d| d.get(b"Resources").ok())
-        .map(|r| resolve_obj(doc, r))
-        .and_then(|r| r.as_dict().ok())
-        .and_then(|rd| rd.get(b"XObject").ok())
-        .map(|x| resolve_obj(doc, x))
-        .and_then(|x| x.as_dict().ok())
-        .map(|xd| {
-            xd.iter()
-                .filter_map(|(_, v)| v.as_reference().ok())
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-    for xid in xobj_ids {
-        let is_form = doc
-            .get_object(xid)
-            .ok()
-            .and_then(|o| o.as_stream().ok())
-            .and_then(|s| s.dict.get(b"Subtype").ok())
-            .and_then(|n| n.as_name().ok())
-            == Some(b"Form");
-        if !is_form {
-            continue;
-        }
-        if let Ok(mut stream) = doc.get_object(xid).and_then(|o| o.as_stream()).cloned() {
-            if let Ok(raw) = stream.decompressed_content() {
-                let (updated, changed) = redact_content_stream(&raw, redact_rects, identity);
-                if changed {
-                    stream.set_plain_content(updated);
-                    let _ = stream.compress();
-                    doc.objects.insert(xid, Object::Stream(stream));
-                }
+        .map(|d| d.has(b"Contents"))
+        .unwrap_or(false);
+    if has_contents {
+        let raw = read_page_content_strict(doc, page_id)?;
+        let res_dict = inherited_resources_dict(doc, page_id);
+        let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        let outcome = redact_content_stream(doc, &raw, &res_dict, redact_rects, identity, 0)?;
+        if !outcome.replaced_xobjects.is_empty() {
+            // Clone page Resources / XObject dict so shared parent or sibling page resources stay intact.
+            let mut page_res = res_dict;
+            let mut xobj_dict = page_res
+                .get(b"XObject")
+                .ok()
+                .and_then(|o| resolve_obj(doc, o).as_dict().ok())
+                .cloned()
+                .unwrap_or_default();
+            for (alias, xid) in outcome.replaced_xobjects {
+                xobj_dict.set(alias, Object::Reference(xid));
+            }
+            page_res.set("XObject", Object::Dictionary(xobj_dict));
+            let new_res_id = doc.add_object(Object::Dictionary(page_res));
+            if let Ok(pd) = doc.get_dictionary_mut(page_id) {
+                pd.set("Resources", new_res_id);
             }
         }
-    }
-}
-
-fn redact_page(doc: &mut Document, page_id: ObjectId, redact_rects: &[(f64, f64, f64, f64)]) {
-    let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-    if let Ok(raw) = doc.get_page_content(page_id) {
-        let (updated, changed) = redact_content_stream(&raw, redact_rects, identity);
-        if changed {
-            let new_cid = doc.add_object(Stream::new(dictionary! {}, updated));
+        if outcome.changed {
+            let new_cid = doc.add_object(Stream::new(dictionary! {}, outcome.bytes));
             if let Ok(pd) = doc.get_dictionary_mut(page_id) {
                 pd.set("Contents", new_cid);
             }
         }
     }
-    redact_form_xobjects(doc, page_id, redact_rects, 0);
 
-    // Draw solid black fill over every redacted box.
+    // Draw solid black fill over every redacted box only after structural stripping succeeded.
     let mut black_ops = String::from("q 0 0 0 rg 0 0 0 RG\n");
     for &(x0, y0, x1, y1) in redact_rects {
         black_ops.push_str(&format!(
@@ -834,6 +1314,7 @@ fn redact_page(doc: &mut Document, page_id: ObjectId, redact_rects: &[(f64, f64,
     }
     black_ops.push_str("Q\n");
     append_page_overlay(doc, page_id, black_ops.into_bytes());
+    Ok(())
 }
 
 fn apply_page_numbers_core(
@@ -915,6 +1396,9 @@ fn apply_markup_core(
     if items.is_empty() {
         return Err("Add at least one highlight, redaction, comment, or stamp first.".to_string());
     }
+    if items.len() > MAX_MARKUP_ITEMS {
+        return Err(format!("Too many markup items (max {MAX_MARKUP_ITEMS})."));
+    }
 
     let mut doc = load_doc(pdf_bytes, password)?;
     let pages: Vec<ObjectId> = doc.get_pages().into_values().collect();
@@ -939,19 +1423,12 @@ fn apply_markup_core(
             .unwrap_or(1)
             .clamp(1, total as u64) as usize;
         if kind == "redact" {
-            let (pw, ph) = page_size(&doc, pages[pg - 1]);
             let x_pct = item.get("x_pct").and_then(Value::as_f64).unwrap_or(10.0).clamp(0.0, 95.0);
             let y_pct = item.get("y_pct").and_then(Value::as_f64).unwrap_or(15.0).clamp(0.0, 95.0);
             let w_pct = item.get("w_pct").and_then(Value::as_f64).unwrap_or(35.0).clamp(2.0, 98.0);
             let h_pct = item.get("h_pct").and_then(Value::as_f64).unwrap_or(6.0).clamp(1.5, 80.0);
-            let x0 = (x_pct / 100.0) * pw;
-            let x1 = ((x_pct + w_pct) / 100.0) * pw;
-            let y1 = ph - (y_pct / 100.0) * ph;
-            let y0 = ph - ((y_pct + h_pct) / 100.0) * ph;
-            redacts_by_pg
-                .entry(pg)
-                .or_default()
-                .push((x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)));
+            let user_rect = display_pct_to_user_rect(&doc, pages[pg - 1], x_pct, y_pct, w_pct, h_pct);
+            redacts_by_pg.entry(pg).or_default().push(user_rect);
         } else {
             overlays_by_pg.entry(pg).or_default().push(item);
         }
@@ -959,7 +1436,7 @@ fn apply_markup_core(
 
     let mut pages_touched = HashSet::new();
     for (pg, rects) in &redacts_by_pg {
-        redact_page(&mut doc, pages[pg - 1], rects);
+        redact_page(&mut doc, pages[pg - 1], rects)?;
         pages_touched.insert(*pg);
     }
 
@@ -1085,6 +1562,9 @@ fn apply_security_meta_core(
         remove_password,
         clean_rewrite,
     } = opts;
+    let was_encrypted = Document::load_mem(pdf_bytes)
+        .map(|d| d.is_encrypted())
+        .unwrap_or(false);
     let mut doc = load_doc(pdf_bytes, current_password)?;
     let page_count = doc.get_pages().len();
 
@@ -1122,8 +1602,16 @@ fn apply_security_meta_core(
         doc.compress();
     }
 
-    let pwd = new_password.trim();
-    if !pwd.is_empty() && !remove_password {
+    let effective_pwd = if remove_password {
+        ""
+    } else if !new_password.trim().is_empty() {
+        new_password.trim()
+    } else if was_encrypted {
+        current_password
+    } else {
+        ""
+    };
+    if !effective_pwd.is_empty() || (was_encrypted && !remove_password) {
         if !doc.trailer.has(b"ID") {
             let id1 = random_bytes::<16>()?;
             let id2 = random_bytes::<16>()?;
@@ -1145,8 +1633,8 @@ fn apply_security_meta_core(
             file_encryption_key: &file_key,
             stream_filter: b"StdCF".to_vec(),
             string_filter: b"StdCF".to_vec(),
-            owner_password: pwd,
-            user_password: pwd,
+            owner_password: effective_pwd,
+            user_password: effective_pwd,
             permissions: Permissions::default(),
         })
         .map_err(|e| format!("Failed building AES-256 encryption state: {e}"))?;
@@ -1162,6 +1650,15 @@ fn apply_security_meta_core(
     Ok((out, page_count))
 }
 
+fn is_js_action_obj(doc: &Document, obj: &Object) -> bool {
+    let Ok(d) = resolve_obj(doc, obj).as_dict() else {
+        return false;
+    };
+    d.has(b"JS")
+        || d.has(b"JavaScript")
+        || d.get(b"S").and_then(|o| o.as_name()).ok() == Some(b"JavaScript")
+}
+
 fn audit_standards_doc(doc: &Document, is_encrypted: bool) -> Value {
     let mut js_count = 0usize;
     let mut embedded_files = 0usize;
@@ -1169,11 +1666,12 @@ fn audit_standards_doc(doc: &Document, is_encrypted: bool) -> Value {
 
     if let Ok(catalog) = doc.catalog() {
         if let Ok(oa) = catalog.get(b"OpenAction") {
-            if let Ok(d) = resolve_obj(doc, oa).as_dict() {
-                if d.has(b"JS") || d.get(b"S").and_then(|o| o.as_name()).ok() == Some(b"JavaScript") {
-                    js_count += 1;
-                }
+            if is_js_action_obj(doc, oa) {
+                js_count += 1;
             }
+        }
+        if catalog.has(b"AA") {
+            js_count += 1;
         }
         if let Ok(names_obj) = catalog.get(b"Names") {
             if let Ok(names_dict) = resolve_obj(doc, names_obj).as_dict() {
@@ -1207,6 +1705,9 @@ fn audit_standards_doc(doc: &Document, is_encrypted: bool) -> Value {
 
     for &page_id in doc.get_pages().values() {
         if let Ok(pd) = doc.get_dictionary(page_id) {
+            if pd.has(b"AA") {
+                js_count += 1;
+            }
             if let Ok(res_obj) = pd.get(b"Resources") {
                 if let Ok(res_d) = resolve_obj(doc, res_obj).as_dict() {
                     if let Ok(f_obj) = res_d.get(b"Font") {
@@ -1225,7 +1726,11 @@ fn audit_standards_doc(doc: &Document, is_encrypted: bool) -> Value {
                             {
                                 embedded_files += 1;
                             }
-                            if ad.has(b"AA") || ad.has(b"JS") || ad.has(b"JavaScript") {
+                            let action_is_js = ad
+                                .get(b"A")
+                                .map(|act| is_js_action_obj(doc, act))
+                                .unwrap_or(false);
+                            if ad.has(b"AA") || ad.has(b"JS") || ad.has(b"JavaScript") || action_is_js {
                                 js_count += 1;
                             }
                         }
@@ -1278,13 +1783,13 @@ fn apply_standards_core(
         .map(|d| d.is_encrypted())
         .unwrap_or(false);
     let mut doc = load_doc(pdf_bytes, password)?;
-    let before = audit_standards_doc(&doc, was_enc && password.is_empty());
+    let before = audit_standards_doc(&doc, was_enc);
 
     if !fix_issues {
         return Ok((before.clone(), before, None));
     }
 
-    // Strip catalog JavaScript / EmbeddedFiles / JS OpenAction.
+    // Strip catalog JavaScript / EmbeddedFiles / AA / direct or indirect JS OpenAction.
     let names_id = doc
         .catalog()
         .ok()
@@ -1301,25 +1806,24 @@ fn apply_standards_core(
         .get(b"Root")
         .and_then(|o| o.as_reference())
         .map_err(|_| "Missing PDF Catalog".to_string())?;
+    let strip_oa = doc
+        .catalog()
+        .ok()
+        .and_then(|c| c.get(b"OpenAction").ok())
+        .map(|oa| is_js_action_obj(&doc, oa))
+        .unwrap_or(false);
     if let Ok(cat) = doc.get_dictionary_mut(cat_id) {
         if let Ok(Object::Dictionary(nd)) = cat.get_mut(b"Names") {
             nd.remove(b"JavaScript");
             nd.remove(b"EmbeddedFiles");
         }
-        let strip_oa = cat
-            .get(b"OpenAction")
-            .ok()
-            .and_then(|o| o.as_dict().ok())
-            .map(|d| {
-                d.has(b"JS") || d.get(b"S").and_then(|o| o.as_name()).ok() == Some(b"JavaScript")
-            })
-            .unwrap_or(false);
         if strip_oa {
             cat.remove(b"OpenAction");
         }
+        cat.remove(b"AA");
     }
 
-    // Strip widget/page JS actions and FileAttachment annotations.
+    // Strip widget/page JS actions (including indirect `/A` JS dicts) and FileAttachment annotations.
     let page_ids: Vec<ObjectId> = doc.get_pages().into_values().collect();
     for pid in page_ids {
         let annot_ids: Vec<ObjectId> = doc
@@ -1342,10 +1846,19 @@ fn apply_standards_core(
             if is_attach {
                 continue;
             }
+            let strip_a = doc
+                .get_dictionary(aid)
+                .ok()
+                .and_then(|ad| ad.get(b"A").ok())
+                .map(|act| is_js_action_obj(&doc, act))
+                .unwrap_or(false);
             if let Ok(ad) = doc.get_dictionary_mut(aid) {
                 ad.remove(b"AA");
                 ad.remove(b"JS");
                 ad.remove(b"JavaScript");
+                if strip_a {
+                    ad.remove(b"A");
+                }
             }
             keep_ids.push(Object::Reference(aid));
         }
@@ -1666,6 +2179,9 @@ fn apply_forms_core(
     if fill_values.is_empty() && new_fields.is_empty() && !flatten {
         return Err("Provide field values to fill or add at least one new form field.".to_string());
     }
+    if new_fields.len() > MAX_NEW_FORM_FIELDS {
+        return Err(format!("Too many new form fields (max {MAX_NEW_FORM_FIELDS})."));
+    }
 
     let mut doc = load_doc(pdf_bytes, password)?;
     let pages: Vec<ObjectId> = doc.get_pages().into_values().collect();
@@ -1977,6 +2493,68 @@ fn utc_pdf_dates() -> (String, String) {
     )
 }
 
+fn write_pdf_object(out: &mut Vec<u8>, obj: &Object) {
+    match obj {
+        Object::Null => out.extend_from_slice(b"null"),
+        Object::Boolean(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
+        Object::Integer(i) => out.extend_from_slice(i.to_string().as_bytes()),
+        Object::Real(f) => out.extend_from_slice(format!("{f}").as_bytes()),
+        Object::Name(n) => {
+            out.push(b'/');
+            for &b in n {
+                if (0x21..=0x7E).contains(&b)
+                    && !matches!(b, b'#' | b'/' | b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'%')
+                {
+                    out.push(b);
+                } else {
+                    out.extend_from_slice(format!("#{b:02X}").as_bytes());
+                }
+            }
+        }
+        Object::String(bytes, StringFormat::Hexadecimal) => {
+            out.push(b'<');
+            out.extend_from_slice(hex::encode_upper(bytes).as_bytes());
+            out.push(b'>');
+        }
+        Object::String(bytes, StringFormat::Literal) => {
+            out.push(b'(');
+            for &b in bytes {
+                match b {
+                    b'\\' => out.extend_from_slice(b"\\\\"),
+                    b'(' => out.extend_from_slice(b"\\("),
+                    b')' => out.extend_from_slice(b"\\)"),
+                    _ => out.push(b),
+                }
+            }
+            out.push(b')');
+        }
+        Object::Array(items) => {
+            out.push(b'[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(b' ');
+                }
+                write_pdf_object(out, item);
+            }
+            out.push(b']');
+        }
+        Object::Dictionary(dict) => {
+            out.extend_from_slice(b"<< ");
+            for (k, v) in dict.iter() {
+                write_pdf_object(out, &Object::Name(k.clone()));
+                out.push(b' ');
+                write_pdf_object(out, v);
+                out.push(b' ');
+            }
+            out.extend_from_slice(b">>");
+        }
+        Object::Reference(id) => {
+            out.extend_from_slice(format!("{} {} R", id.0, id.1).as_bytes());
+        }
+        Object::Stream(_) => out.extend_from_slice(b"null"),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn sign_pdf_core(
     pdf_bytes: &[u8],
@@ -1989,7 +2567,7 @@ fn sign_pdf_core(
     y_pct: f64,
     password: &str,
 ) -> Result<(Vec<u8>, String, String, usize), String> {
-    if pfx_bytes.map(|b| !b.is_empty()).unwrap_or(false) {
+    if pfx_bytes.is_some() {
         return Err(
             "PKCS#12 (.pfx) import is not supported in pure-Rust Android build; omit pfx_file to sign with a local ECDSA P-256 key."
                 .to_string(),
@@ -2043,40 +2621,23 @@ fn sign_pdf_core(
     );
     append_page_overlay(&mut doc, page_id, seal_ops.into_bytes());
 
-    let root_obj = doc
+    let root_id = doc
         .trailer
         .get(b"Root")
         .and_then(|o| o.as_reference())
+        .map_err(|_| "Missing PDF Catalog".to_string())?;
+    let root_obj = root_id.0;
+    let mut catalog_clone = doc
+        .catalog()
         .map_err(|_| "Missing PDF Catalog".to_string())?
-        .0;
-    let pages_obj = doc
-        .catalog()
-        .and_then(|c| c.get(b"Pages"))
-        .and_then(|o| o.as_reference())
-        .map_err(|_| "Missing PDF Pages root".to_string())?
-        .0;
-    let existing_fields: Vec<String> = doc
-        .catalog()
+        .clone();
+    let mut acro_clone = catalog_clone
+        .get(b"AcroForm")
         .ok()
-        .and_then(|c| c.get(b"AcroForm").ok())
-        .map(|o| resolve_obj(&doc, o))
-        .and_then(|o| o.as_dict().ok())
-        .and_then(|ad| ad.get(b"Fields").ok())
-        .and_then(|o| o.as_array().ok())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|i| i.as_reference().ok())
-                .map(|id| format!("{} {} R", id.0, id.1))
-                .collect()
-        })
+        .and_then(|o| resolve_obj(&doc, o).as_dict().ok())
+        .cloned()
         .unwrap_or_default();
-    let meta_ref = doc
-        .catalog()
-        .ok()
-        .and_then(|c| c.get(b"Metadata").ok())
-        .and_then(|o| o.as_reference().ok())
-        .map(|id| format!("/Metadata {} {} R ", id.0, id.1))
-        .unwrap_or_default();
+    let trailer_clone = doc.trailer.clone();
 
     let base_bytes = save_doc_bytes(&mut doc, true)?;
     let prev_xref = find_last_startxref(&base_bytes);
@@ -2084,7 +2645,7 @@ fn sign_pdf_core(
     let sig_obj = next_obj;
     let field_obj = next_obj + 1;
 
-    // 2. Append ISO 32000 `/Type /Sig` incremental update with fixed-width `/ByteRange` + `/Contents`.
+    // 2. Append ISO 32000 `/Type /Sig` incremental update preserving ALL Catalog & Trailer keys.
     let br_placeholder = "0 0000000000 0000000000 0000000000";
     let contents_placeholder = "0".repeat(SIG_CONTENTS_HEX_LEN);
 
@@ -2111,15 +2672,19 @@ fn sign_pdf_core(
     )
     .into_bytes();
 
-    let mut all_fields = existing_fields;
-    all_fields.push(format!("{field_obj} 0 R"));
-    let root_dict_bytes = format!(
-        "{root_obj} 0 obj\n\
-         << /Type /Catalog /Pages {pages_obj} 0 R {meta_ref}\
-         /AcroForm << /Fields [{}] /SigFlags 3 >> >>\nendobj\n",
-        all_fields.join(" ")
-    )
-    .into_bytes();
+    let mut fields_arr = acro_clone
+        .get(b"Fields")
+        .and_then(|o| o.as_array())
+        .cloned()
+        .unwrap_or_default();
+    fields_arr.push(Object::Reference((field_obj, 0)));
+    acro_clone.set("Fields", Object::Array(fields_arr));
+    acro_clone.set("SigFlags", 3);
+    catalog_clone.set("AcroForm", Object::Dictionary(acro_clone));
+
+    let mut root_dict_bytes = format!("{root_obj} 0 obj\n").into_bytes();
+    write_pdf_object(&mut root_dict_bytes, &Object::Dictionary(catalog_clone));
+    root_dict_bytes.extend_from_slice(b"\nendobj\n");
 
     let body_start = base_bytes.len();
     let sig_offset = body_start + 1;
@@ -2134,12 +2699,20 @@ fn sign_pdf_core(
 
     let xref_offset = draft.len();
     let total_size = root_obj.max(field_obj) + 1;
+    let mut incr_trailer = trailer_clone;
+    incr_trailer.set("Size", total_size as i64);
+    incr_trailer.set("Root", Object::Reference(root_id));
+    incr_trailer.set("Prev", prev_xref as i64);
+    let mut trailer_bytes = Vec::new();
+    write_pdf_object(&mut trailer_bytes, &Object::Dictionary(incr_trailer));
+
     let xref = format!(
         "xref\n\
          {root_obj} 1\n{root_offset:010} 00000 n \n\
          {sig_obj} 2\n{sig_offset:010} 00000 n \n{field_offset:010} 00000 n \n\
-         trailer\n<< /Size {total_size} /Root {root_obj} 0 R /Prev {prev_xref} >>\n\
-         startxref\n{xref_offset}\n%%EOF\n"
+         trailer\n{}\n\
+         startxref\n{xref_offset}\n%%EOF\n",
+        String::from_utf8_lossy(&trailer_bytes)
     );
     draft.extend_from_slice(xref.as_bytes());
 
@@ -2162,18 +2735,20 @@ fn sign_pdf_core(
     let br_patched = format!("/ByteRange [{br_values}]");
     draft[br_pos..br_pos + br_patched.len()].copy_from_slice(br_patched.as_bytes());
 
-    // 3. Hash + sign the exact `/ByteRange` slices using pure-Rust ECDSA P-256 + SHA-256.
-    let mut signed_data = Vec::with_capacity(contents_start + tail_len);
-    signed_data.extend_from_slice(&draft[..contents_start]);
-    signed_data.extend_from_slice(&draft[contents_end..]);
+    // 3. Stream the exact `/ByteRange` slices through SHA-256 + ECDSA P-256 prehash sign (zero 100 MiB clone).
+    let mut hasher = Sha256::new();
+    hasher.update(&draft[..contents_start]);
+    hasher.update(&draft[contents_end..]);
+    let digest = hasher.finalize();
 
-    let digest = Sha256::digest(&signed_data);
     let priv_bytes = random_bytes::<32>()?;
     let signing_key = SigningKey::from_bytes((&priv_bytes).into())
         .map_err(|e| format!("Failed generating P-256 signing key: {e}"))?;
     let verifying_key = VerifyingKey::from(&signing_key);
     let pub_sec1 = verifying_key.to_encoded_point(false);
-    let sig: Signature = signing_key.sign(&signed_data);
+    let sig: Signature = signing_key
+        .sign_prehash(&digest)
+        .map_err(|e| format!("ECDSA P-256 prehash signing failed: {e}"))?;
     let sig_der = sig.to_der();
 
     let mut payload = Vec::with_capacity(SIG_MAGIC.len() + 65 + 32 + 2 + sig_der.as_bytes().len());
@@ -2200,31 +2775,53 @@ fn verify_signature_envelope(pdf_bytes: &[u8], br: &[usize], contents_raw: &[u8]
         return false;
     }
     let (a, b, c, d) = (br[0], br[1], br[2], br[3]);
-    if a != 0 || b >= c || c.checked_add(d) != Some(pdf_bytes.len()) || c > pdf_bytes.len() {
+    if a != 0
+        || b == 0
+        || b.checked_add(2).is_none_or(|min_c| min_c > c)
+        || c > pdf_bytes.len()
+        || c.checked_add(d) != Some(pdf_bytes.len())
+    {
         return false;
     }
-    // Payload layout: SIG_MAGIC(7) | pubkey_sec1(65) | sha256(32) | der_len(2) | der_sig(der_len)
+    // Bind the `/ByteRange` gap strictly to `<HEX...>` matching `/Contents` with zero-only padding.
+    if pdf_bytes[b] != b'<' || pdf_bytes[c - 1] != b'>' {
+        return false;
+    }
+    let gap_hex = &pdf_bytes[b + 1..c - 1];
+    if gap_hex.is_empty() || !gap_hex.len().is_multiple_of(2) {
+        return false;
+    }
+    let Ok(gap_bytes) = hex::decode(gap_hex) else {
+        return false;
+    };
+    if gap_bytes != contents_raw {
+        return false;
+    }
+
+    // Payload layout: SIG_MAGIC(7) | pubkey_sec1(65) | sha256(32) | der_len(2) | der_sig(der_len) | 0x00*
     let min_len = SIG_MAGIC.len() + 65 + 32 + 2;
-    if contents_raw.len() < min_len || &contents_raw[..SIG_MAGIC.len()] != SIG_MAGIC {
+    if gap_bytes.len() < min_len || &gap_bytes[..SIG_MAGIC.len()] != SIG_MAGIC {
         return false;
     }
     let mut off = SIG_MAGIC.len();
-    let pub_bytes = &contents_raw[off..off + 65];
+    let pub_bytes = &gap_bytes[off..off + 65];
     off += 65;
-    let expected_digest = &contents_raw[off..off + 32];
+    let expected_digest = &gap_bytes[off..off + 32];
     off += 32;
-    let der_len = u16::from_be_bytes([contents_raw[off], contents_raw[off + 1]]) as usize;
+    let der_len = u16::from_be_bytes([gap_bytes[off], gap_bytes[off + 1]]) as usize;
     off += 2;
-    if contents_raw.len() < off + der_len || der_len == 0 {
+    if gap_bytes.len() < off + der_len || der_len == 0 {
         return false;
     }
-    let sig_der = &contents_raw[off..off + der_len];
+    let sig_der = &gap_bytes[off..off + der_len];
+    if !gap_bytes[off + der_len..].iter().all(|&byte| byte == 0) {
+        return false;
+    }
 
-    let mut signed_data = Vec::with_capacity(b + d);
-    signed_data.extend_from_slice(&pdf_bytes[a..a + b]);
-    signed_data.extend_from_slice(&pdf_bytes[c..c + d]);
-
-    let actual_digest = Sha256::digest(&signed_data);
+    let mut hasher = Sha256::new();
+    hasher.update(&pdf_bytes[a..a + b]);
+    hasher.update(&pdf_bytes[c..c + d]);
+    let actual_digest = hasher.finalize();
     if actual_digest.as_slice().ct_eq(expected_digest).unwrap_u8() != 1 {
         return false;
     }
@@ -2235,7 +2832,7 @@ fn verify_signature_envelope(pdf_bytes: &[u8], br: &[usize], contents_raw: &[u8]
     let Ok(sig) = Signature::from_der(sig_der) else {
         return false;
     };
-    vk.verify(&signed_data, &sig).is_ok()
+    vk.verify_prehash(&actual_digest, &sig).is_ok()
 }
 
 fn inspect_signatures_core(pdf_bytes: &[u8], password: &str) -> Result<Value, String> {
@@ -2485,8 +3082,9 @@ pub async fn pdf_stamp_image(State(state): State<AppState>, multipart: Multipart
     let out = tokio::task::spawn_blocking(move || -> Result<Value, String> {
         let (filename, dest) = safe_output_path(&converted_dir, &output_name, &default_stem, "pdf")?;
         let raw_img = decode_image_or_data_url(img_bytes, &sig_url)?;
-        let decoded = decode_image_bounded(&raw_img)?;
-        let mut rgba = decoded.to_rgba8();
+        let decoded = cap_image_dim(decode_image_bounded(&raw_img)?, MAX_STAMP_DIM);
+        drop(raw_img);
+        let mut rgba = decoded.into_rgba8();
         if remove_white {
             for px in rgba.pixels_mut() {
                 if px[0] >= 228 && px[1] >= 228 && px[2] >= 228 {
@@ -2496,14 +3094,18 @@ pub async fn pdf_stamp_image(State(state): State<AppState>, multipart: Multipart
         }
         let (iw, ih) = rgba.dimensions();
         let aspect = ih.max(1) as f64 / iw.max(1) as f64;
-        let mut rgb_raw = Vec::with_capacity((iw as usize) * (ih as usize) * 3);
-        let mut alpha_raw = Vec::with_capacity((iw as usize) * (ih as usize));
-        for px in rgba.pixels() {
+        let pixel_count = (iw as usize).saturating_mul(ih as usize);
+        let mut rgb_raw = Vec::with_capacity(pixel_count.saturating_mul(3));
+        let mut alpha_raw = Vec::with_capacity(pixel_count);
+        for px in rgba.as_raw().as_chunks::<4>().0 {
             rgb_raw.extend_from_slice(&[px[0], px[1], px[2]]);
             alpha_raw.push(px[3]);
         }
+        drop(rgba);
         let rgb_z = zlib_compress(&rgb_raw)?;
+        drop(rgb_raw);
         let alpha_z = zlib_compress(&alpha_raw)?;
+        drop(alpha_raw);
 
         let mut doc = load_doc(&pdf_bytes, "")?;
         let pages: Vec<ObjectId> = doc.get_pages().into_values().collect();
@@ -2689,6 +3291,9 @@ pub async fn pdf_apply_cards(State(state): State<AppState>, multipart: Multipart
         if cards.is_empty() {
             return Err("Keep at least 1 page card before saving.".to_string());
         }
+        if cards.len() > MAX_CARDS_COUNT {
+            return Err(format!("Too many page cards (max {MAX_CARDS_COUNT})."));
+        }
         let (filename, dest) = safe_output_path(&converted_dir, &output_name, &default_stem, "pdf")?;
         let src_doc = load_doc(&bytes, &password)?;
         let total_src = src_doc.get_pages().len();
@@ -2827,7 +3432,8 @@ pub async fn pdf_split_zip(State(state): State<AppState>, multipart: Multipart) 
     let out = tokio::task::spawn_blocking(move || -> Result<Value, String> {
         let (zip_name, zip_dest) = safe_output_path(&converted_dir, &output_name, &default_zip_stem, "zip")?;
         let src_doc = load_doc(&bytes, &password)?;
-        let total = src_doc.get_pages().len();
+        let src_pages: Vec<ObjectId> = src_doc.get_pages().into_values().collect();
+        let total = src_pages.len();
         if total == 0 {
             return Err("PDF contains zero pages.".to_string());
         }
@@ -2842,8 +3448,8 @@ pub async fn pdf_split_zip(State(state): State<AppState>, multipart: Multipart) 
             let mut start = 0usize;
             while start < total {
                 let end = (start + step).min(total);
-                let plan: Vec<(usize, i32)> = (start..end).map(|i| (i, 0)).collect();
-                let (mut part_doc, _) = build_selected_pages_doc(&[(&bytes, password.clone(), plan)])?;
+                let indices: Vec<usize> = (start..end).collect();
+                let mut part_doc = extract_pages_subset(&src_doc, &src_pages, &indices)?;
                 let part_bytes = save_doc_bytes(&mut part_doc, true)?;
                 let label = if step == 1 {
                     format!("p{:02}", start + 1)
@@ -3134,6 +3740,9 @@ pub async fn pdf_guided_pipeline(State(state): State<AppState>, multipart: Multi
         if steps.is_empty() {
             return Err("Select at least one guided action step.".to_string());
         }
+        if steps.len() > MAX_PIPELINE_STEPS {
+            return Err(format!("Too many pipeline steps (max {MAX_PIPELINE_STEPS})."));
+        }
         let (filename, dest) = safe_output_path(&converted_dir, &output_name, &default_stem, "pdf")?;
         let mut log = Vec::new();
 
@@ -3214,6 +3823,16 @@ pub async fn pdf_guided_pipeline(State(state): State<AppState>, multipart: Multi
                     }
                 }
                 "ocr" => {
+                    let seq = PIPE_OCR_SEQ.fetch_add(1, Ordering::Relaxed);
+                    let unique_stem = format!("pipe_ocr_{}_{}", std::process::id(), seq);
+                    let expected_path = config_home.join(format!("{unique_stem}.pdf"));
+                    struct RemoveOnDrop(std::path::PathBuf);
+                    impl Drop for RemoveOnDrop {
+                        fn drop(&mut self) {
+                            let _ = fs::remove_file(&self.0);
+                        }
+                    }
+                    let _cleanup = RemoveOnDrop(expected_path.clone());
                     let res = run_ocr_core(
                         &config_home,
                         &config_home,
@@ -3221,7 +3840,8 @@ pub async fn pdf_guided_pipeline(State(state): State<AppState>, multipart: Multi
                         &src_name,
                         &working,
                         "pdf",
-                        "pipe_ocr_stage",
+                        &unique_stem,
+                        &cur_pwd,
                     )?;
                     if let Some(tmp_name) = res.get("filename").and_then(Value::as_str) {
                         let tmp_path = config_home.join(tmp_name);
@@ -3229,7 +3849,9 @@ pub async fn pdf_guided_pipeline(State(state): State<AppState>, multipart: Multi
                             working = next;
                             cur_pwd.clear();
                         }
-                        let _ = fs::remove_file(tmp_path);
+                        if tmp_path != expected_path {
+                            let _ = fs::remove_file(tmp_path);
+                        }
                     }
                     log.push("Ran offline OCR".to_string());
                 }

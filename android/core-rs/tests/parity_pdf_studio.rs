@@ -4,6 +4,7 @@ mod common;
 
 use std::io::Cursor;
 
+use lopdf::dictionary;
 use serde_json::json;
 
 fn pdf_form(name: &str, bytes: Vec<u8>) -> reqwest::multipart::Form {
@@ -506,6 +507,427 @@ async fn test_cert_tamper_wrong_password_traversal_and_corrupt_pdf() {
         .await
         .unwrap();
     assert_eq!(r_corrupt_ren["success"], false);
+
+    handle.abort();
+}
+
+/// Builds a 1-page PDF with `/Rotate 90` and searchable text `ROTATED SECRET`.
+fn make_rotated_90_pdf() -> Vec<u8> {
+    let mut doc = lopdf::Document::with_version("1.4");
+    let pages_id = doc.new_object_id();
+    let font_id = doc.add_object(lopdf::dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+    let content_id = doc.add_object(lopdf::Stream::new(
+        lopdf::dictionary! {},
+        b"BT /F1 18 Tf 72 720 Td (ROTATED SECRET) Tj ET".to_vec(),
+    ));
+    let page_id = doc.add_object(lopdf::dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        "Rotate" => 90,
+        "Resources" => lopdf::dictionary! { "Font" => lopdf::dictionary! { "F1" => font_id } },
+        "Contents" => content_id,
+    });
+    doc.objects.insert(
+        pages_id,
+        lopdf::Object::Dictionary(lopdf::dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        }),
+    );
+    let cat_id = doc.add_object(lopdf::dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", cat_id);
+    let mut out = Vec::new();
+    doc.save_to(&mut out).unwrap();
+    out
+}
+
+/// Builds a 1-page PDF whose text `FORM XOBJ SECRET` lives inside a positioned Form XObject
+/// with a non-identity `/Matrix` `[1 0 0 1 120 300]` AND invoking `cm` transform.
+fn make_form_xobject_pdf() -> Vec<u8> {
+    let mut doc = lopdf::Document::with_version("1.4");
+    let pages_id = doc.new_object_id();
+    let font_id = doc.add_object(lopdf::dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+    let form_id = doc.add_object(lopdf::Stream::new(
+        lopdf::dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 300.into(), 60.into()],
+            "Matrix" => vec![1.into(), 0.into(), 0.into(), 1.into(), 120.into(), 300.into()],
+            "Resources" => lopdf::dictionary! { "Font" => lopdf::dictionary! { "F1" => font_id } },
+        },
+        b"BT /F1 16 Tf 10 20 Td (FORM XOBJ SECRET) Tj ET".to_vec(),
+    ));
+    let content_id = doc.add_object(lopdf::Stream::new(
+        lopdf::dictionary! {},
+        b"q 1 0 0 1 50 100 cm /Fm1 Do Q".to_vec(),
+    ));
+    let page_id = doc.add_object(lopdf::dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        "Resources" => lopdf::dictionary! { "XObject" => lopdf::dictionary! { "Fm1" => form_id } },
+        "Contents" => content_id,
+    });
+    doc.objects.insert(
+        pages_id,
+        lopdf::Object::Dictionary(lopdf::dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        }),
+    );
+    let cat_id = doc.add_object(lopdf::dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", cat_id);
+    let mut out = Vec::new();
+    doc.save_to(&mut out).unwrap();
+    out
+}
+
+/// Builds a 1-page PDF with an undecodable/corrupt FlateDecode content stream.
+fn make_undecodable_stream_pdf() -> Vec<u8> {
+    let mut doc = lopdf::Document::with_version("1.4");
+    let pages_id = doc.new_object_id();
+    let content_id = doc.add_object(lopdf::Stream::new(
+        lopdf::dictionary! { "Filter" => "FlateDecode" },
+        b"not-valid-zlib-stream-bytes".to_vec(),
+    ));
+    let page_id = doc.add_object(lopdf::dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        "Contents" => content_id,
+    });
+    doc.objects.insert(
+        pages_id,
+        lopdf::Object::Dictionary(lopdf::dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        }),
+    );
+    let cat_id = doc.add_object(lopdf::dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", cat_id);
+    let mut out = Vec::new();
+    doc.save_to(&mut out).unwrap();
+    out
+}
+
+/// Builds a 1-page PDF with an indirect `/OpenAction` JavaScript dictionary.
+fn make_indirect_js_openaction_pdf() -> Vec<u8> {
+    let mut doc = lopdf::Document::with_version("1.4");
+    let pages_id = doc.new_object_id();
+    let font_id = doc.add_object(lopdf::dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+    let content_id = doc.add_object(lopdf::Stream::new(
+        lopdf::dictionary! {},
+        b"BT /F1 14 Tf 72 720 Td (STANDARDS TEST) Tj ET".to_vec(),
+    ));
+    let page_id = doc.add_object(lopdf::dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        "Resources" => lopdf::dictionary! { "Font" => lopdf::dictionary! { "F1" => font_id } },
+        "Contents" => content_id,
+    });
+    doc.objects.insert(
+        pages_id,
+        lopdf::Object::Dictionary(lopdf::dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        }),
+    );
+    let js_action_id = doc.add_object(lopdf::dictionary! {
+        "S" => "JavaScript",
+        "JS" => lopdf::Object::String(b"app.alert('hi');".to_vec(), lopdf::StringFormat::Literal),
+    });
+    let cat_id = doc.add_object(lopdf::dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+        "OpenAction" => js_action_id,
+    });
+    doc.trailer.set("Root", cat_id);
+    let mut out = Vec::new();
+    doc.save_to(&mut out).unwrap();
+    out
+}
+
+#[tokio::test]
+async fn test_round1_redaction_security_cert_and_standards_regressions() {
+    let (base, tmp, _hooks, handle) = common::spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    // 1. Structural redaction on a 90°-rotated page removes text completely.
+    let rot_pdf = make_rotated_90_pdf();
+    let srch_rot: serde_json::Value = client
+        .post(format!("{base}/api/pdf/search"))
+        .multipart(pdf_form("rot.pdf", rot_pdf.clone()).text("query", "ROTATED SECRET"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!srch_rot["matches"].as_array().unwrap().is_empty(), "expected search hit on rotated page");
+    let hit = &srch_rot["matches"][0];
+    let rot_items = json!([{
+        "kind": "redact",
+        "page": hit["page"],
+        "x_pct": (hit["x_pct"].as_f64().unwrap() - 1.5).max(0.0),
+        "y_pct": (hit["y_pct"].as_f64().unwrap() - 1.5).max(0.0),
+        "w_pct": hit["w_pct"].as_f64().unwrap() + 3.0,
+        "h_pct": hit["h_pct"].as_f64().unwrap() + 3.0,
+    }]);
+    let red_rot_resp: serde_json::Value = client
+        .post(format!("{base}/api/pdf/markup"))
+        .multipart(pdf_form("rot.pdf", rot_pdf).text("items_json", rot_items.to_string()))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(red_rot_resp["success"], true);
+    let red_rot_bytes = dl_converted(&client, &base, red_rot_resp["filename"].as_str().unwrap()).await;
+    let srch_rot_after: serde_json::Value = client
+        .post(format!("{base}/api/pdf/search"))
+        .multipart(pdf_form("rot_after.pdf", red_rot_bytes).text("query", "ROTATED SECRET"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(srch_rot_after["matches"].as_array().unwrap().len(), 0);
+
+    // 2. Structural redaction inside a Form XObject with non-identity /Matrix removes text completely.
+    let form_pdf = make_form_xobject_pdf();
+    let srch_form: serde_json::Value = client
+        .post(format!("{base}/api/pdf/search"))
+        .multipart(pdf_form("form.pdf", form_pdf.clone()).text("query", "FORM XOBJ SECRET"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!srch_form["matches"].as_array().unwrap().is_empty(), "expected search hit in Form XObject");
+    let fhit = &srch_form["matches"][0];
+    let form_items = json!([{
+        "kind": "redact",
+        "page": fhit["page"],
+        "x_pct": (fhit["x_pct"].as_f64().unwrap() - 1.5).max(0.0),
+        "y_pct": (fhit["y_pct"].as_f64().unwrap() - 1.5).max(0.0),
+        "w_pct": fhit["w_pct"].as_f64().unwrap() + 3.0,
+        "h_pct": fhit["h_pct"].as_f64().unwrap() + 3.0,
+    }]);
+    let red_form_resp: serde_json::Value = client
+        .post(format!("{base}/api/pdf/markup"))
+        .multipart(pdf_form("form.pdf", form_pdf).text("items_json", form_items.to_string()))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(red_form_resp["success"], true, "form redact failed: {red_form_resp}");
+    let red_form_bytes = dl_converted(&client, &base, red_form_resp["filename"].as_str().unwrap()).await;
+    let srch_form_after: serde_json::Value = client
+        .post(format!("{base}/api/pdf/search"))
+        .multipart(pdf_form("form_after.pdf", red_form_bytes).text("query", "FORM XOBJ SECRET"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(srch_form_after["matches"].as_array().unwrap().len(), 0);
+
+    // 3. Redaction fails closed on undecodable content stream (does NOT write output PDF).
+    let bad_stream = make_undecodable_stream_pdf();
+    let bad_red_resp: serde_json::Value = client
+        .post(format!("{base}/api/pdf/markup"))
+        .multipart(
+            pdf_form("bad.pdf", bad_stream)
+                .text("items_json", r#"[{"kind":"redact","page":1,"x_pct":5,"y_pct":5,"w_pct":50,"h_pct":20}]"#)
+                .text("output_name", "should_not_exist"),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(bad_red_resp["success"], false);
+    assert!(!tmp.path().join("converted").join("should_not_exist.pdf").exists());
+
+    // 4. security-meta preserves encryption on metadata-only edit, and remove_password=true unlocks cleanly.
+    let base_pdf = common::make_text_pdf(&["PAGE ONE", "PAGE TWO"]);
+    let enc_resp: serde_json::Value = client
+        .post(format!("{base}/api/pdf/security-meta"))
+        .multipart(pdf_form("doc.pdf", base_pdf).text("new_password", "vaultpw").text("title", "Original"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let enc_bytes = dl_converted(&client, &base, enc_resp["filename"].as_str().unwrap()).await;
+
+    let meta_only_resp: serde_json::Value = client
+        .post(format!("{base}/api/pdf/security-meta"))
+        .multipart(
+            pdf_form("enc.pdf", enc_bytes.clone())
+                .text("current_password", "vaultpw")
+                .text("title", "Updated Title"),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(meta_only_resp["success"], true);
+    let still_enc = dl_converted(&client, &base, meta_only_resp["filename"].as_str().unwrap()).await;
+
+    let locked_again: serde_json::Value = client
+        .post(format!("{base}/api/pdf/inspect"))
+        .multipart(pdf_form("still.pdf", still_enc.clone()))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(locked_again["encrypted"], true);
+    assert_eq!(locked_again["page_count"], 0);
+
+    let unlocked_again: serde_json::Value = client
+        .post(format!("{base}/api/pdf/inspect"))
+        .multipart(pdf_form("still.pdf", still_enc.clone()).text("password", "vaultpw"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(unlocked_again["page_count"], 2);
+    assert_eq!(unlocked_again["title"], "Updated Title");
+
+    let remove_resp: serde_json::Value = client
+        .post(format!("{base}/api/pdf/security-meta"))
+        .multipart(
+            pdf_form("enc.pdf", still_enc)
+                .text("current_password", "vaultpw")
+                .text("remove_password", "true"),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(remove_resp["success"], true);
+    let plain_bytes = dl_converted(&client, &base, remove_resp["filename"].as_str().unwrap()).await;
+    let plain_insp: serde_json::Value = client
+        .post(format!("{base}/api/pdf/inspect"))
+        .multipart(pdf_form("plain.pdf", plain_bytes))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(plain_insp["encrypted"], false);
+    assert_eq!(plain_insp["page_count"], 2);
+
+    // 5. cert/sign rejects 0-byte pfx_file; cert/inspect rejects altered byte inside /ByteRange hex gap.
+    let zero_pfx_resp: serde_json::Value = client
+        .post(format!("{base}/api/pdf/cert/sign"))
+        .multipart(
+            pdf_form("doc.pdf", common::make_text_pdf(&["SIGN ME"]))
+                .part("pfx_file", reqwest::multipart::Part::bytes(vec![]).file_name("empty.pfx")),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(zero_pfx_resp["success"], false);
+
+    let ok_sign: serde_json::Value = client
+        .post(format!("{base}/api/pdf/cert/sign"))
+        .multipart(pdf_form("doc.pdf", common::make_text_pdf(&["SIGN ME"])).text("signer_name", "Gap Test"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ok_sign["success"], true);
+    let mut gap_tampered = dl_converted(&client, &base, ok_sign["filename"].as_str().unwrap()).await;
+    let key = b"/Contents <";
+    let cpos = gap_tampered.windows(key.len()).position(|w| w == key).unwrap() + key.len();
+    // Flip a hex character in the trailing zero-padding inside `[b..c]` (outside signed ByteRange!).
+    gap_tampered[cpos + 1500] = b'F';
+    let gap_insp: serde_json::Value = client
+        .post(format!("{base}/api/pdf/cert/inspect"))
+        .multipart(pdf_form("gap.pdf", gap_tampered))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(gap_insp["count"], 1);
+    assert_eq!(gap_insp["signatures"][0]["intact"], false);
+
+    // 6. standards strips indirect /OpenAction JS and reports before.encryption_free=false when unlocked with password.
+    let js_pdf = make_indirect_js_openaction_pdf();
+    let enc_js_resp: serde_json::Value = client
+        .post(format!("{base}/api/pdf/security-meta"))
+        .multipart(pdf_form("js.pdf", js_pdf).text("new_password", "stdpw"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let enc_js_bytes = dl_converted(&client, &base, enc_js_resp["filename"].as_str().unwrap()).await;
+    let std_resp: serde_json::Value = client
+        .post(format!("{base}/api/pdf/standards"))
+        .multipart(
+            pdf_form("js_enc.pdf", enc_js_bytes)
+                .text("password", "stdpw")
+                .text("fix_issues", "true"),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(std_resp["success"], true);
+    assert_eq!(std_resp["before"]["encryption_free"], false);
+    assert_eq!(std_resp["before"]["js_free"], false);
+    assert!(std_resp["before"]["js_count"].as_u64().unwrap() >= 1);
+    assert_eq!(std_resp["after"]["encryption_free"], true);
+    assert_eq!(std_resp["after"]["js_free"], true);
+    assert_eq!(std_resp["after"]["compliant"], true);
 
     handle.abort();
 }
