@@ -189,6 +189,15 @@ class AndroidBridgeUnitTest {
     }
 
     @Test
+    fun splashHideDelayClampsToRemainingMinDuration() {
+        assertEquals(1800L, MainActivity.computeSplashHideDelayMs(0L, 1800L))
+        assertEquals(1200L, MainActivity.computeSplashHideDelayMs(600L, 1800L))
+        assertEquals(0L, MainActivity.computeSplashHideDelayMs(1800L, 1800L))
+        assertEquals(0L, MainActivity.computeSplashHideDelayMs(2400L, 1800L))
+        assertEquals(1800L, MainActivity.computeSplashHideDelayMs(-50L, 1800L))
+    }
+
+    @Test
     fun privateLanHostCheckAllowsLoopbackAndRfc1918AndRejectsPublic() {
         assertTrue(ShareCastBridge.isPrivateLanHost("127.0.0.1"))
         assertTrue(ShareCastBridge.isPrivateLanHost("localhost"))
@@ -370,6 +379,32 @@ class AndroidBridgeUnitTest {
         assertEquals("OCR:/tmp/scan.png", CoreBridge.runOfflineOcr("/tmp/scan.png"))
         CoreBridge.registerOcrHandler(null)
         assertEquals("", CoreBridge.runOfflineOcr("/tmp/scan.png"))
+    }
+
+    @Test
+    fun localMediaBridgeValidatesIdsAndCoreBridgeDefaultsSafely() {
+        assertTrue(LocalMediaBridge.isValidFolderId("v_123456"))
+        assertTrue(LocalMediaBridge.isValidFolderId("a_-1739773001"))
+        assertFalse(LocalMediaBridge.isValidFolderId("x_123"))
+        assertFalse(LocalMediaBridge.isValidFolderId("v_../123"))
+        assertFalse(LocalMediaBridge.isValidFolderId("v_"))
+
+        assertTrue(LocalMediaBridge.isValidItemId("v_42"))
+        assertTrue(LocalMediaBridge.isValidItemId("a_9001"))
+        assertFalse(LocalMediaBridge.isValidItemId("v_-1"))
+        assertFalse(LocalMediaBridge.isValidItemId("v_1;drop"))
+        assertFalse(LocalMediaBridge.isValidItemId("../etc/passwd"))
+
+        CoreBridge.clearKeepAwakeListeners()
+        assertEquals(
+            """{"supported":false,"permission_required":false,"folders":[]}""",
+            CoreBridge.listLocalMediaFolders(),
+        )
+        assertEquals(
+            """{"folder_id":"","folder_name":"","items":[]}""",
+            CoreBridge.listLocalMediaFolderItems("v_1"),
+        )
+        assertEquals(-1, CoreBridge.openLocalMediaFd("v_1"))
     }
 
     private class InMemoryAssetSource(

@@ -6,4 +6,5 @@
     <string name="streaming_notif_title">FastMojoApp Streaming Active</string>
     <string name="streaming_notif_text">Local server and projector keep-awake are active</string>
     <string name="streaming_action_stop">Stop Streaming</string>
+    <string name="splash_tagline">Media · Converter · Vault</string>
 </resources>

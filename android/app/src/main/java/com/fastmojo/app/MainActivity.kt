@@ -6,9 +6,17 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
@@ -21,6 +29,11 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -74,7 +87,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var webView: WebView
+    private lateinit var splashOverlay: FrameLayout
     private lateinit var blobTransferManager: ShareCastBridge.BlobTransferManager
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var splashShownAtMs: Long = 0L
+    private var splashDismissScheduled = false
+    private var splashDismissed = false
+    private val splashFallbackRunnable = Runnable { dismissSplashOverlay() }
+    private val splashHardCapRunnable = Runnable { dismissSplashOverlay() }
 
     private val ioExecutor = Executors.newCachedThreadPool()
     private val blobExecutor = Executors.newSingleThreadExecutor()
@@ -123,6 +144,10 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission(),
     ) { /* Foreground notification remains functional when granted or falls back gracefully. */ }
 
+    private val localMediaPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { /* Web UI refreshes /api/media/local-folders when the user taps Refresh or re-opens Folders. */ }
+
     private val storagePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -163,25 +188,57 @@ class MainActivity : AppCompatActivity() {
 
         CoreBridge.setUiAttached(true)
         blobTransferManager = ShareCastBridge.BlobTransferManager(File(cacheDir, "blob_downloads"))
-        webView = WebView(this)
-        setContentView(webView)
-        // Android 15 (targetSdk 35) enforces edge-to-edge; pad WebView for system bars, cutout, and IME.
-        ViewCompat.setOnApplyWindowInsetsListener(webView) { view, insets ->
+        val bgColor = ContextCompat.getColor(this, R.color.fastmojo_bg)
+        val rootLayout = FrameLayout(this).apply {
+            setBackgroundColor(bgColor)
+        }
+        webView = WebView(this).apply {
+            // Paint WebView dark immediately so it never flashes white while core boots / WASM loads.
+            setBackgroundColor(bgColor)
+        }
+        rootLayout.addView(
+            webView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        splashOverlay = buildSplashOverlay(bgColor)
+        rootLayout.addView(
+            splashOverlay,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        setContentView(rootLayout)
+        splashShownAtMs = SystemClock.elapsedRealtime()
+        mainHandler.postDelayed(splashHardCapRunnable, SPLASH_MAX_DURATION_MS)
+        // Android 15 (targetSdk 35) enforces edge-to-edge; pad WebView for system bars, cutout, and IME
+        // while keeping the branded splash overlay full-bleed dark.
+        ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { _, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or
                     WindowInsetsCompat.Type.displayCutout() or
                     WindowInsetsCompat.Type.ime(),
             )
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            webView.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
-        ViewCompat.requestApplyInsets(webView)
+        ViewCompat.requestApplyInsets(rootLayout)
         configureWebView()
         registerBackNavigation()
         requestNotificationPermissionIfNeeded()
 
         CoreBridge.registerKeepAwakeListener(keepAwakeListener)
         PdfOcrBridge.attach(applicationContext)
+        LocalMediaBridge.attach(applicationContext) {
+            runOnUiThread {
+                if (!isDestroyed && !isFinishing) {
+                    localMediaPermissionLauncher.launch(LocalMediaBridge.requiredPermissions())
+                }
+            }
+        }
         bootLocalCoreAndLoad()
     }
 
@@ -194,6 +251,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
+        if (::splashOverlay.isInitialized) {
+            splashOverlay.animate().cancel()
+        }
         CoreBridge.unregisterKeepAwakeListener(keepAwakeListener)
         fileUploadCallback?.onReceiveValue(null)
         fileUploadCallback = null
@@ -214,6 +275,7 @@ class MainActivity : AppCompatActivity() {
             CoreBridge.setUiAttached(false)
             if (!CoreBridge.isKeepAwakeActive) {
                 PdfOcrBridge.detach()
+                LocalMediaBridge.detach()
                 StreamingService.setKeepAwake(applicationContext, false)
                 CoreBridge.stopLocalServer()
             }
@@ -255,6 +317,7 @@ class MainActivity : AppCompatActivity() {
                 super.onPageFinished(view, url)
                 if (isTrustedPageUrl(url, serverPort)) {
                     injectNativeWebShims()
+                    scheduleSplashFallback(SPLASH_PAGE_FALLBACK_MS)
                 }
             }
         }
@@ -346,6 +409,9 @@ class MainActivity : AppCompatActivity() {
     private fun handleNativeWebMessage(rawJson: String) {
         val msg = runCatching { JSONObject(rawJson) }.getOrNull() ?: return
         when (msg.optString("type")) {
+            "app_ready" -> {
+                runOnUiThread { markAppReadyForSplashDismiss() }
+            }
             "share" -> {
                 val title = msg.optString("title", "")
                 val text = msg.optString("text", "")
@@ -676,6 +742,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 runOnUiThread {
                     if (!isDestroyed && !isFinishing) {
+                        dismissSplashOverlay()
                         Toast.makeText(
                             this,
                             "Failed to start local FastMojo core",
@@ -685,6 +752,96 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun buildSplashOverlay(bgColor: Int): FrameLayout {
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            val logo = ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_launcher_foreground)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                contentDescription = getString(R.string.app_name)
+            }
+            addView(logo, LinearLayout.LayoutParams(dp(220), dp(220)))
+
+            val tagline = TextView(this@MainActivity).apply {
+                text = getString(R.string.splash_tagline)
+                textSize = 13f
+                setTextColor(Color.parseColor("#94A3B8"))
+                gravity = Gravity.CENTER
+            }
+            addView(
+                tagline,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(4) },
+            )
+
+            val spinner = ProgressBar(this@MainActivity).apply {
+                isIndeterminate = true
+                indeterminateTintList = ColorStateList.valueOf(
+                    ContextCompat.getColor(this@MainActivity, R.color.fastmojo_accent),
+                )
+            }
+            addView(
+                spinner,
+                LinearLayout.LayoutParams(dp(24), dp(24)).apply { topMargin = dp(20) },
+            )
+        }
+
+        return FrameLayout(this).apply {
+            setBackgroundColor(bgColor)
+            isClickable = true
+            isFocusable = true
+            addView(
+                column,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER,
+                ),
+            )
+        }
+    }
+
+    private fun scheduleSplashFallback(delayMs: Long) {
+        if (splashDismissed || splashDismissScheduled) return
+        mainHandler.removeCallbacks(splashFallbackRunnable)
+        mainHandler.postDelayed(splashFallbackRunnable, delayMs)
+    }
+
+    private fun markAppReadyForSplashDismiss() {
+        if (splashDismissed || splashDismissScheduled || isDestroyed || isFinishing) return
+        splashDismissScheduled = true
+        mainHandler.removeCallbacks(splashFallbackRunnable)
+        mainHandler.removeCallbacks(splashHardCapRunnable)
+        val elapsed = SystemClock.elapsedRealtime() - splashShownAtMs
+        val remaining = computeSplashHideDelayMs(elapsed, SPLASH_MIN_DURATION_MS)
+        if (remaining <= 0L) {
+            dismissSplashOverlay()
+        } else {
+            mainHandler.postDelayed({ dismissSplashOverlay() }, remaining)
+        }
+    }
+
+    private fun dismissSplashOverlay() {
+        if (splashDismissed || isDestroyed || isFinishing) return
+        splashDismissed = true
+        mainHandler.removeCallbacks(splashFallbackRunnable)
+        mainHandler.removeCallbacks(splashHardCapRunnable)
+        if (!::splashOverlay.isInitialized) return
+        splashOverlay.animate()
+            .alpha(0f)
+            .setDuration(260L)
+            .withEndAction {
+                splashOverlay.visibility = View.GONE
+            }
+            .start()
     }
 
     private fun registerBackNavigation() {
@@ -713,6 +870,16 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         internal const val NATIVE_BRIDGE_NAME = "FastMojoNative"
+        internal const val SPLASH_MIN_DURATION_MS = 1800L
+        internal const val SPLASH_PAGE_FALLBACK_MS = 4500L
+        internal const val SPLASH_MAX_DURATION_MS = 8000L
+
+        /** Computes remaining splash dwell time so launch feels intentional without exceeding [minDurationMs]. */
+        internal fun computeSplashHideDelayMs(elapsedMs: Long, minDurationMs: Long): Long {
+            val safeElapsed = elapsedMs.coerceAtLeast(0L)
+            val safeMin = minDurationMs.coerceAtLeast(0L)
+            return (safeMin - safeElapsed).coerceAtLeast(0L)
+        }
 
         /** Checks whether `(scheme, host, port)` matches the active local FastMojo origin. */
         internal fun isTrustedOrigin(

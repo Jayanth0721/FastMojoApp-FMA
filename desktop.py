@@ -92,6 +92,7 @@ def main() -> None:
             min_size=(960, 640),
             resizable=True,
             text_select=True,
+            background_color="#0B0F19",
         )
         webview.start(debug=False)
     except Exception as exc:

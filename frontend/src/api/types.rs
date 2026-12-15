@@ -903,3 +903,55 @@ pub struct UpdateCheckResponse {
     #[serde(default)]
     pub checked_ok: bool,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocalMediaFolder {
+    pub id: String,
+    pub name: String,
+    pub count: usize,
+    #[serde(default)]
+    pub total_size: u64,
+    #[serde(default)]
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocalMediaFoldersResponse {
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(default)]
+    pub permission_required: bool,
+    #[serde(default)]
+    pub folders: Vec<LocalMediaFolder>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocalFolderItem {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(default)]
+    pub duration: Option<f64>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    #[serde(default)]
+    pub modified: Option<f64>,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocalFolderItemsResponse {
+    #[serde(default)]
+    pub folder_id: String,
+    #[serde(default)]
+    pub folder_name: String,
+    #[serde(default)]
+    pub items: Vec<LocalFolderItem>,
+}

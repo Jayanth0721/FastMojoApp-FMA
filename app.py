@@ -4,7 +4,7 @@ import os
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.config import (
@@ -166,9 +166,53 @@ def serve_spa(full_path: str):
 
     index_file = DIOXUS_WEB_DIR / "index.html"
     if index_file.exists():
-        return FileResponse(index_file)
+        try:
+            html = index_file.read_text(encoding="utf-8")
+            return HTMLResponse(_inject_boot_splash(html))
+        except OSError:
+            return FileResponse(index_file)
 
     raise HTTPException(status_code=404, detail="SPA entrypoint not found")
+
+
+_BOOT_SPLASH_STYLE = (
+    "<style id=\"fma-boot-bg\">"
+    "html,body{background:#0B0F19;color:#F8FAFC;margin:0;height:100%}"
+    "#fma-boot-splash{position:fixed;inset:0;display:flex;flex-direction:column;"
+    "align-items:center;justify-content:center;gap:14px;background:#0B0F19;"
+    "font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}"
+    "#fma-boot-splash img{width:112px;height:112px;border-radius:26px;"
+    "object-fit:cover;box-shadow:0 14px 40px rgba(0,0,0,.55)}"
+    "#fma-boot-splash .fma-boot-title{font-size:20px;font-weight:700;letter-spacing:-.02em;color:#F8FAFC}"
+    "#fma-boot-splash .fma-boot-sub{font-size:13px;color:#94A3B8}"
+    "#fma-boot-splash .fma-boot-bar{width:96px;height:3px;border-radius:999px;"
+    "background:rgba(255,255,255,.12);overflow:hidden;margin-top:4px}"
+    "#fma-boot-splash .fma-boot-bar>i{display:block;width:45%;height:100%;"
+    "background:#6366F1;border-radius:999px;animation:fmaBoot 1.1s ease-in-out infinite}"
+    "@keyframes fmaBoot{0%{transform:translateX(-110%)}100%{transform:translateX(260%)}}"
+    "@media (prefers-reduced-motion:reduce){#fma-boot-splash .fma-boot-bar>i{animation:none;width:100%;opacity:.55}}"
+    "</style>"
+)
+_BOOT_SPLASH_MARKUP = (
+    "<div id=\"main\">"
+    "<div id=\"fma-boot-splash\" role=\"status\" aria-label=\"Loading FastMojoApp\">"
+    "<img src=\"/assets/logo.jpeg\" alt=\"FastMojoApp\">"
+    "<div class=\"fma-boot-title\">FastMojoApp</div>"
+    "<div class=\"fma-boot-sub\">Media &middot; Converter &middot; Vault</div>"
+    "<div class=\"fma-boot-bar\"><i></i></div>"
+    "</div></div>"
+)
+
+
+def _inject_boot_splash(html: str) -> str:
+    """Inject a dark branded splash into empty Dioxus index.html so startup never flashes white."""
+    if "id=\"fma-boot-bg\"" in html:
+        return html
+    if "</head>" in html:
+        html = html.replace("</head>", f"{_BOOT_SPLASH_STYLE}</head>", 1)
+    if "<div id=\"main\"></div>" in html:
+        html = html.replace("<div id=\"main\"></div>", _BOOT_SPLASH_MARKUP, 1)
+    return html
 
 
 if __name__ == "__main__":

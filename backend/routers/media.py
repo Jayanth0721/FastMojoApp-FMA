@@ -8,12 +8,16 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from backend.services.media import (
+    add_local_media_root,
     build_media_response,
     delete_media_file,
+    list_local_media_folder_items,
+    list_local_media_folders,
     list_media_files,
     probe_audio_tracks,
     rename_media_file,
     save_uploaded_media,
+    stream_local_media_item,
     trim_media_clip,
 )
 from backend.services.party import (
@@ -82,6 +86,41 @@ async def upload_media(files: list[UploadFile] = File(...)) -> dict:
 @router.get("/api/media/list")
 def list_media() -> dict:
     return list_media_files()
+
+
+@router.get("/api/media/local-folders")
+def api_list_local_folders(request: Request) -> dict[str, Any]:
+    if _is_remote_locked(request):
+        raise HTTPException(status_code=403, detail="Local folders are only accessible on this device.")
+    return list_local_media_folders()
+
+
+@router.post("/api/media/local-folders/request-permission")
+def api_request_local_media_permission(request: Request) -> dict[str, Any]:
+    if _is_remote_locked(request):
+        raise HTTPException(status_code=403, detail="Local folders are only accessible on this device.")
+    return {"supported": True, "requested": False}
+
+
+@router.post("/api/media/local-folders/add-root")
+def api_add_local_media_root(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    if _is_remote_locked(request):
+        raise HTTPException(status_code=403, detail="Local folders are only accessible on this device.")
+    return add_local_media_root(str(payload.get("path", "")))
+
+
+@router.get("/api/media/local-folders/{folder_id}")
+def api_list_local_folder_items(folder_id: str, request: Request) -> dict[str, Any]:
+    if _is_remote_locked(request):
+        raise HTTPException(status_code=403, detail="Local folders are only accessible on this device.")
+    return list_local_media_folder_items(folder_id)
+
+
+@router.get("/api/media/local-stream/{item_id}")
+def api_stream_local_media_item(item_id: str, request: Request):
+    if _is_remote_locked(request):
+        raise HTTPException(status_code=403, detail="Local media streaming is only accessible on this device.")
+    return stream_local_media_item(item_id, request)
 
 
 @router.get("/api/media/tracks/{filename}")

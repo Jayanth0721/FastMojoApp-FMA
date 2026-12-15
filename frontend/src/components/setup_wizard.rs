@@ -317,7 +317,9 @@ pub fn SetupWizardModal() -> Element {
                             }
                         } else {
                             button {
-                                class: "btn-ghost sm",
+                                class: "btn-ghost sm setup-skip-btn",
+                                r#type: "button",
+                                aria_label: "Use current project folder and skip setup",
                                 onclick: {
                                     let api = api.clone();
                                     let req_root = clean_root.clone();
@@ -346,7 +348,7 @@ pub fn SetupWizardModal() -> Element {
                                         });
                                     }
                                 },
-                                "Use Current Project Folder & Skip"
+                                "Skip (Use Default)"
                             }
                         }
                     }

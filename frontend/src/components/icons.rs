@@ -75,6 +75,11 @@ pub enum IconKind {
     SkipForward,
     Cast,
     Scissors,
+    Headphones,
+    MoreVertical,
+    ChevronDown,
+    ChevronUp,
+    Minus,
 }
 
 #[component]
@@ -419,6 +424,25 @@ pub fn Icon(
                     circle { cx: "6", cy: "6", r: "3" }
                     circle { cx: "6", cy: "18", r: "3" }
                     path { d: "M20 4 8.12 15.88M14.47 14.48 20 20M8.12 8.12 12 12" }
+                },
+                IconKind::Headphones => rsx! {
+                    path { d: "M3 14v-2a9 9 0 0 1 18 0v2" }
+                    rect { x: "3", y: "14", width: "4", height: "6", rx: "1.5" }
+                    rect { x: "17", y: "14", width: "4", height: "6", rx: "1.5" }
+                },
+                IconKind::MoreVertical => rsx! {
+                    circle { cx: "12", cy: "5", r: "1.6", fill: "currentColor", stroke: "none" }
+                    circle { cx: "12", cy: "12", r: "1.6", fill: "currentColor", stroke: "none" }
+                    circle { cx: "12", cy: "19", r: "1.6", fill: "currentColor", stroke: "none" }
+                },
+                IconKind::ChevronDown => rsx! {
+                    path { d: "m6 9 6 6 6-6" }
+                },
+                IconKind::ChevronUp => rsx! {
+                    path { d: "m18 15-6-6-6 6" }
+                },
+                IconKind::Minus => rsx! {
+                    path { d: "M5 12h14" }
                 },
             }
         }

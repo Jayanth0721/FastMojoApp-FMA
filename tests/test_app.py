@@ -115,6 +115,9 @@ class FastMojoAppTests(unittest.TestCase):
             resp = self.client.get(route)
             self.assertEqual(resp.status_code, 200)
             self.assertIn("text/html", resp.headers.get("content-type", ""))
+            self.assertIn("id=\"fma-boot-bg\"", resp.text)
+            self.assertIn("id=\"fma-boot-splash\"", resp.text)
+            self.assertIn("/assets/logo.jpeg", resp.text)
 
         missing_api = self.client.get("/api/nonexistent/route")
         self.assertEqual(missing_api.status_code, 404)

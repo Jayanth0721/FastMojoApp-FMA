@@ -485,3 +485,209 @@ def trim_media_clip(
         "duration": round(e - s, 3),
         "size": out_path.stat().st_size,
     }
+
+
+import hashlib
+import threading
+
+_LOCAL_INDEX_LOCK = threading.Lock()
+_LOCAL_FOLDER_MAP: dict[str, Path] = {}
+_LOCAL_ITEM_MAP: dict[str, tuple[Path, str]] = {}
+_MAX_LOCAL_SCAN_DEPTH = 4
+_MAX_LOCAL_SCAN_FILES = 5000
+_SKIP_SCAN_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".cache", "target"}
+
+
+def _local_token(prefix: str, path: Path) -> str:
+    digest = hashlib.sha256(str(path.resolve()).encode("utf-8", errors="ignore")).hexdigest()[:16]
+    return f"{prefix}_{digest}"
+
+
+def _local_scan_roots() -> list[Path]:
+    from backend.services.storage_db import get_settings
+
+    candidates: list[Path] = []
+    home = Path.home()
+    for name in ("Videos", "Music"):
+        p = home / name
+        if p.is_dir():
+            candidates.append(p)
+    settings = get_settings()
+    extra = settings.get("local_media_roots") or []
+    if isinstance(extra, list):
+        for raw in extra:
+            if isinstance(raw, str) and raw.strip():
+                p = Path(raw.strip())
+                if p.is_dir():
+                    candidates.append(p)
+    deduped: list[Path] = []
+    seen: set[Path] = set()
+    for c in candidates:
+        try:
+            r = c.resolve()
+        except OSError:
+            continue
+        if r not in seen:
+            seen.add(r)
+            deduped.append(r)
+    return deduped
+
+
+def _scan_dir_for_media(
+    root: Path,
+    folder_acc: dict[str, dict[str, Any]],
+    folder_paths: dict[str, Path],
+    file_counter: list[int],
+) -> None:
+    stack: list[tuple[Path, int]] = [(root, 0)]
+    while stack and file_counter[0] < _MAX_LOCAL_SCAN_FILES:
+        current, depth = stack.pop()
+        try:
+            entries = list(current.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if file_counter[0] >= _MAX_LOCAL_SCAN_FILES:
+                break
+            name = entry.name
+            if name.startswith(".") or name in _SKIP_SCAN_DIRS:
+                continue
+            try:
+                if entry.is_symlink():
+                    continue
+                if entry.is_dir():
+                    if depth < _MAX_LOCAL_SCAN_DEPTH:
+                        stack.append((entry, depth + 1))
+                    continue
+                if not entry.is_file():
+                    continue
+                ext = entry.suffix.lower()
+                if ext in VIDEO_EXTENSIONS:
+                    kind = "video"
+                elif ext in AUDIO_EXTENSIONS:
+                    kind = "audio"
+                else:
+                    continue
+                size = entry.stat().st_size
+            except OSError:
+                continue
+            file_counter[0] += 1
+            fid = _local_token("d", current)
+            folder_paths[fid] = current
+            slot = folder_acc.get(fid)
+            if slot is None:
+                folder_acc[fid] = {
+                    "id": fid,
+                    "name": current.name or str(current),
+                    "count": 1,
+                    "total_size": size,
+                    "kind": kind,
+                }
+            else:
+                slot["count"] += 1
+                slot["total_size"] += size
+                if kind == "video":
+                    slot["kind"] = "video"
+
+
+def list_local_media_folders() -> dict[str, Any]:
+    """Scan local media roots (~/Videos, ~/Music, and user-added folders) with opaque IDs."""
+    folder_acc: dict[str, dict[str, Any]] = {}
+    folder_paths: dict[str, Path] = {}
+    counter = [0]
+    for root in _local_scan_roots():
+        _scan_dir_for_media(root, folder_acc, folder_paths, counter)
+    with _LOCAL_INDEX_LOCK:
+        _LOCAL_FOLDER_MAP.clear()
+        _LOCAL_FOLDER_MAP.update(folder_paths)
+    folders = sorted(folder_acc.values(), key=lambda f: f["name"].lower())
+    return {
+        "supported": True,
+        "permission_required": False,
+        "folders": folders,
+    }
+
+
+def list_local_media_folder_items(folder_id: str) -> dict[str, Any]:
+    """Return playable video/audio items inside one previously scanned local folder."""
+    if not re.match(r"^d_[0-9a-f]{16}$", folder_id):
+        raise HTTPException(status_code=400, detail="Invalid folder id")
+    with _LOCAL_INDEX_LOCK:
+        folder_path = _LOCAL_FOLDER_MAP.get(folder_id)
+    if folder_path is None or not folder_path.is_dir():
+        raise HTTPException(status_code=404, detail="Folder not found")
+
+    items: list[dict[str, Any]] = []
+    new_map: dict[str, tuple[Path, str]] = {}
+    try:
+        entries = sorted(folder_path.iterdir(), key=lambda p: p.name.lower())
+    except OSError:
+        entries = []
+    for entry in entries:
+        if entry.name.startswith(".") or not entry.is_file() or entry.is_symlink():
+            continue
+        ext = entry.suffix.lower()
+        if ext in VIDEO_EXTENSIONS:
+            category = "video"
+        elif ext in AUDIO_EXTENSIONS:
+            category = "audio"
+        else:
+            continue
+        try:
+            st = entry.stat()
+        except OSError:
+            continue
+        mime, _ = mimetypes.guess_type(str(entry))
+        mime = mime or ("video/mp4" if category == "video" else "audio/mpeg")
+        item_id = _local_token("f", entry)
+        new_map[item_id] = (entry, mime)
+        items.append({
+            "id": item_id,
+            "name": entry.name,
+            "size": st.st_size,
+            "category": category,
+            "mime": mime,
+            "modified": st.st_mtime,
+            "url": f"/api/media/local-stream/{item_id}",
+        })
+    with _LOCAL_INDEX_LOCK:
+        if len(_LOCAL_ITEM_MAP) > 10000:
+            _LOCAL_ITEM_MAP.clear()
+        _LOCAL_ITEM_MAP.update(new_map)
+    return {
+        "folder_id": folder_id,
+        "folder_name": folder_path.name or str(folder_path),
+        "items": items,
+    }
+
+
+def add_local_media_root(raw_path: str) -> dict[str, Any]:
+    """Persist a user-chosen local folder for Play Local scanning."""
+    from backend.services.storage_db import get_settings, update_settings
+
+    target = Path((raw_path or "").strip())
+    if not raw_path.strip() or not target.is_dir():
+        raise HTTPException(status_code=400, detail="Selected folder does not exist")
+    resolved = str(target.resolve())
+    settings = get_settings()
+    roots = list(settings.get("local_media_roots") or [])
+    if resolved not in roots:
+        roots.append(resolved)
+        update_settings({"local_media_roots": roots})
+    return list_local_media_folders()
+
+
+def stream_local_media_item(item_id: str, request: Request) -> StreamingResponse | FileResponse:
+    """Stream one indexed local media item with HTTP byte-range support (no raw paths)."""
+    if not re.match(r"^f_[0-9a-f]{16}$", item_id):
+        raise HTTPException(status_code=400, detail="Invalid media item id")
+    with _LOCAL_INDEX_LOCK:
+        entry = _LOCAL_ITEM_MAP.get(item_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Local media item not indexed")
+    file_path, media_type = entry
+    if not file_path.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    resp = _serve_file_with_ranges(file_path, media_type, request)
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp

@@ -59,6 +59,25 @@ pub fn start_local_server_with_ocr(
     keep_awake_hook: Option<system::KeepAwakeHook>,
     pdf_ocr_hook: Option<pdf_core::PdfOcrHook>,
 ) -> Result<u16, String> {
+    start_local_server_with_hooks(
+        root_dir,
+        web_dir,
+        preferred_port,
+        keep_awake_hook,
+        pdf_ocr_hook,
+        None,
+    )
+}
+
+/// Starts the embedded Axum server with optional keep-awake, OCR, and local MediaStore hooks.
+pub fn start_local_server_with_hooks(
+    root_dir: PathBuf,
+    web_dir: Option<PathBuf>,
+    preferred_port: u16,
+    keep_awake_hook: Option<system::KeepAwakeHook>,
+    pdf_ocr_hook: Option<pdf_core::PdfOcrHook>,
+    local_media_hook: Option<media::LocalMediaHook>,
+) -> Result<u16, String> {
     let mut guard = slot().lock().map_err(|_| "Server lock poisoned".to_string())?;
     if let Some(existing) = guard.as_ref() {
         return Ok(existing.port);
@@ -67,6 +86,7 @@ pub fn start_local_server_with_ocr(
     let state = system::AppState::new(root_dir, web_dir, keep_awake_hook)
         .map_err(|e| format!("Workspace init error: {e}"))?;
     state.set_pdf_ocr_hook(pdf_ocr_hook);
+    state.set_local_media_hook(local_media_hook);
     let state_for_srv = state.clone();
     let app = server::build_app(state_for_srv);
     let (tx, rx) = oneshot::channel::<()>();
@@ -232,6 +252,127 @@ mod android_jni {
         }))
     }
 
+    /// Builds a `LocalMediaHook` delegating folder browsing and FD opens to `CoreBridge` via JNI.
+    fn build_local_media_hook(env: &JNIEnv, class: &JClass) -> Option<media::LocalMediaHook> {
+        // jni 0.21 JavaVM is not Clone, so share it across hook closures via Arc.
+        let jvm = std::sync::Arc::new(env.get_java_vm().ok()?);
+        let class_ref: GlobalRef = env.new_global_ref(class).ok()?;
+
+        let jvm_f = std::sync::Arc::clone(&jvm);
+        let ref_f = class_ref.clone();
+        let list_folders = std::sync::Arc::new(move || -> String {
+            let Ok(mut guard) = jvm_f.attach_current_thread() else {
+                return r#"{"supported":false,"permission_required":false,"folders":[]}"#.to_string();
+            };
+            let val = match guard.call_static_method(
+                &ref_f,
+                "listLocalMediaFolders",
+                "()Ljava/lang/String;",
+                &[],
+            ) {
+                Ok(v) => v,
+                Err(_) => {
+                    let _ = guard.exception_clear();
+                    return r#"{"supported":false,"permission_required":false,"folders":[]}"#.to_string();
+                }
+            };
+            let Ok(jobj) = val.l() else {
+                let _ = guard.exception_clear();
+                return r#"{"supported":false,"permission_required":false,"folders":[]}"#.to_string();
+            };
+            if jobj.is_null() {
+                return r#"{"supported":false,"permission_required":false,"folders":[]}"#.to_string();
+            }
+            let jstr = JString::from(jobj);
+            let res: Result<String, _> = guard.get_string(&jstr).map(Into::into);
+            res.unwrap_or_else(|_| {
+                let _ = guard.exception_clear();
+                r#"{"supported":false,"permission_required":false,"folders":[]}"#.to_string()
+            })
+        });
+
+        let jvm_i = std::sync::Arc::clone(&jvm);
+        let ref_i = class_ref.clone();
+        let list_items = std::sync::Arc::new(move |folder_id: &str| -> String {
+            let Ok(mut guard) = jvm_i.attach_current_thread() else {
+                return r#"{"folder_id":"","folder_name":"","items":[]}"#.to_string();
+            };
+            let Ok(jfid) = guard.new_string(folder_id) else {
+                let _ = guard.exception_clear();
+                return r#"{"folder_id":"","folder_name":"","items":[]}"#.to_string();
+            };
+            let val = match guard.call_static_method(
+                &ref_i,
+                "listLocalMediaFolderItems",
+                "(Ljava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(&jfid)],
+            ) {
+                Ok(v) => v,
+                Err(_) => {
+                    let _ = guard.exception_clear();
+                    return r#"{"folder_id":"","folder_name":"","items":[]}"#.to_string();
+                }
+            };
+            let Ok(jobj) = val.l() else {
+                let _ = guard.exception_clear();
+                return r#"{"folder_id":"","folder_name":"","items":[]}"#.to_string();
+            };
+            if jobj.is_null() {
+                return r#"{"folder_id":"","folder_name":"","items":[]}"#.to_string();
+            }
+            let jstr = JString::from(jobj);
+            let res: Result<String, _> = guard.get_string(&jstr).map(Into::into);
+            res.unwrap_or_else(|_| {
+                let _ = guard.exception_clear();
+                r#"{"folder_id":"","folder_name":"","items":[]}"#.to_string()
+            })
+        });
+
+        let jvm_fd = std::sync::Arc::clone(&jvm);
+        let ref_fd = class_ref.clone();
+        let open_fd = std::sync::Arc::new(move |item_id: &str| -> i32 {
+            let Ok(mut guard) = jvm_fd.attach_current_thread() else {
+                return -1;
+            };
+            let Ok(jiid) = guard.new_string(item_id) else {
+                let _ = guard.exception_clear();
+                return -1;
+            };
+            match guard.call_static_method(
+                &ref_fd,
+                "openLocalMediaFd",
+                "(Ljava/lang/String;)I",
+                &[JValue::Object(&jiid)],
+            ) {
+                Ok(v) => v.i().unwrap_or(-1),
+                Err(_) => {
+                    let _ = guard.exception_clear();
+                    -1
+                }
+            }
+        });
+
+        let jvm_p = jvm;
+        let ref_p = class_ref;
+        let request_permission = std::sync::Arc::new(move || {
+            if let Ok(mut guard) = jvm_p.attach_current_thread() {
+                if guard
+                    .call_static_method(&ref_p, "requestLocalMediaPermission", "()V", &[])
+                    .is_err()
+                {
+                    let _ = guard.exception_clear();
+                }
+            }
+        });
+
+        Some(media::LocalMediaHook {
+            list_folders,
+            list_items,
+            open_fd,
+            request_permission,
+        })
+    }
+
     #[no_mangle]
     pub extern "system" fn Java_com_fastmojo_app_CoreBridge_startServer(
         mut env: JNIEnv,
@@ -274,7 +415,15 @@ mod android_jni {
         let port_u16 = u16::try_from(preferred_port).unwrap_or(8765);
         let hook = build_keep_awake_hook(&env, &class);
         let ocr_hook = build_pdf_ocr_hook(&env, &class);
-        match start_local_server_with_ocr(PathBuf::from(root), web_opt, port_u16, hook, ocr_hook) {
+        let local_media_hook = build_local_media_hook(&env, &class);
+        match start_local_server_with_hooks(
+            PathBuf::from(root),
+            web_opt,
+            port_u16,
+            hook,
+            ocr_hook,
+            local_media_hook,
+        ) {
             Ok(p) => p as jint,
             Err(_) => -1,
         }

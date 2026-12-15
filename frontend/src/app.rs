@@ -230,6 +230,35 @@ pub fn App() -> Element {
         apply_theme_to_dom(&mode.read());
     });
 
+    // Tell Android WebView host to fade out native splash only after app.css parses and paints.
+    use_effect(move || {
+        spawn(async move {
+            let _ = document::eval(
+                "(function(){ \
+                    if (!window.FastMojoNative) return; \
+                    if (window.__fmaReadySent) return; \
+                    const notify = () => { \
+                        if (window.__fmaReadySent) return; \
+                        window.__fmaReadySent = true; \
+                        requestAnimationFrame(() => requestAnimationFrame(() => { \
+                            try { window.FastMojoNative.postMessage(JSON.stringify({ type: 'app_ready' })); } catch (_) {} \
+                        })); \
+                    }; \
+                    const links = Array.from(document.querySelectorAll('link[rel=\"stylesheet\"]')); \
+                    const pending = links.filter((l) => !l.sheet); \
+                    if (pending.length === 0) { notify(); return; } \
+                    let left = pending.length; \
+                    const done = () => { if (--left <= 0) notify(); }; \
+                    pending.forEach((l) => { \
+                        l.addEventListener('load', done, { once: true }); \
+                        l.addEventListener('error', done, { once: true }); \
+                    }); \
+                    setTimeout(notify, 2000); \
+                })();",
+            );
+        });
+    });
+
     use_effect(move || {
         spawn(async move {
             let _ = document::eval(

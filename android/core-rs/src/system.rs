@@ -54,6 +54,8 @@ pub struct AppStateInner {
     pub parties: crate::party::PartyRegistry,
     pub convert_jobs: crate::convert_docs_media::ConvertJobQueue,
     pub pdf_ocr_hook: RwLock<Option<crate::pdf_core::PdfOcrHook>>,
+    pub local_media_hook: RwLock<Option<crate::media::LocalMediaHook>>,
+    pub local_media_mimes: RwLock<std::collections::HashMap<String, String>>,
 }
 
 impl AppState {
@@ -82,6 +84,8 @@ impl AppState {
                 parties: crate::party::PartyRegistry::new(),
                 convert_jobs: crate::convert_docs_media::ConvertJobQueue::new(),
                 pdf_ocr_hook: RwLock::new(None),
+                local_media_hook: RwLock::new(None),
+                local_media_mimes: RwLock::new(std::collections::HashMap::new()),
             }),
         })
     }
@@ -89,6 +93,13 @@ impl AppState {
     /// Installs or clears the optional native OCR callback (e.g. Android ML Kit JNI bridge).
     pub fn set_pdf_ocr_hook(&self, hook: Option<crate::pdf_core::PdfOcrHook>) {
         if let Ok(mut guard) = self.inner.pdf_ocr_hook.write() {
+            *guard = hook;
+        }
+    }
+
+    /// Installs or clears the optional native local `MediaStore` folders/stream hook.
+    pub fn set_local_media_hook(&self, hook: Option<crate::media::LocalMediaHook>) {
+        if let Ok(mut guard) = self.inner.local_media_hook.write() {
             *guard = hook;
         }
     }

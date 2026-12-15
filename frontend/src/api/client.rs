@@ -1857,6 +1857,83 @@ impl ApiClient {
             .await
             .map_err(|e| format!("JSON parse error: {e}"))
     }
+
+    pub async fn list_local_folders(&self) -> Result<LocalMediaFoldersResponse, String> {
+        let resp = self
+            .client
+            .get(self.url("/api/media/local-folders"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn list_local_folder_items(
+        &self,
+        folder_id: &str,
+    ) -> Result<LocalFolderItemsResponse, String> {
+        let url = self.url(&format!(
+            "/api/media/local-folders/{}",
+            encode_uri_component(folder_id)
+        ));
+        let resp = self
+            .client
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn request_local_media_permission(&self) -> Result<(), String> {
+        let resp = self
+            .client
+            .post(self.url("/api/media/local-folders/request-permission"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        Ok(())
+    }
+
+    pub async fn add_local_media_root(
+        &self,
+        path: &str,
+    ) -> Result<LocalMediaFoldersResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/media/local-folders/add-root"))
+            .json(&serde_json::json!({ "path": path }))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub fn local_stream_url(&self, item_url: &str) -> String {
+        if item_url.starts_with("http://") || item_url.starts_with("https://") {
+            item_url.to_string()
+        } else {
+            self.url(item_url)
+        }
+    }
 }
 
 /// Percent-encode a URI path segment or query value (RFC 3986 unreserved set).

@@ -110,14 +110,32 @@ async fn spa_or_404(State(state): State<AppState>, req: Request) -> Response {
         }
         let index_path = dir.join("index.html");
         if let Ok(html) = tokio::fs::read_to_string(index_path).await {
-            return Html(html).into_response();
+            return Html(inject_boot_bg(html)).into_response();
         }
     } else if is_static_path {
         return (StatusCode::NOT_FOUND, "Asset not found").into_response();
     }
 
-    Html("<!DOCTYPE html><html><body><div id=\"main\">FastMojoApp Android Core</div></body></html>")
-        .into_response()
+    Html(inject_boot_bg(
+        "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"></head><body><div id=\"main\">FastMojoApp Android Core</div></body></html>".to_string(),
+    ))
+    .into_response()
+}
+
+fn inject_boot_bg(html: String) -> String {
+    const BOOT_STYLE: &str = "<style id=\"fma-boot-bg\">html,body{background:#0B0F19;margin:0}</style>";
+    if html.contains("id=\"fma-boot-bg\"") {
+        return html;
+    }
+    if let Some(pos) = html.find("</head>") {
+        let mut out = String::with_capacity(html.len() + BOOT_STYLE.len());
+        out.push_str(&html[..pos]);
+        out.push_str(BOOT_STYLE);
+        out.push_str(&html[pos..]);
+        out
+    } else {
+        html
+    }
 }
 
 fn guess_mime(path: &str) -> &'static str {
@@ -159,6 +177,16 @@ pub fn build_app(state: AppState) -> Router {
             post(media::upload_media).layer(DefaultBodyLimit::disable()),
         )
         .route("/api/media/list", get(media::list_media))
+        .route("/api/media/local-folders", get(media::list_local_folders))
+        .route(
+            "/api/media/local-folders/request-permission",
+            post(media::request_local_media_permission),
+        )
+        .route(
+            "/api/media/local-folders/{folder_id}",
+            get(media::list_local_folder_items),
+        )
+        .route("/api/media/local-stream/{item_id}", get(media::stream_local_media))
         .route("/api/media/tracks/{filename}", get(media::get_media_tracks))
         .route("/uploads/{filename}", get(media::serve_media))
         .route("/api/media/delete/{filename}", delete(media::delete_media))
@@ -258,4 +286,19 @@ pub fn build_app(state: AppState) -> Router {
         .fallback(spa_or_404)
         .layer(middleware::from_fn_with_state(state.clone(), lan_privacy_guard))
         .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::inject_boot_bg;
+
+    #[test]
+    fn inject_boot_bg_adds_dark_style_once() {
+        let raw = "<!DOCTYPE html><html><head><title>App</title></head><body><div id=\"main\"></div></body></html>".to_string();
+        let once = inject_boot_bg(raw);
+        assert!(once.contains("id=\"fma-boot-bg\""));
+        assert!(once.contains("#0B0F19"));
+        let twice = inject_boot_bg(once.clone());
+        assert_eq!(once, twice);
+    }
 }

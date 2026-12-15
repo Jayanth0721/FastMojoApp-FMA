@@ -834,6 +834,7 @@ pub async fn serve_media(
                     (header::ACCEPT_RANGES, "bytes".to_string()),
                     (header::CONTENT_LENGTH, content_length.to_string()),
                     (header::CONTENT_TYPE, media_type.to_string()),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
                 ],
                 Body::from_stream(stream),
             )
@@ -847,10 +848,261 @@ pub async fn serve_media(
                     (header::ACCEPT_RANGES, "bytes".to_string()),
                     (header::CONTENT_LENGTH, file_size.to_string()),
                     (header::CONTENT_TYPE, media_type.to_string()),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
                 ],
                 Body::from_stream(stream),
             )
                 .into_response()
+        }
+    }
+}
+
+/// Platform hook providing device `MediaStore` folder listing and detached read-only FDs.
+#[derive(Clone)]
+pub struct LocalMediaHook {
+    pub list_folders: Arc<dyn Fn() -> String + Send + Sync>,
+    pub list_items: Arc<dyn Fn(&str) -> String + Send + Sync>,
+    pub open_fd: Arc<dyn Fn(&str) -> i32 + Send + Sync>,
+    pub request_permission: Arc<dyn Fn() + Send + Sync>,
+}
+
+fn is_valid_local_folder_id(id: &str) -> bool {
+    let Some((prefix, rest)) = id.split_once('_') else {
+        return false;
+    };
+    if prefix != "v" && prefix != "a" {
+        return false;
+    }
+    let digits = rest.strip_prefix('-').unwrap_or(rest);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_valid_local_item_id(id: &str) -> bool {
+    let Some((prefix, rest)) = id.split_once('_') else {
+        return false;
+    };
+    if prefix != "v" && prefix != "a" {
+        return false;
+    }
+    !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn sanitize_local_media_mime(item_id: &str, raw: Option<&str>) -> &'static str {
+    if let Some(m) = raw {
+        let lower = m.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "video/mp4" => return "video/mp4",
+            "video/x-matroska" => return "video/x-matroska",
+            "video/webm" => return "video/webm",
+            "video/quicktime" => return "video/quicktime",
+            "video/x-msvideo" => return "video/x-msvideo",
+            "video/3gpp" => return "video/3gpp",
+            "audio/mpeg" => return "audio/mpeg",
+            "audio/mp4" => return "audio/mp4",
+            "audio/x-m4a" => return "audio/mp4",
+            "audio/flac" => return "audio/flac",
+            "audio/ogg" => return "audio/ogg",
+            "audio/wav" | "audio/x-wav" => return "audio/wav",
+            "audio/aac" => return "audio/aac",
+            _ => {}
+        }
+    }
+    if item_id.starts_with("a_") {
+        "audio/mpeg"
+    } else {
+        "video/mp4"
+    }
+}
+
+/// Lists device local media folders (`GET /api/media/local-folders`). Loopback-only via middleware.
+pub async fn list_local_folders(State(state): State<AppState>) -> Response {
+    let hook = state
+        .inner
+        .local_media_hook
+        .read()
+        .ok()
+        .and_then(|g| g.clone());
+    let Some(hook) = hook else {
+        return Json(json!({
+            "supported": false,
+            "permission_required": false,
+            "folders": []
+        }))
+        .into_response();
+    };
+    let raw = tokio::task::spawn_blocking(move || (hook.list_folders)())
+        .await
+        .unwrap_or_default();
+    match serde_json::from_str::<Value>(&raw) {
+        Ok(val) => Json(val).into_response(),
+        Err(_) => Json(json!({
+            "supported": false,
+            "permission_required": false,
+            "folders": []
+        }))
+        .into_response(),
+    }
+}
+
+/// Lists items inside one validated local media folder (`GET /api/media/local-folders/{folder_id}`).
+pub async fn list_local_folder_items(
+    State(state): State<AppState>,
+    AxumPath(folder_id): AxumPath<String>,
+) -> Response {
+    if !is_valid_local_folder_id(&folder_id) {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid folder id");
+    }
+    let hook = state
+        .inner
+        .local_media_hook
+        .read()
+        .ok()
+        .and_then(|g| g.clone());
+    let Some(hook) = hook else {
+        return Json(json!({
+            "folder_id": folder_id,
+            "folder_name": "",
+            "items": []
+        }))
+        .into_response();
+    };
+    let fid = folder_id.clone();
+    let raw = tokio::task::spawn_blocking(move || (hook.list_items)(&fid))
+        .await
+        .unwrap_or_default();
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return Json(json!({
+            "folder_id": folder_id,
+            "folder_name": "",
+            "items": []
+        }))
+        .into_response();
+    };
+    if let Some(items) = val.get("items").and_then(|v| v.as_array()) {
+        if let Ok(mut cache) = state.inner.local_media_mimes.write() {
+            if cache.len() > 8_000 {
+                cache.clear();
+            }
+            for item in items {
+                if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                    let mime = sanitize_local_media_mime(
+                        id,
+                        item.get("mime").and_then(|v| v.as_str()),
+                    );
+                    cache.insert(id.to_string(), mime.to_string());
+                }
+            }
+        }
+    }
+    Json(val).into_response()
+}
+
+/// Triggers the Android runtime media permission prompt (`POST /api/media/local-folders/request-permission`).
+pub async fn request_local_media_permission(State(state): State<AppState>) -> Response {
+    let hook = state
+        .inner
+        .local_media_hook
+        .read()
+        .ok()
+        .and_then(|g| g.clone());
+    let Some(hook) = hook else {
+        return Json(json!({ "supported": false, "requested": false })).into_response();
+    };
+    (hook.request_permission)();
+    Json(json!({ "supported": true, "requested": true })).into_response()
+}
+
+/// Streams a local `MediaStore` item via detached read-only FD with HTTP 206 byte ranges
+/// (`GET /api/media/local-stream/{item_id}`). Loopback-only via middleware.
+pub async fn stream_local_media(
+    State(state): State<AppState>,
+    AxumPath(item_id): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_valid_local_item_id(&item_id) {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid media item id");
+    }
+    let hook = state
+        .inner
+        .local_media_hook
+        .read()
+        .ok()
+        .and_then(|g| g.clone());
+    let Some(hook) = hook else {
+        return json_error(StatusCode::NOT_FOUND, "Local media streaming unavailable");
+    };
+    let iid = item_id.clone();
+    let fd = match tokio::task::spawn_blocking(move || (hook.open_fd)(&iid)).await {
+        Ok(fd) if fd >= 0 => fd,
+        _ => return json_error(StatusCode::NOT_FOUND, "Local media item not accessible"),
+    };
+
+    #[cfg(unix)]
+    let mut file = {
+        use std::os::unix::io::FromRawFd;
+        // SAFETY: Kotlin ContentResolver.openFileDescriptor().detachFd() transfers sole FD ownership to Rust.
+        let std_file = unsafe { std::fs::File::from_raw_fd(fd) };
+        tokio::fs::File::from_std(std_file)
+    };
+    #[cfg(not(unix))]
+    {
+        let _ = fd;
+        return json_error(StatusCode::NOT_IMPLEMENTED, "FD streaming requires Android/Unix");
+    }
+
+    #[cfg(unix)]
+    {
+        let file_size = match file.metadata().await {
+            Ok(m) => m.len(),
+            Err(_) => return json_error(StatusCode::NOT_FOUND, "Local media metadata unavailable"),
+        };
+        let cached_mime = state
+            .inner
+            .local_media_mimes
+            .read()
+            .ok()
+            .and_then(|c| c.get(&item_id).cloned());
+        let media_type = sanitize_local_media_mime(&item_id, cached_mime.as_deref());
+        match parse_byte_range(&headers, file_size) {
+            RangeDecision::Unsatisfiable => (
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                [(header::CONTENT_RANGE, format!("bytes */{file_size}"))],
+                Json(json!({ "detail": "Requested range not satisfiable" })),
+            )
+                .into_response(),
+            RangeDecision::Partial { start, end } => {
+                if file.seek(SeekFrom::Start(start)).await.is_err() {
+                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, "File seek failed");
+                }
+                let content_length = end - start + 1;
+                let stream = ReaderStream::with_capacity(file.take(content_length), STREAM_CHUNK_BYTES);
+                (
+                    StatusCode::PARTIAL_CONTENT,
+                    [
+                        (header::CONTENT_RANGE, format!("bytes {start}-{end}/{file_size}")),
+                        (header::ACCEPT_RANGES, "bytes".to_string()),
+                        (header::CONTENT_LENGTH, content_length.to_string()),
+                        (header::CONTENT_TYPE, media_type.to_string()),
+                        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                    ],
+                    Body::from_stream(stream),
+                )
+                    .into_response()
+            }
+            RangeDecision::Full => {
+                let stream = ReaderStream::with_capacity(file, STREAM_CHUNK_BYTES);
+                (
+                    StatusCode::OK,
+                    [
+                        (header::ACCEPT_RANGES, "bytes".to_string()),
+                        (header::CONTENT_LENGTH, file_size.to_string()),
+                        (header::CONTENT_TYPE, media_type.to_string()),
+                        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                    ],
+                    Body::from_stream(stream),
+                )
+                    .into_response()
+            }
         }
     }
 }
@@ -1249,5 +1501,24 @@ mod tests {
             "leftover temp file in .track_cache: {cache_entries:?}"
         );
         assert_eq!(cache_entries.len(), 2);
+    }
+
+    #[test]
+    fn local_media_id_validation_and_mime_allowlist() {
+        assert!(is_valid_local_folder_id("v_12345"));
+        assert!(is_valid_local_folder_id("a_-1739773001"));
+        assert!(!is_valid_local_folder_id("x_123"));
+        assert!(!is_valid_local_folder_id("v_../123"));
+        assert!(!is_valid_local_folder_id("v_"));
+
+        assert!(is_valid_local_item_id("v_999"));
+        assert!(is_valid_local_item_id("a_42"));
+        assert!(!is_valid_local_item_id("v_-5"));
+        assert!(!is_valid_local_item_id("v_1;drop"));
+        assert!(!is_valid_local_item_id("../etc/passwd"));
+
+        assert_eq!(sanitize_local_media_mime("v_1", Some("video/x-matroska")), "video/x-matroska");
+        assert_eq!(sanitize_local_media_mime("v_1", Some("text/html")), "video/mp4");
+        assert_eq!(sanitize_local_media_mime("a_1", Some("application/javascript")), "audio/mpeg");
     }
 }

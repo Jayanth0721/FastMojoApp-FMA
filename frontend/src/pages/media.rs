@@ -1,6 +1,9 @@
 use dioxus::prelude::*;
 
-use crate::api::types::{MediaAudioTrack, NormalStreamEnableResponse, PartyCreateResponse};
+use crate::api::types::{
+    LocalFolderItem, LocalMediaFolder, MediaAudioTrack, NormalStreamEnableResponse,
+    PartyCreateResponse,
+};
 use crate::api::{use_api_client, ApiClient, MediaFile, MediaListResponse};
 use crate::app::{HandoffState, Route};
 use crate::components::blueprint::{BlueprintGraphic, BlueprintKind};
@@ -147,6 +150,17 @@ pub fn Media() -> Element {
     let mut remote_files = use_signal(Vec::<crate::api::types::RemoteFile>::new);
     let mut remote_loading = use_signal(|| false);
     let mut nas_importing = use_signal(|| None::<String>);
+    let mut local_browser_open = use_signal(|| false);
+    let mut local_folders = use_signal(Vec::<LocalMediaFolder>::new);
+    let mut local_folders_loading = use_signal(|| false);
+    let mut local_folders_supported = use_signal(|| true);
+    let mut local_folders_perm_req = use_signal(|| false);
+    let mut local_folders_error = use_signal(|| None::<String>);
+    let mut local_active_folder = use_signal(|| None::<(String, String)>);
+    let mut local_folder_items = use_signal(Vec::<LocalFolderItem>::new);
+    let mut local_items_loading = use_signal(|| false);
+    let mut local_browser_query = use_signal(String::new);
+    let mut local_browser_grid = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
 
     // Modals
@@ -318,8 +332,38 @@ pub fn Media() -> Element {
                     p { "Stream 4K/IMAX local movies directly, customize EQ & subtitles, or browse NAS media." }
                 }
                 div { class: "workspace-hero-actions",
-                    // Action 1: Instant Single Play
-                    label { class: "btn-primary", r#for: "local-video-player-input",
+                    // Action 1: Open Local Folders Browser (Image 4) with single-file fallback
+                    button {
+                        class: "btn-primary",
+                        r#type: "button",
+                        onclick: {
+                            let api = api.clone();
+                            move |_| {
+                                local_browser_open.set(true);
+                                local_active_folder.set(None);
+                                local_folder_items.set(Vec::new());
+                                local_browser_query.set(String::new());
+                                local_folders_loading.set(true);
+                                local_folders_error.set(None);
+                                let api = api.clone();
+                                spawn(async move {
+                                    match api.list_local_folders().await {
+                                        Ok(res) => {
+                                            local_folders_supported.set(res.supported);
+                                            local_folders_perm_req.set(res.permission_required);
+                                            local_folders.set(res.folders);
+                                            local_folders_error.set(None);
+                                        }
+                                        Err(err) => {
+                                            local_folders_supported.set(false);
+                                            local_folders_perm_req.set(false);
+                                            local_folders_error.set(Some(err));
+                                        }
+                                    }
+                                    local_folders_loading.set(false);
+                                });
+                            }
+                        },
                         Icon { kind: IconKind::Play, size: 16 }
                         span { "Play Local" }
                     }
@@ -1187,6 +1231,353 @@ pub fn Media() -> Element {
                 }
             }
 
+            // Image 4: Local Media Folders Browser Modal (Play Local)
+            if local_browser_open() {
+                {
+                    let q_loc = local_browser_query.read().trim().to_lowercase();
+                    let active_f = local_active_folder.read().clone();
+                    let filtered_folders: Vec<LocalMediaFolder> = local_folders
+                        .read()
+                        .iter()
+                        .filter(|f| q_loc.is_empty() || f.name.to_lowercase().contains(&q_loc))
+                        .cloned()
+                        .collect();
+                    let filtered_items: Vec<LocalFolderItem> = local_folder_items
+                        .read()
+                        .iter()
+                        .filter(|it| q_loc.is_empty() || it.name.to_lowercase().contains(&q_loc))
+                        .cloned()
+                        .collect();
+                    let api_refresh = api.clone();
+                    let api_perm = api.clone();
+                    let api_add = api.clone();
+                    let api_folder = api.clone();
+
+                    rsx! {
+                        div {
+                            class: "modal-backdrop lf-backdrop",
+                            role: "dialog",
+                            aria_modal: "true",
+                            aria_label: "Local media folders",
+                            onclick: move |_| local_browser_open.set(false),
+                            div {
+                                class: "lf-shell",
+                                onclick: move |e| e.stop_propagation(),
+                                div { class: "lf-topbar",
+                                    div { class: "lf-topbar-left",
+                                        if active_f.is_some() {
+                                            button {
+                                                class: "mx-icon-btn",
+                                                r#type: "button",
+                                                aria_label: "Back to folders",
+                                                onclick: move |_| {
+                                                    local_active_folder.set(None);
+                                                    local_browser_query.set(String::new());
+                                                },
+                                                Icon { kind: IconKind::ChevronLeft, size: 20 }
+                                            }
+                                        }
+                                        h2 { class: "lf-title",
+                                            if let Some((_, ref fname)) = active_f {
+                                                "{fname}"
+                                            } else {
+                                                "Folders"
+                                            }
+                                        }
+                                    }
+                                    div { class: "lf-topbar-right",
+                                        button {
+                                            class: "mx-icon-btn",
+                                            r#type: "button",
+                                            title: if local_browser_grid() { "List view" } else { "Grid view" },
+                                            aria_label: if local_browser_grid() { "Switch to list view" } else { "Switch to grid view" },
+                                            onclick: move |_| local_browser_grid.set(!local_browser_grid()),
+                                            if local_browser_grid() {
+                                                Icon { kind: IconKind::List, size: 19 }
+                                            } else {
+                                                Icon { kind: IconKind::Grid, size: 19 }
+                                            }
+                                        }
+                                        button {
+                                            class: "mx-icon-btn",
+                                            r#type: "button",
+                                            title: "Refresh folders",
+                                            aria_label: "Refresh local folders",
+                                            onclick: move |_| {
+                                                let api = api_refresh.clone();
+                                                local_folders_loading.set(true);
+                                                local_folders_error.set(None);
+                                                spawn(async move {
+                                                    match api.list_local_folders().await {
+                                                        Ok(res) => {
+                                                            local_folders_supported.set(res.supported);
+                                                            local_folders_perm_req.set(res.permission_required);
+                                                            local_folders.set(res.folders);
+                                                        }
+                                                        Err(err) => local_folders_error.set(Some(err)),
+                                                    }
+                                                    local_folders_loading.set(false);
+                                                });
+                                            },
+                                            Icon { kind: IconKind::Refresh, size: 18 }
+                                        }
+                                        button {
+                                            class: "mx-icon-btn",
+                                            r#type: "button",
+                                            title: "Close",
+                                            aria_label: "Close local folders",
+                                            onclick: move |_| local_browser_open.set(false),
+                                            Icon { kind: IconKind::Close, size: 19 }
+                                        }
+                                    }
+                                }
+
+                                div { class: "lf-search-bar",
+                                    label { class: "sr-only", r#for: "lf-search-input", "Filter local folders or files" }
+                                    Icon { kind: IconKind::Search, size: 16 }
+                                    input {
+                                        id: "lf-search-input",
+                                        class: "lf-search-input",
+                                        r#type: "search",
+                                        aria_label: "Filter local folders or files",
+                                        autocomplete: "off",
+                                        placeholder: if active_f.is_some() { "Filter files in folder…" } else { "Search folders…" },
+                                        value: "{local_browser_query}",
+                                        oninput: move |e| local_browser_query.set(e.value()),
+                                    }
+                                    label {
+                                        class: "lf-browse-chip",
+                                        r#for: "local-video-player-input",
+                                        onclick: move |_| local_browser_open.set(false),
+                                        "Browse file…"
+                                    }
+                                }
+
+                                div { class: "lf-body",
+                                    if active_f.is_none() {
+                                        if local_folders_loading() {
+                                            div { class: "lf-empty",
+                                                p { "Scanning device folders…" }
+                                            }
+                                        } else if local_folders_perm_req() {
+                                            div { class: "lf-empty",
+                                                Icon { kind: IconKind::Folder, size: 42 }
+                                                h3 { "Allow media access" }
+                                                p { "Grant video and audio permission to list device folders here with zero upload." }
+                                                div { class: "lf-empty-actions",
+                                                    button {
+                                                        class: "button primary sm",
+                                                        r#type: "button",
+                                                        onclick: move |_| {
+                                                            let api = api_perm.clone();
+                                                            spawn(async move {
+                                                                if let Err(e) = api.request_local_media_permission().await {
+                                                                    toast.error(e);
+                                                                }
+                                                                let _ = document::eval("new Promise(r => setTimeout(r, 800))").await;
+                                                                if let Ok(res) = api.list_local_folders().await {
+                                                                    local_folders_supported.set(res.supported);
+                                                                    local_folders_perm_req.set(res.permission_required);
+                                                                    local_folders.set(res.folders);
+                                                                }
+                                                            });
+                                                        },
+                                                        "Allow Access"
+                                                    }
+                                                    label {
+                                                        class: "button secondary sm",
+                                                        r#for: "local-video-player-input",
+                                                        onclick: move |_| local_browser_open.set(false),
+                                                        "Pick Single File"
+                                                    }
+                                                }
+                                            }
+                                        } else if let Some(err) = local_folders_error.read().as_ref() {
+                                            div { class: "lf-empty",
+                                                Icon { kind: IconKind::Alert, size: 32 }
+                                                h3 { "Could not scan folders" }
+                                                p { "{err}" }
+                                                label {
+                                                    class: "button primary sm",
+                                                    r#for: "local-video-player-input",
+                                                    onclick: move |_| local_browser_open.set(false),
+                                                    "Pick Single File"
+                                                }
+                                            }
+                                        } else if !local_folders_supported() {
+                                            div { class: "lf-empty",
+                                                Icon { kind: IconKind::Folder, size: 42 }
+                                                h3 { "Folder browser unavailable" }
+                                                p { "Use the file picker to play any video, audio, or image directly with zero upload." }
+                                                label {
+                                                    class: "button primary sm",
+                                                    r#for: "local-video-player-input",
+                                                    onclick: move |_| local_browser_open.set(false),
+                                                    "Browse File…"
+                                                }
+                                            }
+                                        } else if filtered_folders.is_empty() {
+                                            div { class: "lf-empty",
+                                                Icon { kind: IconKind::Folder, size: 42 }
+                                                h3 { "No media folders found" }
+                                                p { "Add a folder or pick a single file to play directly." }
+                                                div { class: "lf-empty-actions",
+                                                    button {
+                                                        class: "button secondary sm",
+                                                        r#type: "button",
+                                                        onclick: move |_| {
+                                                            let api = api_add.clone();
+                                                            spawn(async move {
+                                                                match api.pick_folder().await {
+                                                                    Ok(picked) if !picked.cancelled && !picked.path.is_empty() => {
+                                                                        match api.add_local_media_root(&picked.path).await {
+                                                                            Ok(res) => {
+                                                                                local_folders.set(res.folders);
+                                                                                toast.success("Added folder to Play Local");
+                                                                            }
+                                                                            Err(e) => toast.error(e),
+                                                                        }
+                                                                    }
+                                                                    Ok(_) => {}
+                                                                    Err(e) => toast.error(e),
+                                                                }
+                                                            });
+                                                        },
+                                                        "Add Folder…"
+                                                    }
+                                                    label {
+                                                        class: "button primary sm",
+                                                        r#for: "local-video-player-input",
+                                                        onclick: move |_| local_browser_open.set(false),
+                                                        "Pick Single File"
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            div { class: if local_browser_grid() { "lf-folder-grid" } else { "lf-folder-list" },
+                                                for folder in filtered_folders {
+                                                    {
+                                                        let fid = folder.id.clone();
+                                                        let fname = folder.name.clone();
+                                                        let kind_label = if folder.kind == "audio" {
+                                                            if folder.count == 1 { "audio file" } else { "audio files" }
+                                                        } else if folder.count == 1 {
+                                                            "video"
+                                                        } else {
+                                                            "videos"
+                                                        };
+                                                        let fsize = format_file_size(folder.total_size);
+                                                        let api_open = api_folder.clone();
+                                                        rsx! {
+                                                            button {
+                                                                key: "lf-{fid}",
+                                                                class: "lf-folder-row",
+                                                                r#type: "button",
+                                                                onclick: move |_| {
+                                                                    let fid_c = fid.clone();
+                                                                    let fname_c = fname.clone();
+                                                                    local_active_folder.set(Some((fid_c.clone(), fname_c)));
+                                                                    local_browser_query.set(String::new());
+                                                                    local_items_loading.set(true);
+                                                                    let api = api_open.clone();
+                                                                    spawn(async move {
+                                                                        match api.list_local_folder_items(&fid_c).await {
+                                                                            Ok(res) => local_folder_items.set(res.items),
+                                                                            Err(e) => {
+                                                                                local_folder_items.set(Vec::new());
+                                                                                toast.error(e);
+                                                                            }
+                                                                        }
+                                                                        local_items_loading.set(false);
+                                                                    });
+                                                                },
+                                                                div { class: "lf-folder-icon",
+                                                                    Icon { kind: IconKind::Folder, size: 32 }
+                                                                }
+                                                                div { class: "lf-folder-meta",
+                                                                    span { class: "lf-folder-name", "{folder.name}" }
+                                                                    div { class: "lf-folder-sub",
+                                                                        span { "{folder.count} {kind_label}" }
+                                                                        span { class: "lf-size-pill", "{fsize}" }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else if local_items_loading() {
+                                        div { class: "lf-empty",
+                                            p { "Loading files…" }
+                                        }
+                                    } else if filtered_items.is_empty() {
+                                        div { class: "lf-empty",
+                                            Icon { kind: IconKind::Media, size: 36 }
+                                            p { "No playable files match." }
+                                        }
+                                    } else {
+                                        div { class: if local_browser_grid() { "lf-folder-grid" } else { "lf-folder-list" },
+                                            for item in filtered_items {
+                                                {
+                                                    let item_name = item.name.clone();
+                                                    let stream_url = api.local_stream_url(&item.url);
+                                                    let item_size = item.size;
+                                                    let item_mod = item.modified;
+                                                    let item_w = item.width;
+                                                    let item_h = item.height;
+                                                    let size_txt = format_file_size(item.size);
+                                                    let dur_txt = item.duration.map(format_duration);
+                                                    let is_aud = item.category == "audio";
+                                                    rsx! {
+                                                        button {
+                                                            key: "lfi-{item.id}",
+                                                            class: "lf-folder-row",
+                                                            r#type: "button",
+                                                            onclick: move |_| {
+                                                                active_player_item.set(Some(ActivePlayItem {
+                                                                    name: item_name.clone(),
+                                                                    url: stream_url.clone(),
+                                                                    is_local: true,
+                                                                    size: Some(item_size),
+                                                                    modified: item_mod,
+                                                                    width: item_w,
+                                                                    height: item_h,
+                                                                    dpi: None,
+                                                                    bit_depth: None,
+                                                                    path: None,
+                                                                }));
+                                                                local_browser_open.set(false);
+                                                            },
+                                                            div { class: "lf-folder-icon lf-file-icon",
+                                                                if is_aud {
+                                                                    Icon { kind: IconKind::Music, size: 26 }
+                                                                } else {
+                                                                    Icon { kind: IconKind::Video, size: 26 }
+                                                                }
+                                                            }
+                                                            div { class: "lf-folder-meta",
+                                                                span { class: "lf-folder-name", "{item.name}" }
+                                                                div { class: "lf-folder-sub",
+                                                                    if let Some(d) = dur_txt {
+                                                                        span { "{d}" }
+                                                                    }
+                                                                    span { class: "lf-size-pill", "{size_txt}" }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Server Sync Educational Modal
             if server_sync_info_open() {
                 div {
@@ -1536,8 +1927,12 @@ fn MediaPlayerModal(
     let mut preferred_language = use_signal(String::new);
     let mut resume_time_after_switch = use_signal(|| None::<f64>);
 
-    // Categorized Bar & Custom Seekbar State
-    let mut active_cat = use_signal(|| None::<&'static str>);
+    // MX-Style Simplified Player HUD & Custom Seekbar State
+    let mut quick_strip_open = use_signal(|| false);
+    let mut sub_settings_open = use_signal(|| false);
+    let mut sub_custom_open = use_signal(|| false);
+    let mut sub_visible = use_signal(|| true);
+    let mut audio_only_mode = use_signal(|| false);
     let mut seek_theme = use_signal(|| "circle".to_string()); // "circle", "bar", "f1", "bus", "custom"
     let mut seek_custom_src = use_signal(|| "🚀".to_string());
     let mut seek_custom_is_img = use_signal(|| false);
@@ -2539,66 +2934,23 @@ fn MediaPlayerModal(
                             }
                         }
 
-                        // Centered Box Transport Overlay (-10s, Play/Pause, +10s)
-                        div {
-                            class: "playback-center-cluster",
-                            onclick: move |e| e.stop_propagation(),
-                            if let Some(prev) = prev_name.clone() {
-                                button {
-                                    class: "hud-round-btn",
-                                    title: "Previous in Playlist",
-                                    aria_label: "Previous in playlist",
-                                    onclick: move |_| on_select.call(prev.clone()),
-                                    Icon { kind: IconKind::SkipBack, size: 18 }
-                                }
-                            }
+                        // Audio-Only / Background Mode dim overlay (video stream keeps playing)
+                        if audio_only_mode() {
                             button {
-                                class: "hud-round-btn",
-                                title: "Rewind 10 seconds (J / ←)",
-                                aria_label: "Rewind 10 seconds",
-                                onclick: move |_| {
-                                    spawn(async move {
-                                        let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.currentTime -= 10;");
-                                    });
+                                class: "mx-audio-only-overlay",
+                                r#type: "button",
+                                aria_label: "Restore video display",
+                                onclick: move |e| {
+                                    e.stop_propagation();
+                                    audio_only_mode.set(false);
                                 },
-                                Icon { kind: IconKind::Rewind10, size: 22 }
-                            }
-                            button {
-                                id: "theatre-play-btn",
-                                class: "play-pause-btn is-playing",
-                                title: "Play / Pause (Space)",
-                                aria_label: "Play or pause",
-                                onclick: move |_| {
-                                    spawn(async move {
-                                        let _ = document::eval("let v = document.querySelector('.player-video'); if (v) { if (v.paused) v.play(); else v.pause(); }");
-                                    });
-                                },
-                                span { class: "play-icon", Icon { kind: IconKind::Play, size: 24 } }
-                                span { class: "pause-icon", Icon { kind: IconKind::Pause, size: 24 } }
-                            }
-                            button {
-                                class: "hud-round-btn",
-                                title: "Forward 10 seconds (L / →)",
-                                aria_label: "Forward 10 seconds",
-                                onclick: move |_| {
-                                    spawn(async move {
-                                        let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.currentTime += 10;");
-                                    });
-                                },
-                                Icon { kind: IconKind::Forward10, size: 22 }
-                            }
-                            if let Some(next) = next_name.clone() {
-                                button {
-                                    class: "hud-round-btn",
-                                    title: "Next in Playlist",
-                                    aria_label: "Next in playlist",
-                                    onclick: move |_| on_select.call(next.clone()),
-                                    Icon { kind: IconKind::SkipForward, size: 18 }
-                                }
+                                Icon { kind: IconKind::Headphones, size: 42 }
+                                span { class: "mx-audio-only-title", "Audio Only" }
+                                span { class: "mx-audio-only-hint", "Tap to restore video" }
                             }
                         }
 
-                        // Screen Lock Shield (100% transparent, 0 quality loss, unlock at bottom)
+                                                // Screen Lock Shield (100% transparent, 0 quality loss, unlock at bottom)
                         if screen_locked() {
                             div { class: "screen-lock-shield",
                                 onclick: move |e| e.stop_propagation(),
@@ -2614,14 +2966,15 @@ fn MediaPlayerModal(
                         }
                     }
 
-                    // Top Floating HUD Bar (Preserved in Fullscreen!)
+                    // Top Floating HUD Bar (MX-style: Back, Title, Audio, Subtitle, Decoder, Overflow)
                     if !screen_locked() {
-                        div { class: "hud-top-bar",
+                        div { class: "hud-top-bar mx-hud-top",
                             onclick: move |e| e.stop_propagation(),
-                            div { class: "hud-top-left",
+                            div { class: "mx-top-left",
                                 button {
                                     id: "theatre-back-btn",
-                                    class: "icon-button sm",
+                                    class: "mx-icon-btn",
+                                    r#type: "button",
                                     title: "Back / Exit (Esc)",
                                     aria_label: "Exit player",
                                     onclick: move |_| {
@@ -2630,8 +2983,6 @@ fn MediaPlayerModal(
                                             spawn(async move {
                                                 let _ = document::eval(
                                                     "if (document.fullscreenElement) document.exitFullscreen().catch(function(){});
-                                                     let bar = document.getElementById('theatre-status-meta-bar');
-                                                     if (bar) bar.style.display = 'flex';
                                                      let el = document.getElementById('fastmojo-theatre-root');
                                                      if (el) { el.classList.remove('is-fullscreen'); el.classList.remove('is-expanded'); }"
                                                 );
@@ -2641,52 +2992,198 @@ fn MediaPlayerModal(
                                             on_close.call(());
                                         }
                                     },
-                                    Icon { kind: IconKind::ChevronLeft, size: 18 }
+                                    Icon { kind: IconKind::ChevronLeft, size: 22 }
                                 }
-                                if is_local {
-                                    span {
-                                        class: "stream-tag-minimal",
-                                        title: "Direct Local Stream: Zero network upload, zero latency playback directly from device disk",
-                                        span { class: "stream-dot-pulse" }
-                                        span { "Direct Play" }
-                                    }
-                                } else {
-                                    span {
-                                        class: "stream-tag-server",
-                                        title: "Server Stream: Streaming from remote workspace storage",
-                                        span { class: "stream-dot-server" }
-                                        span { "Server Stream" }
-                                    }
-                                }
+                                div { class: "hud-movie-title mx-movie-title", title: "{filename}", "{filename}" }
                             }
 
-                            div { class: "hud-top-center",
-                                div { class: "hud-movie-title", title: "{filename}", "{filename}" }
-                            }
-
-                            div { class: "hud-top-right",
-                                // Decoder selector
-                                div { class: "decoder-badge-group", title: "Select Decoder Mode (HW: GPU Hardware, HW+: Enhanced Contrast/Shaders, SW: Software Compatibility)",
-                                    for &mode in &["HW", "HW+", "SW"] {
-                                        button {
-                                            key: "{mode}",
-                                            class: if hw_mode() == mode { "decoder-pill active" } else { "decoder-pill" },
-                                            onclick: move |_| hw_mode.set(mode),
-                                            "{mode}"
-                                        }
-                                    }
+                            div { class: "mx-top-right",
+                                button {
+                                    class: if drawer() == Some("audio_eq") { "mx-icon-btn active" } else { "mx-icon-btn" },
+                                    r#type: "button",
+                                    title: "Audio Track, Volume Boost & Equalizer",
+                                    aria_label: "Audio track and equalizer",
+                                    onclick: move |_| {
+                                        if drawer() == Some("audio_eq") { drawer.set(None); } else { drawer.set(Some("audio_eq")); }
+                                    },
+                                    Icon { kind: IconKind::Music, size: 19 }
                                 }
                                 button {
-                                    class: "hud-round-btn",
-                                    title: "Screen Lock (Kid Lock) - Hides all controls and blocks touches (K)",
-                                    aria_label: "Lock player controls",
-                                    onclick: move |_| screen_locked.set(true),
-                                    Icon { kind: IconKind::Lock, size: 16 }
+                                    class: if drawer() == Some("subtitles") || sub_filename.read().is_some() { "mx-icon-btn active" } else { "mx-icon-btn" },
+                                    r#type: "button",
+                                    title: "Subtitles & Sync",
+                                    aria_label: "Subtitles",
+                                    onclick: move |_| {
+                                        if drawer() == Some("subtitles") { drawer.set(None); } else { drawer.set(Some("subtitles")); }
+                                    },
+                                    Icon { kind: IconKind::Subtitles, size: 19 }
+                                }
+                                button {
+                                    class: if drawer() == Some("decoder") { "mx-decoder-chip active" } else { "mx-decoder-chip" },
+                                    r#type: "button",
+                                    title: "Select Decoder Mode (HW / HW+ / SW)",
+                                    aria_label: "Select decoder mode, currently {hw_mode()}",
+                                    onclick: move |_| {
+                                        if drawer() == Some("decoder") { drawer.set(None); } else { drawer.set(Some("decoder")); }
+                                    },
+                                    "{hw_mode()}"
+                                }
+                                button {
+                                    class: if drawer() == Some("overflow") { "mx-icon-btn active" } else { "mx-icon-btn" },
+                                    r#type: "button",
+                                    title: "More Options (Cast, Movie Party, Seekbar Style, Trim, Info)",
+                                    aria_label: "More player options",
+                                    onclick: move |_| {
+                                        if drawer() == Some("overflow") { drawer.set(None); } else { drawer.set(Some("overflow")); }
+                                    },
+                                    Icon { kind: IconKind::MoreVertical, size: 20 }
                                 }
                             }
                         }
 
-                        // Bottom Floating HUD Hub (3-Tier Categorized Structure)
+                        // Collapsible Left Quick-Icon Strip (Image 5)
+                        div { class: "mx-quick-strip",
+                            onclick: move |e| e.stop_propagation(),
+                            button {
+                                class: if drawer() == Some("audio_eq") { "mx-quick-btn active" } else { "mx-quick-btn" },
+                                r#type: "button",
+                                title: "Equalizer & Volume Boost",
+                                aria_label: "Equalizer and volume boost",
+                                onclick: move |_| {
+                                    if drawer() == Some("audio_eq") { drawer.set(None); } else { drawer.set(Some("audio_eq")); }
+                                },
+                                Icon { kind: IconKind::Sliders, size: 19 }
+                            }
+                            button {
+                                class: if (playback_rate() - 1.0).abs() > 0.01 { "mx-quick-btn mx-speed-btn active" } else { "mx-quick-btn mx-speed-btn" },
+                                r#type: "button",
+                                title: "Cycle Playback Speed",
+                                aria_label: "Playback speed {playback_rate()}x, tap to cycle",
+                                onclick: move |_| {
+                                    let next_r = match playback_rate() {
+                                        r if (r - 1.0).abs() < 0.05 => 1.25,
+                                        r if (r - 1.25).abs() < 0.05 => 1.5,
+                                        r if (r - 1.5).abs() < 0.05 => 2.0,
+                                        r if (r - 2.0).abs() < 0.05 => 0.5,
+                                        r if (r - 0.5).abs() < 0.05 => 0.75,
+                                        _ => 1.0,
+                                    };
+                                    playback_rate.set(next_r);
+                                    spawn(async move {
+                                        let _ = document::eval(&format!(
+                                            "let v = document.querySelector('.player-video'); if (v) v.playbackRate = {next_r};"
+                                        ));
+                                    });
+                                },
+                                if (playback_rate() - playback_rate().round()).abs() < 0.01 {
+                                    "{playback_rate():.0}X"
+                                } else {
+                                    "{playback_rate()}X"
+                                }
+                            }
+                            button {
+                                class: "mx-quick-btn",
+                                r#type: "button",
+                                title: "Capture Frame Snapshot (S)",
+                                aria_label: "Capture frame snapshot",
+                                onclick: {
+                                    let fn_copy = filename.clone();
+                                    move |_| {
+                                        let fn_str = fn_copy.clone();
+                                        spawn(async move {
+                                            let _ = document::eval(&format!("if (window.__fastmojo_player) window.__fastmojo_player.takeScreenshot('{fn_str}');"));
+                                        });
+                                    }
+                                },
+                                Icon { kind: IconKind::Camera, size: 19 }
+                            }
+                            button {
+                                class: if audio_only_mode() { "mx-quick-btn active" } else { "mx-quick-btn" },
+                                r#type: "button",
+                                title: "Audio-Only Background Mode",
+                                aria_label: "Toggle audio-only mode",
+                                aria_pressed: audio_only_mode(),
+                                onclick: move |_| audio_only_mode.set(!audio_only_mode()),
+                                Icon { kind: IconKind::Headphones, size: 19 }
+                            }
+                            button {
+                                class: if rotation() != 0 { "mx-quick-btn active" } else { "mx-quick-btn" },
+                                r#type: "button",
+                                title: "Rotate Video 90° (R)",
+                                aria_label: "Rotate video 90 degrees",
+                                onclick: move |_| rotation.set((rotation() + 90) % 360),
+                                Icon { kind: IconKind::Rotate, size: 19 }
+                            }
+                            if quick_strip_open() {
+                                button {
+                                    class: "mx-quick-btn",
+                                    r#type: "button",
+                                    title: "Rewind 10 seconds (J / ←)",
+                                    aria_label: "Rewind 10 seconds",
+                                    onclick: move |_| {
+                                        spawn(async move {
+                                            let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.currentTime -= 10;");
+                                        });
+                                    },
+                                    Icon { kind: IconKind::Rewind10, size: 19 }
+                                }
+                                button {
+                                    class: "mx-quick-btn",
+                                    r#type: "button",
+                                    title: "Forward 10 seconds (L / →)",
+                                    aria_label: "Forward 10 seconds",
+                                    onclick: move |_| {
+                                        spawn(async move {
+                                            let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.currentTime += 10;");
+                                        });
+                                    },
+                                    Icon { kind: IconKind::Forward10, size: 19 }
+                                }
+                                button {
+                                    class: if night_mode() { "mx-quick-btn active" } else { "mx-quick-btn" },
+                                    r#type: "button",
+                                    title: "Night Mode",
+                                    aria_label: "Toggle night mode",
+                                    aria_pressed: night_mode(),
+                                    onclick: move |_| night_mode.set(!night_mode()),
+                                    Icon { kind: IconKind::Moon, size: 18 }
+                                }
+                                button {
+                                    class: if mirror_mode() { "mx-quick-btn active" } else { "mx-quick-btn" },
+                                    r#type: "button",
+                                    title: "Mirror Video Horizontally",
+                                    aria_label: "Toggle mirror mode",
+                                    aria_pressed: mirror_mode(),
+                                    onclick: move |_| mirror_mode.set(!mirror_mode()),
+                                    Icon { kind: IconKind::FlipHorizontal, size: 18 }
+                                }
+                                button {
+                                    class: if drawer() == Some("seek_theme") { "mx-quick-btn active" } else { "mx-quick-btn" },
+                                    r#type: "button",
+                                    title: "Seekbar Style (Circle, Bar, F1, Bus, Custom Photo/Sticker)",
+                                    aria_label: "Seekbar style",
+                                    onclick: move |_| {
+                                        if drawer() == Some("seek_theme") { drawer.set(None); } else { drawer.set(Some("seek_theme")); }
+                                    },
+                                    Icon { kind: IconKind::Settings, size: 18 }
+                                }
+                            }
+                            button {
+                                class: "mx-quick-btn",
+                                r#type: "button",
+                                title: if quick_strip_open() { "Collapse quick tools" } else { "More quick tools" },
+                                aria_label: if quick_strip_open() { "Collapse quick tools" } else { "More quick tools" },
+                                aria_expanded: quick_strip_open(),
+                                onclick: move |_| quick_strip_open.set(!quick_strip_open()),
+                                if quick_strip_open() {
+                                    Icon { kind: IconKind::ChevronLeft, size: 18 }
+                                } else {
+                                    Icon { kind: IconKind::ChevronRight, size: 18 }
+                                }
+                            }
+                        }
+
+                                                // Bottom Floating HUD Hub (3-Tier Categorized Structure)
                         div { class: "hud-bottom-hub",
                             onclick: move |e| e.stop_propagation(),
 
@@ -2743,169 +3240,106 @@ fn MediaPlayerModal(
                                 span { id: "theatre-rem-time", class: "theatre-time-badge time-remaining", "-00:00" }
                             }
 
-                            // Tier 2: Primary Playback Controls Row (Sound Bar + Category Toggles + Aspect/Snapshot/Fullscreen)
-                            div { class: "theatre-primary-controls",
-                                // Left cluster: Volume Boost Slider + Compact Category Toggles
-                                div { class: "playback-left-cluster",
-                                    div { class: "volume-slider-group",
-                                        button {
-                                            class: "volume-mute-btn",
-                                            title: "Mute / Unmute (M)",
-                                            aria_label: if is_muted() { "Unmute audio" } else { "Mute audio" },
-                                            aria_pressed: is_muted(),
-                                            onclick: move |_| {
-                                                is_muted.set(!is_muted());
-                                                spawn(async move {
-                                                    let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.muted = !v.muted;");
-                                                });
-                                            },
-                                            if is_muted() {
-                                                Icon { kind: IconKind::VolumeMute, size: 18 }
-                                            } else {
-                                                Icon { kind: IconKind::Volume, size: 18 }
-                                            }
-                                        }
-                                        input {
-                                            class: "volume-boost-slider",
-                                            r#type: "range",
-                                            aria_label: "Volume level",
-                                            min: "0",
-                                            max: "200",
-                                            step: "5",
-                                            value: "{volume()}",
-                                            oninput: move |e| {
-                                                if let Ok(val) = e.value().parse::<f64>() {
-                                                    volume.set(val);
-                                                    spawn(async move {
-                                                        let _ = document::eval(&format!("if (window.__fastmojo_player) window.__fastmojo_player.setVolume({val});"));
-                                                    });
-                                                }
-                                            },
-                                        }
-                                        span {
-                                            class: if volume() > 100.0 { "volume-readout is-boosted" } else { "volume-readout" },
-                                            if volume() > 100.0 {
-                                                "{volume():.0}% Boost"
-                                            } else {
-                                                "{volume():.0}%"
-                                            }
-                                        }
+                            // Single Bottom Transport Row (Image 5: Lock | Prev / Play / Next | Aspect + Fullscreen)
+                            div { class: "mx-transport-row",
+                                div { class: "mx-transport-left",
+                                    button {
+                                        class: "mx-icon-btn",
+                                        r#type: "button",
+                                        title: "Screen Lock (Kid Lock) - K",
+                                        aria_label: "Lock player controls",
+                                        onclick: move |_| screen_locked.set(true),
+                                        Icon { kind: IconKind::Lock, size: 20 }
                                     }
-
-                                    if !is_expanded() {
-                                        div { class: "theatre-cat-bar",
-                                            button {
-                                                class: if active_cat() == Some("audio_subs") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                title: "Open Audio, Equalizer, Language & Subtitles",
-                                                onclick: move |_| {
-                                                    if active_cat() == Some("audio_subs") { active_cat.set(None); } else { active_cat.set(Some("audio_subs")); }
-                                                },
-                                                Icon { kind: IconKind::Sliders, size: 15 }
-                                                span { "Audio & Subs" }
-                                            }
-                                            button {
-                                                class: if active_cat() == Some("playback") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                title: "Open Speed, Repeat, Shuffle & Queue",
-                                                onclick: move |_| {
-                                                    if active_cat() == Some("playback") { active_cat.set(None); } else { active_cat.set(Some("playback")); }
-                                                },
-                                                Icon { kind: IconKind::Speedometer, size: 15 }
-                                                span { "Playback" }
-                                            }
-                                            button {
-                                                class: if active_cat() == Some("view") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                title: "Open Aspect Comparison, Rotate, Mirror & Night Mode",
-                                                onclick: move |_| {
-                                                    if active_cat() == Some("view") { active_cat.set(None); } else { active_cat.set(Some("view")); }
-                                                },
-                                                Icon { kind: IconKind::AspectRatio, size: 15 }
-                                                span { "View" }
-                                            }
-                                            button {
-                                                class: if active_cat() == Some("tools") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                title: "Open Seekbar Themes, Clip Trim, Info & Keys",
-                                                onclick: move |_| {
-                                                    if active_cat() == Some("tools") { active_cat.set(None); } else { active_cat.set(Some("tools")); }
-                                                },
-                                                Icon { kind: IconKind::Scissors, size: 15 }
-                                                span { "Tools" }
-                                            }
+                                    button {
+                                        class: "mx-icon-btn mx-desktop-mute-btn",
+                                        r#type: "button",
+                                        title: "Mute / Unmute (M)",
+                                        aria_label: if is_muted() { "Unmute audio" } else { "Mute audio" },
+                                        aria_pressed: is_muted(),
+                                        onclick: move |_| {
+                                            is_muted.set(!is_muted());
+                                            spawn(async move {
+                                                let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.muted = !v.muted;");
+                                            });
+                                        },
+                                        if is_muted() {
+                                            Icon { kind: IconKind::VolumeMute, size: 20 }
+                                        } else {
+                                            Icon { kind: IconKind::Volume, size: 20 }
                                         }
                                     }
                                 }
 
-                                // Right cluster: Wireless Cast (No Auth), Movie Party (QR/OTP Sync), Aspect View, Seekbar Style, Aspect Cycle, Snapshot Camera & Fullscreen
-                                div { class: "playback-right-cluster",
-                                    if !is_local {
+                                div { class: "mx-transport-center",
+                                    if let Some(prev) = prev_name.clone() {
                                         button {
-                                            class: if drawer() == Some("wireless_cast") || normal_cast_info.read().is_some() { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                            title: "Normal Wireless Cast / LAN Stream (No Password)",
-                                            onclick: {
-                                                let api = api.clone();
-                                                let fn_cast = filename.clone();
-                                                move |_| {
-                                                    if drawer() == Some("wireless_cast") {
-                                                        drawer.set(None);
-                                                        return;
-                                                    }
-                                                    drawer.set(Some("wireless_cast"));
-                                                    if normal_cast_info.read().is_none() {
-                                                        let api = api.clone();
-                                                        let fn_c = fn_cast.clone();
-                                                        normal_cast_busy.set(true);
-                                                        spawn(async move {
-                                                            match api.enable_normal_stream(&fn_c).await {
-                                                                Ok(res) => normal_cast_info.set(Some(res)),
-                                                                Err(e) => toast.error(e),
-                                                            }
-                                                            normal_cast_busy.set(false);
-                                                        });
-                                                    }
-                                                }
-                                            },
-                                            Icon { kind: IconKind::Cast, size: 15 }
-                                            span { "Cast" }
+                                            class: "mx-icon-btn",
+                                            r#type: "button",
+                                            title: "Previous in Playlist",
+                                            aria_label: "Previous in playlist",
+                                            onclick: move |_| on_select.call(prev.clone()),
+                                            Icon { kind: IconKind::SkipBack, size: 24 }
                                         }
+                                    } else {
                                         button {
-                                            class: if drawer() == Some("movie_party") || active_party.read().is_some() { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                            title: "Host Movie Party (5-min QR / OTP + Live Sync)",
+                                            class: "mx-icon-btn",
+                                            r#type: "button",
+                                            title: "Rewind 10 seconds (J / ←)",
+                                            aria_label: "Rewind 10 seconds",
                                             onclick: move |_| {
-                                                if drawer() == Some("movie_party") {
-                                                    drawer.set(None);
-                                                } else {
-                                                    drawer.set(Some("movie_party"));
-                                                }
+                                                spawn(async move {
+                                                    let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.currentTime -= 10;");
+                                                });
                                             },
-                                            span {
-                                                if let Some(p) = active_party.read().as_ref() {
-                                                    "● Party #{p.party_id}"
-                                                } else {
-                                                    "Movie Party"
-                                                }
-                                            }
+                                            Icon { kind: IconKind::Rewind10, size: 24 }
                                         }
                                     }
                                     button {
-                                        class: if drawer() == Some("aspect") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                        title: "Aspect Ratio Preview & Screen Coverage",
+                                        id: "theatre-play-btn",
+                                        class: "play-pause-btn mx-play-btn is-playing",
+                                        r#type: "button",
+                                        title: "Play / Pause (Space)",
+                                        aria_label: "Play or pause",
                                         onclick: move |_| {
-                                            if drawer() == Some("aspect") { drawer.set(None); } else { drawer.set(Some("aspect")); }
+                                            spawn(async move {
+                                                let _ = document::eval("let v = document.querySelector('.player-video'); if (v) { if (v.paused) v.play(); else v.pause(); }");
+                                            });
                                         },
-                                        Icon { kind: IconKind::AspectRatio, size: 15 }
-                                        span { "Aspect View" }
+                                        span { class: "play-icon", Icon { kind: IconKind::Play, size: 30 } }
+                                        span { class: "pause-icon", Icon { kind: IconKind::Pause, size: 30 } }
                                     }
-                                    button {
-                                        class: if drawer() == Some("seek_theme") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                        title: "Customize Video Seekbar Thumb (Bar, F1 Car, Bus, Custom Photo)",
-                                        onclick: move |_| {
-                                            if drawer() == Some("seek_theme") { drawer.set(None); } else { drawer.set(Some("seek_theme")); }
-                                        },
-                                        Icon { kind: IconKind::Sliders, size: 15 }
-                                        span { "Seek" }
+                                    if let Some(next) = next_name.clone() {
+                                        button {
+                                            class: "mx-icon-btn",
+                                            r#type: "button",
+                                            title: "Next in Playlist",
+                                            aria_label: "Next in playlist",
+                                            onclick: move |_| on_select.call(next.clone()),
+                                            Icon { kind: IconKind::SkipForward, size: 24 }
+                                        }
+                                    } else {
+                                        button {
+                                            class: "mx-icon-btn",
+                                            r#type: "button",
+                                            title: "Forward 10 seconds (L / →)",
+                                            aria_label: "Forward 10 seconds",
+                                            onclick: move |_| {
+                                                spawn(async move {
+                                                    let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.currentTime += 10;");
+                                                });
+                                            },
+                                            Icon { kind: IconKind::Forward10, size: 24 }
+                                        }
                                     }
+                                }
+
+                                div { class: "mx-transport-right",
                                     button {
-                                        class: "theatre-pill-btn",
+                                        class: "mx-icon-btn mx-aspect-btn",
+                                        r#type: "button",
                                         title: "Cycle Aspect Ratio (Fit, Fill, 1.43:1 IMAX, 16:9, 4:3, 21:9)",
+                                        aria_label: "Cycle aspect ratio, currently {aspect_ratio()}",
                                         onclick: move |_| {
                                             let next_ar = match aspect_ratio().as_str() {
                                                 "contain" => "cover",
@@ -2917,37 +3351,12 @@ fn MediaPlayerModal(
                                             };
                                             aspect_ratio.set(next_ar.to_string());
                                         },
-                                        Icon { kind: IconKind::AspectRatio, size: 16 }
-                                        span {
-                                            match aspect_ratio().as_str() {
-                                                "contain" => "Fit",
-                                                "cover" => "Fill",
-                                                "1.43" => "1.43:1 IMAX",
-                                                "16:9" => "16:9",
-                                                "4:3" => "4:3",
-                                                "21:9" => "21:9",
-                                                _ => "Fit",
-                                            }
-                                        }
-                                    }
-                                    button {
-                                        class: "hud-round-btn",
-                                        title: "Capture High-Res Frame Snapshot (S)",
-                                        aria_label: "Capture frame snapshot",
-                                        onclick: {
-                                            let fn_copy = filename.clone();
-                                            move |_| {
-                                                let fn_str = fn_copy.clone();
-                                                spawn(async move {
-                                                    let _ = document::eval(&format!("if (window.__fastmojo_player) window.__fastmojo_player.takeScreenshot('{fn_str}');"));
-                                                });
-                                            }
-                                        },
-                                        Icon { kind: IconKind::Camera, size: 18 }
+                                        Icon { kind: IconKind::AspectRatio, size: 20 }
                                     }
                                     button {
                                         id: "theatre-fullscreen-btn",
-                                        class: "hud-round-btn",
+                                        class: "mx-icon-btn",
+                                        r#type: "button",
                                         title: if is_expanded() { "Restore Window (Esc / F)" } else { "Expand to Fullscreen (F)" },
                                         aria_label: if is_expanded() { "Exit fullscreen" } else { "Enter fullscreen" },
                                         onclick: move |_| {
@@ -2956,16 +3365,13 @@ fn MediaPlayerModal(
                                             spawn(async move {
                                                 let _ = document::eval(
                                                     "let el = document.getElementById('fastmojo-theatre-root');
-                                                     let bar = document.getElementById('theatre-status-meta-bar');
                                                      if (el) {
                                                          if (document.fullscreenElement) {
                                                              document.exitFullscreen().catch(function(){});
-                                                             if (bar) bar.style.display = 'flex';
                                                              el.classList.remove('is-fullscreen');
                                                              el.classList.remove('is-expanded');
                                                          } else {
                                                              el.requestFullscreen().catch(function(){});
-                                                             if (bar) bar.style.display = 'none';
                                                              el.classList.add('is-fullscreen');
                                                              el.classList.add('is-expanded');
                                                          }
@@ -2974,273 +3380,15 @@ fn MediaPlayerModal(
                                             });
                                         },
                                         if is_expanded() {
-                                            Icon { kind: IconKind::Minimize, size: 18 }
+                                            Icon { kind: IconKind::Minimize, size: 20 }
                                         } else {
-                                            Icon { kind: IconKind::Maximize, size: 18 }
+                                            Icon { kind: IconKind::Maximize, size: 20 }
                                         }
                                     }
                                 }
                             }
-
-                            // Tier 3: Expandable Category Options Bar (opens only the clicked category)
-                            if !is_expanded() {
-                                if let Some(cat) = active_cat() {
-                                    div {
-                                        id: "theatre-status-meta-bar",
-                                        class: "theatre-status-meta-bar",
-                                        div { class: "theatre-pill-row",
-                                            if cat == "audio_subs" {
-                                                div { class: "theatre-pill-group",
-                                                    span { class: "theatre-pill-group-label", "Audio & Subs" }
-                                                    button {
-                                                        class: if drawer() == Some("audio_eq") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                        title: "5-Band Audio Equalizer & Audio Track Sync",
-                                                        onclick: move |_| {
-                                                            if drawer() == Some("audio_eq") { drawer.set(None); } else { drawer.set(Some("audio_eq")); }
-                                                        },
-                                                        Icon { kind: IconKind::Sliders, size: 15 }
-                                                        span { "Audio & EQ" }
-                                                    }
-                                                    button {
-                                                        class: if drawer() == Some("subtitles") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                        title: "Load Subtitles & Adjust Delay Slider",
-                                                        onclick: move |_| {
-                                                            if drawer() == Some("subtitles") { drawer.set(None); } else { drawer.set(Some("subtitles")); }
-                                                        },
-                                                        Icon { kind: IconKind::Subtitles, size: 15 }
-                                                        span {
-                                                            if let Some(sub) = sub_filename.read().as_ref() {
-                                                                "Subtitles: {sub}"
-                                                            } else {
-                                                                "Subtitles"
-                                                            }
-                                                        }
-                                                    }
-                                                    if !audio_tracks.read().is_empty() {
-                                                        div { class: "speed-selector-group",
-                                                            title: "Audio Language Track",
-                                                            Icon { kind: IconKind::Volume, size: 14 }
-                                                            select {
-                                                                class: "speed-select-native",
-                                                                aria_label: "Audio language track",
-                                                                value: "{selected_audio_track().unwrap_or(0)}",
-                                                                onchange: move |e| {
-                                                                    if let Ok(idx) = e.value().parse::<usize>() {
-                                                                        spawn(async move {
-                                                                            let mut ev = document::eval("let v = document.querySelector('.player-video'); dioxus.send(v ? v.currentTime : 0);");
-                                                                            if let Ok(t) = ev.recv::<f64>().await {
-                                                                                resume_time_after_switch.set(Some(t));
-                                                                            }
-                                                                            selected_audio_track.set(Some(idx));
-                                                                        });
-                                                                    }
-                                                                },
-                                                                for tr in audio_tracks.read().iter() {
-                                                                    {
-                                                                        let label = if tr.title.is_empty() {
-                                                                            format!("{} ({})", tr.language.to_uppercase(), tr.codec)
-                                                                        } else {
-                                                                            format!("{} • {}", tr.language.to_uppercase(), tr.title)
-                                                                        };
-                                                                        rsx! {
-                                                                            option { key: "aud-{tr.audio_index}", value: "{tr.audio_index}", "{label}" }
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                        {
-                                                            let active_idx = selected_audio_track().unwrap_or(0);
-                                                            let active_lang = audio_tracks
-                                                                .read()
-                                                                .iter()
-                                                                .find(|t| t.audio_index == active_idx)
-                                                                .map(|t| t.language.clone())
-                                                                .unwrap_or_default();
-                                                            let show_set_default = !active_lang.is_empty() && active_lang != "und";
-                                                            let is_already_pref = !preferred_language.read().is_empty()
-                                                                && preferred_language.read().eq_ignore_ascii_case(&active_lang);
-                                                            let api_pref = api.clone();
-                                                            rsx! {
-                                                                if show_set_default {
-                                                                    button {
-                                                                        class: if is_already_pref { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                                        title: "Set this language as your default media audio preference",
-                                                                        onclick: move |_| {
-                                                                            let api = api_pref.clone();
-                                                                            let lang_save = active_lang.clone();
-                                                                            spawn(async move {
-                                                                                let patch = serde_json::json!({ "media_language": lang_save });
-                                                                                match api.patch_settings(&patch).await {
-                                                                                    Ok(_) => {
-                                                                                        preferred_language.set(lang_save.clone());
-                                                                                        toast.success(format!("Default media language set to {}", lang_save.to_uppercase()));
-                                                                                    }
-                                                                                    Err(err) => toast.error(err),
-                                                                                }
-                                                                            });
-                                                                        },
-                                                                        span {
-                                                                            if is_already_pref { "Default: {active_lang.to_uppercase()}" } else { "Set Default" }
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            } else if cat == "playback" {
-                                                div { class: "theatre-pill-group",
-                                                    span { class: "theatre-pill-group-label", "Playback" }
-                                                    div { class: "speed-selector-group",
-                                                        Icon { kind: IconKind::Speedometer, size: 14 }
-                                                        select {
-                                                            class: "speed-select-native",
-                                                            aria_label: "Playback speed",
-                                                            title: "Playback Speed",
-                                                            value: "{playback_rate()}",
-                                                            onchange: move |e| {
-                                                                if let Ok(rate) = e.value().parse::<f64>() {
-                                                                    playback_rate.set(rate);
-                                                                    spawn(async move {
-                                                                        let _ = document::eval(&format!(
-                                                                            "let v = document.querySelector('.player-video'); if (v) v.playbackRate = {rate};"
-                                                                        ));
-                                                                    });
-                                                                }
-                                                            },
-                                                            option { value: "0.5", "0.5x" }
-                                                            option { value: "0.75", "0.75x" }
-                                                            option { value: "1.0", "1.0x" }
-                                                            option { value: "1.25", "1.25x" }
-                                                            option { value: "1.5", "1.5x" }
-                                                            option { value: "2.0", "2.0x" }
-                                                        }
-                                                    }
-                                                    button {
-                                                        class: if repeat_mode() != "off" { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                        title: "Repeat Mode (Off / All / One)",
-                                                        onclick: move |_| {
-                                                            let nxt = match repeat_mode().as_str() {
-                                                                "off" => "all",
-                                                                "all" => "one",
-                                                                _ => "off",
-                                                            };
-                                                            repeat_mode.set(nxt.to_string());
-                                                        },
-                                                        Icon { kind: IconKind::Repeat, size: 14 }
-                                                        span {
-                                                            match repeat_mode().as_str() {
-                                                                "all" => "Repeat: All",
-                                                                "one" => "Repeat: 1",
-                                                                _ => "Repeat: Off",
-                                                            }
-                                                        }
-                                                    }
-                                                    button {
-                                                        class: if is_shuffle() { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                        title: "Toggle Playlist Shuffle",
-                                                        onclick: move |_| is_shuffle.set(!is_shuffle()),
-                                                        Icon { kind: IconKind::Shuffle, size: 14 }
-                                                        span { if is_shuffle() { "Shuffle: ON" } else { "Shuffle: OFF" } }
-                                                    }
-                                                    button {
-                                                        class: if drawer() == Some("queue") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                        title: "Playback Queue & Playlist Reorder",
-                                                        onclick: move |_| {
-                                                            if drawer() == Some("queue") { drawer.set(None); } else { drawer.set(Some("queue")); }
-                                                        },
-                                                        Icon { kind: IconKind::Playlist, size: 15 }
-                                                        span { "Queue ({queue.read().len()})" }
-                                                    }
-                                                }
-                                            } else if cat == "view" {
-                                                div { class: "theatre-pill-group",
-                                                    span { class: "theatre-pill-group-label", "View" }
-                                                    button {
-                                                        class: if drawer() == Some("aspect") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                        title: "Graphical Aspect Ratio Comparison",
-                                                        onclick: move |_| {
-                                                            if drawer() == Some("aspect") { drawer.set(None); } else { drawer.set(Some("aspect")); }
-                                                        },
-                                                        Icon { kind: IconKind::AspectRatio, size: 14 }
-                                                        span { "Aspect View" }
-                                                    }
-                                                    button {
-                                                        class: "theatre-pill-btn",
-                                                        title: "Rotate Screen 90° (R)",
-                                                        onclick: move |_| rotation.set((rotation() + 90) % 360),
-                                                        Icon { kind: IconKind::Rotate, size: 14 }
-                                                        span { "{rotation()}°" }
-                                                    }
-                                                    button {
-                                                        class: if mirror_mode() { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                        title: "Mirror Video Horizontally",
-                                                        onclick: move |_| mirror_mode.set(!mirror_mode()),
-                                                        Icon { kind: IconKind::FlipHorizontal, size: 14 }
-                                                        span { "Mirror" }
-                                                    }
-                                                    button {
-                                                        class: if night_mode() { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                        title: "Night Mode Eye Comfort",
-                                                        onclick: move |_| night_mode.set(!night_mode()),
-                                                        Icon { kind: IconKind::Moon, size: 14 }
-                                                        span { "Night" }
-                                                    }
-                                                }
-                                            } else if cat == "tools" {
-                                                div { class: "theatre-pill-group",
-                                                    span { class: "theatre-pill-group-label", "Tools" }
-                                                    button {
-                                                        class: if drawer() == Some("seek_theme") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                        title: "Customize Video Seekbar Thumb (Bar, F1 Car, Bus, Custom Photo)",
-                                                        onclick: move |_| {
-                                                            if drawer() == Some("seek_theme") { drawer.set(None); } else { drawer.set(Some("seek_theme")); }
-                                                        },
-                                                        Icon { kind: IconKind::Sliders, size: 14 }
-                                                        span { "Seekbar Style" }
-                                                    }
-                                                    button {
-                                                        class: if drawer() == Some("trim") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                        title: "Lossless Clip Trim (FFmpeg)",
-                                                        onclick: move |_| {
-                                                            if drawer() == Some("trim") { drawer.set(None); } else { drawer.set(Some("trim")); }
-                                                        },
-                                                        Icon { kind: IconKind::Scissors, size: 14 }
-                                                        span { "Trim" }
-                                                    }
-                                                    button {
-                                                        class: if drawer() == Some("details") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                        title: "Stream & File Info Inspector",
-                                                        onclick: move |_| {
-                                                            if drawer() == Some("details") { drawer.set(None); } else { drawer.set(Some("details")); }
-                                                        },
-                                                        Icon { kind: IconKind::InfoCircle, size: 15 }
-                                                        span { "Info" }
-                                                    }
-                                                    button {
-                                                        class: if drawer() == Some("shortcuts") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
-                                                        title: "Keyboard Shortcuts Guide (?)",
-                                                        onclick: move |_| {
-                                                            if drawer() == Some("shortcuts") { drawer.set(None); } else { drawer.set(Some("shortcuts")); }
-                                                        },
-                                                        Icon { kind: IconKind::Keyboard, size: 14 }
-                                                        span { "Keys" }
-                                                    }
-                                                    div { class: "theatre-pill-badge",
-                                                        Icon { kind: IconKind::Media, size: 14 }
-                                                        span { "Video: {ext_badge_text}" }
-                                                        span { id: "theatre-live-resolution", style: "display: none;", "1080p" }
-                                                        span { "• {size_badge_text}" }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                }
-                }
+                        }
+                    }
             } else if is_audio {
                         div { class: "player-audio-stage",
                             div { class: "audio-artwork",
@@ -3838,35 +3986,30 @@ fn MediaPlayerModal(
             // Subtitles Drawer / Modal
             if drawer() == Some("subtitles") {
                 div {
-                    class: "player-drawer-backdrop",
+                    class: "mx-side-backdrop",
                     onclick: move |_| drawer.set(None),
                     div {
-                        class: "player-drawer-modal",
+                        class: "mx-side-sheet",
+                        role: "dialog",
+                        aria_modal: "true",
+                        aria_label: "Subtitle settings",
                         onclick: move |e| e.stop_propagation(),
-                        div { class: "player-drawer-header",
-                            h4 {
-                                Icon { kind: IconKind::Subtitles, size: 18 }
-                                span { "Subtitles & Synchronization" }
-                            }
+                        div { class: "mx-side-header",
+                            h4 { "Subtitle" }
                             button {
-                                class: "icon-button sm",
+                                class: "mx-icon-btn",
+                                r#type: "button",
+                                aria_label: "Close subtitle panel",
                                 onclick: move |_| drawer.set(None),
-                                Icon { kind: IconKind::Close, size: 16 }
+                                Icon { kind: IconKind::Close, size: 18 }
                             }
                         }
-                        div { class: "player-drawer-body",
-                            div {
-                                label { class: "label", "Load Subtitle File (.srt, .vtt, .ass, .ssa, .smi, .lrc)" }
-                                label { class: "button secondary sm", r#for: "load-subtitles-input",
-                                    Icon { kind: IconKind::Folder, size: 14 }
-                                    span {
-                                        if let Some(n) = sub_filename.read().as_ref() {
-                                            "Loaded: {n}"
-                                        } else {
-                                            "Browse Subtitle File (.srt, .vtt, .ass, .ssa, .smi, .lrc)"
-                                        }
-                                    }
-                                }
+
+                        div { class: "mx-side-body",
+                            label { class: "mx-sheet-row", r#for: "load-subtitles-input",
+                                Icon { kind: IconKind::Folder, size: 20 }
+                                span { "Open" }
+                            }
                                 input {
                                     class: "sr-only",
                                     id: "load-subtitles-input",
@@ -3998,104 +4141,133 @@ fn MediaPlayerModal(
                                             "#);
                                             if let Ok(name) = eval.recv::<String>().await {
                                                 sub_filename.set(Some(name));
+                                                sub_visible.set(true);
                                                 apply_sub_style(sub_size(), sub_color(), sub_bg_opacity(), sub_outline(), sub_weight());
                                             }
                                         });
                                     },
                                 }
-                            }
 
-                            div {
-                                div { style: "display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;",
-                                    label { class: "label", style: "margin: 0;", "Subtitle Synchronization (Delay Offset)" }
-                                    span { class: "sync-readout-pill", "{sub_offset():+0.2}s ({((sub_offset() * 1000.0) as i32):+}ms)" }
-                                }
-                                input {
-                                    class: "input",
-                                    r#type: "range",
-                                    min: "-5.0",
-                                    max: "5.0",
-                                    step: "0.05",
-                                    value: "{sub_offset()}",
-                                    oninput: move |e| {
-                                        if let Ok(val) = e.value().parse::<f64>() {
-                                            sub_offset.set(val);
+                            if let Some(sub_name) = sub_filename.read().clone() {
+                                label { class: "mx-sub-active-card",
+                                    input {
+                                        r#type: "checkbox",
+                                        checked: sub_visible(),
+                                        aria_label: "Show loaded subtitle track",
+                                        onchange: move |e| {
+                                            let show = e.checked();
+                                            sub_visible.set(show);
+                                            let mode_js = if show { "showing" } else { "disabled" };
                                             spawn(async move {
                                                 let _ = document::eval(&format!(
-                                                    "if (window.__fastmojo_player && window.__fastmojo_player.setSubOffset) window.__fastmojo_player.setSubOffset({val});"
+                                                    "let v = document.querySelector('.player-video'); if (v) {{ v.querySelectorAll('track').forEach(t => {{ if (t.track) t.track.mode = '{mode_js}'; }}); }}"
                                                 ));
                                             });
+                                        },
+                                    }
+                                    span { class: "mx-sub-filename", "{sub_name}" }
+                                }
+                            }
+
+                            button {
+                                class: "mx-sheet-row mx-sheet-toggle",
+                                r#type: "button",
+                                aria_expanded: sub_settings_open(),
+                                onclick: move |_| sub_settings_open.set(!sub_settings_open()),
+                                span { class: "mx-sheet-row-left",
+                                    Icon { kind: IconKind::Settings, size: 20 }
+                                    span { "Settings" }
+                                }
+                                if sub_settings_open() {
+                                    Icon { kind: IconKind::ChevronUp, size: 18 }
+                                } else {
+                                    Icon { kind: IconKind::ChevronDown, size: 18 }
+                                }
+                            }
+
+                            if sub_settings_open() {
+                                div { class: "mx-sub-settings-group",
+                                    div { class: "mx-stepper-row",
+                                        span { "Synchronization" }
+                                        div { class: "mx-stepper",
+                                            button {
+                                                class: "mx-stepper-btn",
+                                                r#type: "button",
+                                                aria_label: "Decrease subtitle delay by 0.1 seconds",
+                                                onclick: move |_| {
+                                                    let n = (((sub_offset() - 0.1) * 10.0).round() / 10.0).max(-5.0);
+                                                    sub_offset.set(n);
+                                                    spawn(async move {
+                                                        let _ = document::eval(&format!(
+                                                            "if (window.__fastmojo_player && window.__fastmojo_player.setSubOffset) window.__fastmojo_player.setSubOffset({n});"
+                                                        ));
+                                                    });
+                                                },
+                                                Icon { kind: IconKind::Minus, size: 16 }
+                                            }
+                                            span { class: "mx-stepper-val", "{sub_offset():+0.1}s" }
+                                            button {
+                                                class: "mx-stepper-btn",
+                                                r#type: "button",
+                                                aria_label: "Increase subtitle delay by 0.1 seconds",
+                                                onclick: move |_| {
+                                                    let n = (((sub_offset() + 0.1) * 10.0).round() / 10.0).min(5.0);
+                                                    sub_offset.set(n);
+                                                    spawn(async move {
+                                                        let _ = document::eval(&format!(
+                                                            "if (window.__fastmojo_player && window.__fastmojo_player.setSubOffset) window.__fastmojo_player.setSubOffset({n});"
+                                                        ));
+                                                    });
+                                                },
+                                                Icon { kind: IconKind::Plus, size: 16 }
+                                            }
                                         }
-                                    },
-                                }
-                                div { class: "sync-button-group", style: "margin-top: 8px;",
-                                    button {
-                                        class: "sync-pill",
-                                        onclick: move |_| {
-                                            let n = (sub_offset() - 0.5).max(-5.0);
-                                            sub_offset.set(n);
-                                            spawn(async move {
-                                                let _ = document::eval(&format!(
-                                                    "if (window.__fastmojo_player && window.__fastmojo_player.setSubOffset) window.__fastmojo_player.setSubOffset({n});"
-                                                ));
-                                            });
-                                        },
-                                        "-500ms"
                                     }
-                                    button {
-                                        class: "sync-pill",
-                                        onclick: move |_| {
-                                            let n = (sub_offset() - 0.1).max(-5.0);
-                                            sub_offset.set(n);
-                                            spawn(async move {
-                                                let _ = document::eval(&format!(
-                                                    "if (window.__fastmojo_player && window.__fastmojo_player.setSubOffset) window.__fastmojo_player.setSubOffset({n});"
-                                                ));
-                                            });
-                                        },
-                                        "-100ms"
-                                    }
-                                    button {
-                                        class: "sync-pill",
-                                        onclick: move |_| {
-                                            sub_offset.set(0.0);
-                                            spawn(async move {
-                                                let _ = document::eval(
-                                                    "if (window.__fastmojo_player && window.__fastmojo_player.setSubOffset) window.__fastmojo_player.setSubOffset(0.0);"
-                                                );
-                                            });
-                                        },
-                                        "Reset (0s)"
-                                    }
-                                    button {
-                                        class: "sync-pill",
-                                        onclick: move |_| {
-                                            let n = (sub_offset() + 0.1).min(5.0);
-                                            sub_offset.set(n);
-                                            spawn(async move {
-                                                let _ = document::eval(&format!(
-                                                    "if (window.__fastmojo_player && window.__fastmojo_player.setSubOffset) window.__fastmojo_player.setSubOffset({n});"
-                                                ));
-                                            });
-                                        },
-                                        "+100ms"
-                                    }
-                                    button {
-                                        class: "sync-pill",
-                                        onclick: move |_| {
-                                            let n = (sub_offset() + 0.5).min(5.0);
-                                            sub_offset.set(n);
-                                            spawn(async move {
-                                                let _ = document::eval(&format!(
-                                                    "if (window.__fastmojo_player && window.__fastmojo_player.setSubOffset) window.__fastmojo_player.setSubOffset({n});"
-                                                ));
-                                            });
-                                        },
-                                        "+500ms"
-                                    }
-                                }
-                            }
 
+                                    div { class: "mx-stepper-row",
+                                        span { "Text size" }
+                                        div { class: "mx-stepper",
+                                            button {
+                                                class: "mx-stepper-btn",
+                                                r#type: "button",
+                                                aria_label: "Decrease subtitle font size",
+                                                onclick: move |_| {
+                                                    let n = (sub_size() - 2).max(14);
+                                                    sub_size.set(n);
+                                                    apply_sub_style(n, sub_color(), sub_bg_opacity(), sub_outline(), sub_weight());
+                                                },
+                                                Icon { kind: IconKind::Minus, size: 16 }
+                                            }
+                                            span { class: "mx-stepper-val", "{sub_size()}px" }
+                                            button {
+                                                class: "mx-stepper-btn",
+                                                r#type: "button",
+                                                aria_label: "Increase subtitle font size",
+                                                onclick: move |_| {
+                                                    let n = (sub_size() + 2).min(40);
+                                                    sub_size.set(n);
+                                                    apply_sub_style(n, sub_color(), sub_bg_opacity(), sub_outline(), sub_weight());
+                                                },
+                                                Icon { kind: IconKind::Plus, size: 16 }
+                                            }
+                                        }
+                                    }
+
+                                    button {
+                                        class: "mx-sheet-row mx-sheet-toggle",
+                                        r#type: "button",
+                                        aria_expanded: sub_custom_open(),
+                                        onclick: move |_| sub_custom_open.set(!sub_custom_open()),
+                                        span { "Customization" }
+                                        if sub_custom_open() {
+                                            Icon { kind: IconKind::ChevronUp, size: 16 }
+                                        } else {
+                                            Icon { kind: IconKind::ChevronDown, size: 16 }
+                                        }
+                                    }
+
+                                    if sub_custom_open() {
+                                        div { class: "mx-sub-custom-panel",
                             // Live Interactive Subtitle Preview
                             div {
                                 div { style: "display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;",
@@ -4240,6 +4412,221 @@ fn MediaPlayerModal(
                                     }
                                 }
                             }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Image 3: Select Decoder Radio Dialog
+            if drawer() == Some("decoder") {
+                div {
+                    class: "player-drawer-backdrop",
+                    onclick: move |_| drawer.set(None),
+                    div {
+                        class: "mx-decoder-dialog",
+                        role: "dialog",
+                        aria_modal: "true",
+                        aria_labelledby: "mx-decoder-heading",
+                        onclick: move |e| e.stop_propagation(),
+                        h3 { id: "mx-decoder-heading", class: "mx-decoder-title", "Select decoder" }
+                        div { class: "mx-decoder-options", role: "radiogroup", aria_label: "Decoder mode",
+                            for (code, label, desc) in [
+                                ("HW", "HW decoder", "System hardware HTML5 playback"),
+                                ("HW+", "HW+ decoder", "Adds contrast & clarity filter"),
+                                ("SW", "SW decoder", "Standard compatibility mode"),
+                            ] {
+                                {
+                                    let is_selected = hw_mode() == code;
+                                    rsx! {
+                                        button {
+                                            key: "dec-{code}",
+                                            class: if is_selected { "mx-radio-row selected" } else { "mx-radio-row" },
+                                            r#type: "button",
+                                            role: "radio",
+                                            "aria-checked": if is_selected { "true" } else { "false" },
+                                            onclick: move |_| {
+                                                hw_mode.set(code);
+                                                drawer.set(None);
+                                            },
+                                            span { class: "mx-radio-ring",
+                                                if is_selected {
+                                                    span { class: "mx-radio-dot" }
+                                                }
+                                            }
+                                            span { class: "mx-radio-text",
+                                                span { class: "mx-radio-label", "{label}" }
+                                                span { class: "mx-radio-desc", "{desc}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        p { class: "mx-decoder-note",
+                            "WebView plays via the OS HTML5 video decoder; HW+ applies an image enhancement filter."
+                        }
+                    }
+                }
+            }
+
+            // Image 5 Overflow Menu Sheet (holds Cast, Movie Party, Seekbar Style, Queue, Trim, Info, Keys, Toggles)
+            if drawer() == Some("overflow") {
+                div {
+                    class: "mx-side-backdrop",
+                    onclick: move |_| drawer.set(None),
+                    div {
+                        class: "mx-side-sheet",
+                        role: "dialog",
+                        aria_modal: "true",
+                        aria_label: "More player options",
+                        onclick: move |e| e.stop_propagation(),
+                        div { class: "mx-side-header",
+                            h4 { "Options" }
+                            button {
+                                class: "mx-icon-btn",
+                                r#type: "button",
+                                aria_label: "Close options menu",
+                                onclick: move |_| drawer.set(None),
+                                Icon { kind: IconKind::Close, size: 18 }
+                            }
+                        }
+                        div { class: "mx-side-body",
+                            button {
+                                class: "mx-sheet-row",
+                                r#type: "button",
+                                onclick: move |_| drawer.set(Some("seek_theme")),
+                                Icon { kind: IconKind::Sliders, size: 19 }
+                                span { "Seekbar Style (Bar / F1 / Bus / Photo)" }
+                            }
+                            button {
+                                class: "mx-sheet-row",
+                                r#type: "button",
+                                onclick: move |_| drawer.set(Some("audio_eq")),
+                                Icon { kind: IconKind::Volume, size: 19 }
+                                span { "Audio, 200% Boost & EQ" }
+                            }
+                            button {
+                                class: "mx-sheet-row",
+                                r#type: "button",
+                                onclick: move |_| drawer.set(Some("aspect")),
+                                Icon { kind: IconKind::AspectRatio, size: 19 }
+                                span { "Aspect Ratio Preview" }
+                            }
+                            button {
+                                class: "mx-sheet-row",
+                                r#type: "button",
+                                onclick: move |_| drawer.set(Some("queue")),
+                                Icon { kind: IconKind::Playlist, size: 19 }
+                                span { "Queue ({queue.read().len()})" }
+                            }
+                            if !is_local {
+                                button {
+                                    class: if normal_cast_info.read().is_some() { "mx-sheet-row active" } else { "mx-sheet-row" },
+                                    r#type: "button",
+                                    onclick: {
+                                        let api = api.clone();
+                                        let fn_cast = filename.clone();
+                                        move |_| {
+                                            drawer.set(Some("wireless_cast"));
+                                            if normal_cast_info.read().is_none() {
+                                                let api = api.clone();
+                                                let fn_c = fn_cast.clone();
+                                                normal_cast_busy.set(true);
+                                                spawn(async move {
+                                                    match api.enable_normal_stream(&fn_c).await {
+                                                        Ok(res) => normal_cast_info.set(Some(res)),
+                                                        Err(e) => toast.error(e),
+                                                    }
+                                                    normal_cast_busy.set(false);
+                                                });
+                                            }
+                                        }
+                                    },
+                                    Icon { kind: IconKind::Cast, size: 19 }
+                                    span { "Wireless Cast" }
+                                }
+                                button {
+                                    class: if active_party.read().is_some() { "mx-sheet-row active" } else { "mx-sheet-row" },
+                                    r#type: "button",
+                                    onclick: move |_| drawer.set(Some("movie_party")),
+                                    Icon { kind: IconKind::Share, size: 19 }
+                                    span {
+                                        if let Some(p) = active_party.read().as_ref() {
+                                            "Movie Party #{p.party_id}"
+                                        } else {
+                                            "Host Movie Party"
+                                        }
+                                    }
+                                }
+                            }
+                            button {
+                                class: "mx-sheet-row",
+                                r#type: "button",
+                                onclick: move |_| drawer.set(Some("trim")),
+                                Icon { kind: IconKind::Scissors, size: 19 }
+                                span { "Clip Trim" }
+                            }
+                            div { class: "mx-sheet-divider" }
+                            button {
+                                class: if repeat_mode() != "off" { "mx-sheet-row active" } else { "mx-sheet-row" },
+                                r#type: "button",
+                                onclick: move |_| {
+                                    let nxt = match repeat_mode().as_str() {
+                                        "off" => "all",
+                                        "all" => "one",
+                                        _ => "off",
+                                    };
+                                    repeat_mode.set(nxt.to_string());
+                                },
+                                Icon { kind: IconKind::Repeat, size: 19 }
+                                span {
+                                    match repeat_mode().as_str() {
+                                        "all" => "Repeat: All",
+                                        "one" => "Repeat: One",
+                                        _ => "Repeat: Off",
+                                    }
+                                }
+                            }
+                            button {
+                                class: if is_shuffle() { "mx-sheet-row active" } else { "mx-sheet-row" },
+                                r#type: "button",
+                                onclick: move |_| is_shuffle.set(!is_shuffle()),
+                                Icon { kind: IconKind::Shuffle, size: 19 }
+                                span { if is_shuffle() { "Shuffle: On" } else { "Shuffle: Off" } }
+                            }
+                            button {
+                                class: if mirror_mode() { "mx-sheet-row active" } else { "mx-sheet-row" },
+                                r#type: "button",
+                                onclick: move |_| mirror_mode.set(!mirror_mode()),
+                                Icon { kind: IconKind::FlipHorizontal, size: 19 }
+                                span { if mirror_mode() { "Mirror: On" } else { "Mirror: Off" } }
+                            }
+                            button {
+                                class: if night_mode() { "mx-sheet-row active" } else { "mx-sheet-row" },
+                                r#type: "button",
+                                onclick: move |_| night_mode.set(!night_mode()),
+                                Icon { kind: IconKind::Moon, size: 19 }
+                                span { if night_mode() { "Night Mode: On" } else { "Night Mode: Off" } }
+                            }
+                            div { class: "mx-sheet-divider" }
+                            button {
+                                class: "mx-sheet-row",
+                                r#type: "button",
+                                onclick: move |_| drawer.set(Some("details")),
+                                Icon { kind: IconKind::InfoCircle, size: 19 }
+                                span { "Media Info" }
+                            }
+                            button {
+                                class: "mx-sheet-row",
+                                r#type: "button",
+                                onclick: move |_| drawer.set(Some("shortcuts")),
+                                Icon { kind: IconKind::Keyboard, size: 19 }
+                                span { "Keyboard Shortcuts" }
+                            }
                         }
                     }
                 }
@@ -4379,7 +4766,7 @@ fn MediaPlayerModal(
                                         class: if volume() > 100.0 { "volume-readout is-boosted" } else { "volume-readout" },
                                         style: "font-size: 0.95rem;",
                                         if volume() > 100.0 {
-                                            "{volume():.0}% 🔥 BOOST"
+                                            "{volume():.0}% BOOST"
                                         } else {
                                             "{volume():.0}%"
                                         }
@@ -4712,7 +5099,7 @@ fn MediaPlayerModal(
                                 span { style: "color: #fff;", "📐 {aspect_ratio()}" }
 
                                 span { style: "color: rgba(255,255,255,0.7); font-weight: 600;", "Decoder Mode:" }
-                                span { style: "color: #fff;", "⚡ {hw_mode()} (Hardware GPU Accelerated)" }
+                                span { style: "color: #fff;", "{hw_mode()} (System HTML5 Decoder)" }
 
                                 span { style: "color: rgba(255,255,255,0.7); font-weight: 600;", "Audio Boost:" }
                                 span { style: "color: #fff;", "🔊 {volume():.0}% (Web Audio GainNode)" }

@@ -26,6 +26,10 @@ object CoreBridge {
 
     private val keepAwakeListeners = CopyOnWriteArraySet<(Boolean) -> Unit>()
     private val ocrHandlerRef = AtomicReference<((String) -> String)?>(null)
+    private val localFoldersHandlerRef = AtomicReference<(() -> String)?>(null)
+    private val localFolderItemsHandlerRef = AtomicReference<((String) -> String)?>(null)
+    private val localOpenFdHandlerRef = AtomicReference<((String) -> Int)?>(null)
+    private val localPermRequestHandlerRef = AtomicReference<(() -> Unit)?>(null)
 
     /** Loads `libfastmojo_core.so` once before any JNI call. */
     fun ensureNativeLoaded() {
@@ -90,10 +94,27 @@ object CoreBridge {
         ocrHandlerRef.set(handler)
     }
 
+    /** Registers optional local `MediaStore` folder/stream handlers invoked by Rust via JNI. */
+    fun registerLocalMediaHandlers(
+        listFolders: (() -> String)?,
+        listItems: ((String) -> String)?,
+        openFd: ((String) -> Int)?,
+        requestPermission: (() -> Unit)?,
+    ) {
+        localFoldersHandlerRef.set(listFolders)
+        localFolderItemsHandlerRef.set(listItems)
+        localOpenFdHandlerRef.set(openFd)
+        localPermRequestHandlerRef.set(requestPermission)
+    }
+
     /** Clears all registered keep-awake listeners (primarily for isolated JVM unit tests). */
     internal fun clearKeepAwakeListeners() {
         keepAwakeListeners.clear()
         ocrHandlerRef.set(null)
+        localFoldersHandlerRef.set(null)
+        localFolderItemsHandlerRef.set(null)
+        localOpenFdHandlerRef.set(null)
+        localPermRequestHandlerRef.set(null)
         isKeepAwakeActive = false
         isUiAttached = false
     }
@@ -130,5 +151,32 @@ object CoreBridge {
     fun runOfflineOcr(imagePath: String): String {
         val handler = ocrHandlerRef.get() ?: return ""
         return runCatching { handler(imagePath) }.getOrDefault("")
+    }
+
+    @JvmStatic
+    fun listLocalMediaFolders(): String {
+        val handler = localFoldersHandlerRef.get()
+            ?: return """{"supported":false,"permission_required":false,"folders":[]}"""
+        return runCatching { handler() }
+            .getOrDefault("""{"supported":false,"permission_required":false,"folders":[]}""")
+    }
+
+    @JvmStatic
+    fun listLocalMediaFolderItems(folderId: String): String {
+        val handler = localFolderItemsHandlerRef.get()
+            ?: return """{"folder_id":"","folder_name":"","items":[]}"""
+        return runCatching { handler(folderId) }
+            .getOrDefault("""{"folder_id":"","folder_name":"","items":[]}""")
+    }
+
+    @JvmStatic
+    fun openLocalMediaFd(itemId: String): Int {
+        val handler = localOpenFdHandlerRef.get() ?: return -1
+        return runCatching { handler(itemId) }.getOrDefault(-1)
+    }
+
+    @JvmStatic
+    fun requestLocalMediaPermission() {
+        runCatching { localPermRequestHandlerRef.get()?.invoke() }
     }
 }
