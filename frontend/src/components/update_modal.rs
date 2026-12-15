@@ -87,6 +87,9 @@ pub fn UpdateModal() -> Element {
     rsx! {
         div {
             class: "modal-backdrop",
+            role: "dialog",
+            aria_modal: "true",
+            aria_labelledby: "update-modal-heading",
             onclick: move |_| update_state.open.set(false),
             div {
                 class: "modal-dialog",
@@ -96,7 +99,7 @@ pub fn UpdateModal() -> Element {
                     div { style: "display: flex; align-items: center; gap: 10px;",
                         Icon { kind: IconKind::Refresh, size: 18 }
                         div {
-                            h3 { style: "margin: 0;", "Update Available" }
+                            h3 { id: "update-modal-heading", style: "margin: 0;", "Update Available" }
                             span { class: "badge badge-success", style: "margin-top: 4px; display: inline-block;",
                                 "v{info.current_version} → v{info.latest_version}"
                             }
@@ -104,7 +107,9 @@ pub fn UpdateModal() -> Element {
                     }
                     button {
                         class: "icon-button sm",
+                        r#type: "button",
                         title: "Close",
+                        aria_label: "Close update dialog",
                         onclick: move |_| update_state.open.set(false),
                         Icon { kind: IconKind::Close, size: 16 }
                     }

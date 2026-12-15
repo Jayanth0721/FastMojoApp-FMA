@@ -19,6 +19,8 @@ pub fn AppShell() -> Element {
     let mut mobile_open = use_signal(|| false);
     let mut palette_open = use_signal(|| false);
     let mut palette_query = use_signal(String::new);
+    let mut palette_active = use_signal(|| 0usize);
+    let mut search_seq = use_signal(|| 0u32);
     let mut vault_hits = use_signal(Vec::<VaultSearchHit>::new);
     let current_route = use_route::<Route>();
     let nav = use_navigator();
@@ -44,12 +46,26 @@ pub fn AppShell() -> Element {
             );
             while let Ok(cmd) = eval.recv::<String>().await {
                 if cmd == "toggle" {
+                    let will_open = !palette_open();
                     palette_query.set(String::new());
+                    palette_active.set(0);
+                    search_seq.set(search_seq().wrapping_add(1));
                     vault_hits.set(Vec::new());
-                    palette_open.set(!palette_open());
+                    palette_open.set(will_open);
+                    if !will_open {
+                        let _ = document::eval(
+                            "var el = document.getElementById('cmd-trigger-btn'); if (el) el.focus();",
+                        );
+                    }
                 } else if cmd == "close" {
+                    let was_palette = palette_open();
                     palette_open.set(false);
                     mobile_open.set(false);
+                    if was_palette {
+                        let _ = document::eval(
+                            "var el = document.getElementById('cmd-trigger-btn'); if (el) el.focus();",
+                        );
+                    }
                 }
             }
         });
@@ -355,13 +371,21 @@ pub fn AppShell() -> Element {
                         }
 
                         button {
+                            id: "cmd-trigger-btn",
                             class: "cmd-trigger",
+                            r#type: "button",
                             title: "Quick Search & Command Palette (Ctrl+K)",
+                            aria_label: "Open search and command palette",
+                            "aria-haspopup": "dialog",
+                            "aria-expanded": if palette_open() { "true" } else { "false" },
                             onclick: move |_| {
                                 palette_query.set(String::new());
+                                palette_active.set(0);
+                                search_seq.set(search_seq().wrapping_add(1));
+                                vault_hits.set(Vec::new());
                                 palette_open.set(true);
                             },
-                            Icon { kind: IconKind::Search, size: 15 }
+                            Icon { kind: IconKind::Search, size: 16 }
                             span { class: "cmd-trigger-text", "{search_placeholder}" }
                             kbd { class: "cmd-kbd", "Ctrl K" }
                         }
@@ -423,105 +447,296 @@ pub fn AppShell() -> Element {
             }
 
             if palette_open() {
-                div {
-                    class: "modal-backdrop cmd-backdrop",
-                    onclick: move |_| palette_open.set(false),
-                    div {
-                        class: "cmd-palette",
-                        onclick: move |e| e.stop_propagation(),
-                        div { class: "cmd-input-row",
-                            Icon { kind: IconKind::Search, size: 16 }
-                            input {
-                                class: "cmd-input",
-                                placeholder: "Type a workspace, command, or vault note text…",
-                                autofocus: true,
-                                value: "{palette_query}",
-                                oninput: {
-                                    let api = api.clone();
-                                    move |e| {
-                                        let val = e.value();
-                                        palette_query.set(val.clone());
-                                        let trimmed = val.trim().to_string();
-                                        if trimmed.len() < 2 {
-                                            vault_hits.set(Vec::new());
-                                        } else {
+                {
+                    #[derive(Clone)]
+                    enum PaletteAction {
+                        Nav(Route),
+                        Theme,
+                        Refresh,
+                        Vault(String),
+                    }
+                    struct PaletteItem {
+                        id: String,
+                        label: String,
+                        hint: String,
+                        icon: IconKind,
+                        action: PaletteAction,
+                    }
+
+                    let mut items: Vec<PaletteItem> = Vec::new();
+                    for cmd in commands {
+                        if q.is_empty()
+                            || cmd.label.to_lowercase().contains(&q)
+                            || cmd.hint.to_lowercase().contains(&q)
+                        {
+                            let action = if cmd.is_theme {
+                                PaletteAction::Theme
+                            } else if cmd.is_refresh {
+                                PaletteAction::Refresh
+                            } else if let Some(rt) = cmd.route {
+                                PaletteAction::Nav(rt)
+                            } else {
+                                continue;
+                            };
+                            items.push(PaletteItem {
+                                id: format!("cmd-opt-{}", items.len()),
+                                label: cmd.label.to_string(),
+                                hint: cmd.hint.to_string(),
+                                icon: cmd.icon,
+                                action,
+                            });
+                        }
+                    }
+                    for hit in vault_hits.read().iter().cloned() {
+                        items.push(PaletteItem {
+                            id: format!("cmd-opt-{}", items.len()),
+                            label: hit.path.clone(),
+                            hint: hit.snippet,
+                            icon: IconKind::Vault,
+                            action: PaletteAction::Vault(hit.path),
+                        });
+                    }
+
+                    let total_items = items.len();
+                    let clamped_idx = if total_items == 0 {
+                        0
+                    } else {
+                        palette_active().min(total_items - 1)
+                    };
+                    let active_desc_id = if total_items > 0 {
+                        items[clamped_idx].id.clone()
+                    } else {
+                        String::new()
+                    };
+                    let status_text = if total_items == 0 {
+                        "No matching commands or notes".to_string()
+                    } else if total_items == 1 {
+                        "1 result available".to_string()
+                    } else {
+                        format!("{total_items} results available")
+                    };
+                    let enter_actions: Vec<PaletteAction> =
+                        items.iter().map(|i| i.action.clone()).collect();
+                    let nav_enter = nav.clone();
+                    let handoff_enter = handoff.clone();
+
+                    rsx! {
+                        div {
+                            class: "modal-backdrop cmd-backdrop",
+                            onclick: move |_| {
+                                palette_open.set(false);
+                                let _ = document::eval(
+                                    "var el = document.getElementById('cmd-trigger-btn'); if (el) el.focus();",
+                                );
+                            },
+                            div {
+                                class: "cmd-palette",
+                                role: "dialog",
+                                aria_modal: "true",
+                                aria_label: "Search and commands",
+                                onclick: move |e| e.stop_propagation(),
+                                div { class: "cmd-input-row",
+                                    label { class: "sr-only", r#for: "cmd-palette-input", "Search workspaces, commands, or vault notes" }
+                                    Icon { kind: IconKind::Search, size: 16 }
+                                    input {
+                                        id: "cmd-palette-input",
+                                        class: "cmd-input",
+                                        r#type: "search",
+                                        role: "combobox",
+                                        "aria-autocomplete": "list",
+                                        "aria-controls": "cmd-palette-listbox",
+                                        "aria-expanded": "true",
+                                        "aria-activedescendant": "{active_desc_id}",
+                                        aria_label: "Search workspaces, commands, or vault notes",
+                                        autocomplete: "off",
+                                        spellcheck: "false",
+                                        placeholder: "Type a workspace, command, or vault note text…",
+                                        autofocus: true,
+                                        value: "{palette_query}",
+                                        oninput: {
                                             let api = api.clone();
-                                            spawn(async move {
-                                                match api.search_vault(&trimmed).await {
-                                                    Ok(hits) => vault_hits.set(hits),
-                                                    Err(_) => vault_hits.set(Vec::new()),
+                                            move |e| {
+                                                let val = e.value();
+                                                palette_query.set(val.clone());
+                                                palette_active.set(0);
+                                                let seq = search_seq().wrapping_add(1);
+                                                search_seq.set(seq);
+                                                let trimmed = val.trim().to_string();
+                                                if trimmed.len() < 2 {
+                                                    vault_hits.set(Vec::new());
+                                                } else {
+                                                    let api = api.clone();
+                                                    spawn(async move {
+                                                        let res = api.search_vault(&trimmed).await;
+                                                        if *search_seq.peek() == seq {
+                                                            match res {
+                                                                Ok(hits) => vault_hits.set(hits),
+                                                                Err(_) => vault_hits.set(Vec::new()),
+                                                            }
+                                                        }
+                                                    });
                                                 }
-                                            });
+                                            }
+                                        },
+                                        onkeydown: move |e| {
+                                            match e.key() {
+                                                Key::ArrowDown => {
+                                                    e.prevent_default();
+                                                    if total_items > 0 {
+                                                        palette_active.set((clamped_idx + 1) % total_items);
+                                                    }
+                                                }
+                                                Key::ArrowUp => {
+                                                    e.prevent_default();
+                                                    if total_items > 0 {
+                                                        palette_active.set(
+                                                            if clamped_idx == 0 {
+                                                                total_items - 1
+                                                            } else {
+                                                                clamped_idx - 1
+                                                            }
+                                                        );
+                                                    }
+                                                }
+                                                Key::Enter => {
+                                                    if let Some(act) = enter_actions.get(clamped_idx).cloned() {
+                                                        e.prevent_default();
+                                                        let mut handoff_c = handoff_enter.clone();
+                                                        match act {
+                                                            PaletteAction::Theme => {
+                                                                let next_t = match theme.mode.read().as_str() {
+                                                                    "light" => "dark",
+                                                                    "dark" => "flux",
+                                                                    _ => "light",
+                                                                };
+                                                                theme.mode.set(next_t.to_string());
+                                                            }
+                                                            PaletteAction::Refresh => {
+                                                                spawn(async move {
+                                                                    let _ = document::eval("window.location.reload();");
+                                                                });
+                                                            }
+                                                            PaletteAction::Nav(rt) => {
+                                                                nav_enter.push(rt);
+                                                            }
+                                                            PaletteAction::Vault(target_path) => {
+                                                                {
+                                                                    let mut pw = handoff_c.pending.write();
+                                                                    pw.vault_open_path = Some(target_path);
+                                                                }
+                                                                nav_enter.push(Route::Vault {});
+                                                            }
+                                                        }
+                                                        palette_open.set(false);
+                                                    }
+                                                }
+                                                Key::Escape => {
+                                                    e.prevent_default();
+                                                    palette_open.set(false);
+                                                    let _ = document::eval(
+                                                        "var el = document.getElementById('cmd-trigger-btn'); if (el) el.focus();",
+                                                    );
+                                                }
+                                                _ => {}
+                                            }
+                                        },
+                                    }
+                                    if !palette_query.read().is_empty() {
+                                        button {
+                                            class: "cmd-clear-btn",
+                                            r#type: "button",
+                                            title: "Clear search",
+                                            aria_label: "Clear search query",
+                                            onclick: move |_| {
+                                                palette_query.set(String::new());
+                                                palette_active.set(0);
+                                                search_seq.set(search_seq().wrapping_add(1));
+                                                vault_hits.set(Vec::new());
+                                                let _ = document::eval(
+                                                    "var inp = document.getElementById('cmd-palette-input'); if (inp) inp.focus();",
+                                                );
+                                            },
+                                            "Clear"
                                         }
                                     }
-                                },
-                            }
-                            button {
-                                class: "icon-button xs",
-                                onclick: move |_| palette_open.set(false),
-                                Icon { kind: IconKind::Close, size: 14 }
-                            }
-                        }
-                        div { class: "cmd-list",
-                            for cmd in commands {
-                                if q.is_empty() || cmd.label.to_lowercase().contains(&q) || cmd.hint.to_lowercase().contains(&q) {
-                                    {
-                                        let route_target = cmd.route.clone();
-                                        let is_theme = cmd.is_theme;
-                                        let is_refresh = cmd.is_refresh;
-                                        rsx! {
-                                            button {
-                                                key: "{cmd.label}",
-                                                class: "cmd-item",
-                                                onclick: move |_| {
-                                                    if is_theme {
-                                                        let next_t = match theme.mode.read().as_str() {
-                                                            "light" => "dark",
-                                                            "dark" => "flux",
-                                                            _ => "light",
-                                                        };
-                                                        theme.mode.set(next_t.to_string());
-                                                    } else if is_refresh {
-                                                        spawn(async move {
-                                                            let _ = document::eval("window.location.reload();");
-                                                        });
-                                                    } else if let Some(ref rt) = route_target {
-                                                        nav.push(rt.clone());
-                                                    }
-                                                    palette_open.set(false);
-                                                },
-                                                span { class: "cmd-item-icon",
-                                                    Icon { kind: cmd.icon, size: 16 }
-                                                }
-                                                span { class: "cmd-item-label", "{cmd.label}" }
-                                                span { class: "cmd-item-hint", "{cmd.hint}" }
-                                            }
-                                        }
+                                    button {
+                                        class: "icon-button sm",
+                                        r#type: "button",
+                                        title: "Close search (Esc)",
+                                        aria_label: "Close search",
+                                        onclick: move |_| {
+                                            palette_open.set(false);
+                                            let _ = document::eval(
+                                                "var el = document.getElementById('cmd-trigger-btn'); if (el) el.focus();",
+                                            );
+                                        },
+                                        Icon { kind: IconKind::Close, size: 15 }
                                     }
                                 }
-                            }
-                            for hit in vault_hits.read().iter().cloned() {
-                                {
-                                    let target_path = hit.path.clone();
-                                    let nav = nav.clone();
-                                    let mut handoff = handoff.clone();
-                                    rsx! {
-                                        button {
-                                            key: "vault-{target_path}",
-                                            class: "cmd-item",
-                                            onclick: move |_| {
-                                                {
-                                                    let mut pw = handoff.pending.write();
-                                                    pw.vault_open_path = Some(target_path.clone());
+                                div {
+                                    class: "sr-only",
+                                    role: "status",
+                                    "aria-live": "polite",
+                                    "{status_text}"
+                                }
+                                div {
+                                    id: "cmd-palette-listbox",
+                                    class: "cmd-list",
+                                    role: "listbox",
+                                    aria_label: "Search results",
+                                    if items.is_empty() {
+                                        div { class: "cmd-empty", "No matching workspaces, commands, or notes." }
+                                    }
+                                    for (idx, item) in items.into_iter().enumerate() {
+                                        {
+                                            let action = item.action;
+                                            let is_active = idx == clamped_idx;
+                                            let nav_c = nav.clone();
+                                            let mut handoff_c = handoff.clone();
+                                            rsx! {
+                                                button {
+                                                    key: "{item.id}",
+                                                    id: "{item.id}",
+                                                    class: if is_active { "cmd-item is-active" } else { "cmd-item" },
+                                                    r#type: "button",
+                                                    role: "option",
+                                                    aria_selected: is_active,
+                                                    onmouseenter: move |_| palette_active.set(idx),
+                                                    onclick: move |_| {
+                                                        match action.clone() {
+                                                            PaletteAction::Theme => {
+                                                                let next_t = match theme.mode.read().as_str() {
+                                                                    "light" => "dark",
+                                                                    "dark" => "flux",
+                                                                    _ => "light",
+                                                                };
+                                                                theme.mode.set(next_t.to_string());
+                                                            }
+                                                            PaletteAction::Refresh => {
+                                                                spawn(async move {
+                                                                    let _ = document::eval("window.location.reload();");
+                                                                });
+                                                            }
+                                                            PaletteAction::Nav(rt) => {
+                                                                nav_c.push(rt);
+                                                            }
+                                                            PaletteAction::Vault(target_path) => {
+                                                                {
+                                                                    let mut pw = handoff_c.pending.write();
+                                                                    pw.vault_open_path = Some(target_path);
+                                                                }
+                                                                nav_c.push(Route::Vault {});
+                                                            }
+                                                        }
+                                                        palette_open.set(false);
+                                                    },
+                                                    span { class: "cmd-item-icon",
+                                                        Icon { kind: item.icon, size: 16 }
+                                                    }
+                                                    span { class: "cmd-item-label", "{item.label}" }
+                                                    span { class: "cmd-item-hint", "{item.hint}" }
                                                 }
-                                                nav.push(Route::Vault {});
-                                                palette_open.set(false);
-                                            },
-                                            span { class: "cmd-item-icon",
-                                                Icon { kind: IconKind::Vault, size: 16 }
                                             }
-                                            span { class: "cmd-item-label", "{hit.path}" }
-                                            span { class: "cmd-item-hint", "{hit.snippet}" }
                                         }
                                     }
                                 }

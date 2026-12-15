@@ -26,6 +26,8 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONObject
@@ -163,6 +165,17 @@ class MainActivity : AppCompatActivity() {
         blobTransferManager = ShareCastBridge.BlobTransferManager(File(cacheDir, "blob_downloads"))
         webView = WebView(this)
         setContentView(webView)
+        // Android 15 (targetSdk 35) enforces edge-to-edge; pad WebView for system bars, cutout, and IME.
+        ViewCompat.setOnApplyWindowInsetsListener(webView) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or
+                    WindowInsetsCompat.Type.displayCutout() or
+                    WindowInsetsCompat.Type.ime(),
+            )
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+        ViewCompat.requestApplyInsets(webView)
         configureWebView()
         registerBackNavigation()
         requestNotificationPermissionIfNeeded()

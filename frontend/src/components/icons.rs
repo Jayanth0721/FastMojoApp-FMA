@@ -71,75 +71,10 @@ pub enum IconKind {
     Archive,
     Layers,
     Share,
-}
-
-fn isometric_asset(kind: IconKind) -> Option<Asset> {
-    match kind {
-        IconKind::Home => Some(asset!("/assets/icons/home.png")),
-        IconKind::Media => Some(asset!("/assets/icons/media.png")),
-        IconKind::Convert => Some(asset!("/assets/icons/convert.png")),
-        IconKind::Vault => Some(asset!("/assets/icons/vault.png")),
-        IconKind::Settings => Some(asset!("/assets/icons/settings.png")),
-        IconKind::Sun => Some(asset!("/assets/icons/sun.png")),
-        IconKind::Moon => Some(asset!("/assets/icons/moon.png")),
-        IconKind::Upload => Some(asset!("/assets/icons/upload.png")),
-        IconKind::Download => Some(asset!("/assets/icons/download.png")),
-        IconKind::Trash => Some(asset!("/assets/icons/trash.png")),
-        IconKind::Edit => Some(asset!("/assets/icons/edit.png")),
-        IconKind::Folder => Some(asset!("/assets/icons/folder.png")),
-        IconKind::File => Some(asset!("/assets/icons/file.png")),
-        IconKind::Search => Some(asset!("/assets/icons/search.png")),
-        IconKind::Play => Some(asset!("/assets/icons/play.png")),
-        IconKind::Music => Some(asset!("/assets/icons/music.png")),
-        IconKind::Image => Some(asset!("/assets/icons/image.png")),
-        IconKind::Grid => Some(asset!("/assets/icons/grid.png")),
-        IconKind::List => Some(asset!("/assets/icons/list.png")),
-        IconKind::Check => Some(asset!("/assets/icons/check.png")),
-        IconKind::Alert => Some(asset!("/assets/icons/alert.png")),
-        IconKind::Close => Some(asset!("/assets/icons/close.png")),
-        IconKind::Plus => Some(asset!("/assets/icons/plus.png")),
-        IconKind::Refresh => Some(asset!("/assets/icons/refresh.png")),
-        IconKind::Graph => Some(asset!("/assets/icons/graph.png")),
-        IconKind::Link => Some(asset!("/assets/icons/link.png")),
-        IconKind::ZoomIn => Some(asset!("/assets/icons/zoom_in.png")),
-        IconKind::ZoomOut => Some(asset!("/assets/icons/zoom_out.png")),
-        IconKind::Rotate => Some(asset!("/assets/icons/rotate.png")),
-        IconKind::ChevronLeft => Some(asset!("/assets/icons/chevron_left.png")),
-        IconKind::ChevronRight => Some(asset!("/assets/icons/chevron_right.png")),
-        IconKind::Save => Some(asset!("/assets/icons/save.png")),
-        IconKind::Menu => Some(asset!("/assets/icons/menu.png")),
-        IconKind::ArrowUpRight => Some(asset!("/assets/icons/arrow_up_right.png")),
-        IconKind::Eye => Some(asset!("/assets/icons/eye.png")),
-        IconKind::Split => Some(asset!("/assets/icons/split.png")),
-        IconKind::Lock => Some(asset!("/assets/icons/lock.png")),
-        IconKind::Unlock => Some(asset!("/assets/icons/unlock.png")),
-        IconKind::Volume => Some(asset!("/assets/icons/volume.png")),
-        IconKind::VolumeMute => Some(asset!("/assets/icons/volume_mute.png")),
-        IconKind::Subtitles => Some(asset!("/assets/icons/subtitles.png")),
-        IconKind::Camera => Some(asset!("/assets/icons/camera.png")),
-        IconKind::Sliders => Some(asset!("/assets/icons/sliders.png")),
-        IconKind::Pause => Some(asset!("/assets/icons/pause.png")),
-        IconKind::Maximize => Some(asset!("/assets/icons/maximize.png")),
-        IconKind::Minimize => Some(asset!("/assets/icons/minimize.png")),
-        IconKind::AspectRatio => Some(asset!("/assets/icons/aspect_ratio.png")),
-        IconKind::FlipHorizontal => Some(asset!("/assets/icons/flip_horizontal.png")),
-        IconKind::Repeat => Some(asset!("/assets/icons/repeat.png")),
-        IconKind::Keyboard => Some(asset!("/assets/icons/keyboard.png")),
-        IconKind::InfoCircle => Some(asset!("/assets/icons/info_circle.png")),
-        IconKind::Speedometer => Some(asset!("/assets/icons/speedometer.png")),
-        IconKind::Server => Some(asset!("/assets/icons/server.png")),
-        IconKind::Cloud => Some(asset!("/assets/icons/server.png")),
-        IconKind::Shuffle => Some(asset!("/assets/icons/shuffle.png")),
-        IconKind::Playlist => Some(asset!("/assets/icons/playlist.png")),
-        IconKind::Grip => Some(asset!("/assets/icons/grip.png")),
-        IconKind::ArrowUp => Some(asset!("/assets/icons/arrow_up.png")),
-        IconKind::ArrowDown => Some(asset!("/assets/icons/arrow_down.png")),
-        IconKind::Video => Some(asset!("/assets/icons/video.png")),
-        IconKind::Archive => Some(asset!("/assets/icons/archive.png")),
-        IconKind::Layers => Some(asset!("/assets/icons/layers.png")),
-        IconKind::Share => Some(asset!("/assets/icons/share.png")),
-        _ => None,
-    }
+    SkipBack,
+    SkipForward,
+    Cast,
+    Scissors,
 }
 
 #[component]
@@ -148,24 +83,6 @@ pub fn Icon(
     #[props(default = 18)] size: u32,
     #[props(default = String::new())] class: String,
 ) -> Element {
-    if let Some(img_asset) = isometric_asset(kind) {
-        let img_class = if class.is_empty() {
-            "ui-icon ui-icon-img".to_string()
-        } else {
-            format!("ui-icon ui-icon-img {class}")
-        };
-        return rsx! {
-            img {
-                class: "{img_class}",
-                src: "{img_asset}",
-                width: "{size}",
-                height: "{size}",
-                alt: "",
-                "aria-hidden": "true",
-            }
-        };
-    }
-
     let svg_class = if class.is_empty() {
         "ui-icon".to_string()
     } else {
@@ -180,7 +97,7 @@ pub fn Icon(
             view_box: "0 0 24 24",
             fill: "none",
             stroke: "currentColor",
-            stroke_width: "1.5",
+            stroke_width: "1.75",
             stroke_linecap: "round",
             stroke_linejoin: "round",
             "aria-hidden": "true",
@@ -245,7 +162,11 @@ pub fn Icon(
                     path { d: "m16.5 16.5 4.5 4.5" }
                 },
                 IconKind::Play => rsx! {
-                    path { d: "M7 5.5v13a1 1 0 0 0 1.5.86l11-6.5a1 1 0 0 0 0-1.72l-11-6.5A1 1 0 0 0 7 5.5Z" }
+                    path {
+                        d: "M7 5.2v13.6a1 1 0 0 0 1.52.85l10.8-6.8a1 1 0 0 0 0-1.7L8.52 4.35A1 1 0 0 0 7 5.2Z",
+                        fill: "currentColor",
+                        stroke: "none",
+                    }
                 },
                 IconKind::Music => rsx! {
                     circle { cx: "6", cy: "18", r: "3" }
@@ -371,25 +292,42 @@ pub fn Icon(
                     circle { cx: "20", cy: "14", r: "2" }
                 },
                 IconKind::Rewind10 => rsx! {
-                    path { d: "M12 3a9 9 0 1 0 7.8 4.5" }
-                    path { d: "M20 3v5h-5" }
-                    path { d: "M9.5 10v4" }
-                    rect { x: "12", y: "10", width: "3.5", height: "4", rx: "1.5" }
+                    path { d: "M3 12a9 9 0 1 0 3-6.7L3 8" }
+                    path { d: "M3 3v5h5" }
+                    text {
+                        x: "12",
+                        y: "15.2",
+                        font_size: "7.8",
+                        font_weight: "700",
+                        text_anchor: "middle",
+                        fill: "currentColor",
+                        stroke: "none",
+                        "10"
+                    }
                 },
                 IconKind::Forward10 => rsx! {
-                    path { d: "M12 3a9 9 0 1 1-7.8 4.5" }
-                    path { d: "M4 3v5h5" }
-                    path { d: "M9.5 10v4" }
-                    rect { x: "12", y: "10", width: "3.5", height: "4", rx: "1.5" }
+                    path { d: "M21 12a9 9 0 1 1-3-6.7L21 8" }
+                    path { d: "M21 3v5h-5" }
+                    text {
+                        x: "12",
+                        y: "15.2",
+                        font_size: "7.8",
+                        font_weight: "700",
+                        text_anchor: "middle",
+                        fill: "currentColor",
+                        stroke: "none",
+                        "10"
+                    }
                 },
                 IconKind::Pause => rsx! {
-                    path { d: "M8 5v14m8-14v14" }
+                    rect { x: "6", y: "4.5", width: "4.2", height: "15", rx: "1.2", fill: "currentColor", stroke: "none" }
+                    rect { x: "13.8", y: "4.5", width: "4.2", height: "15", rx: "1.2", fill: "currentColor", stroke: "none" }
                 },
                 IconKind::Maximize => rsx! {
-                    path { d: "M4 9V4m0 0h5M4 4l5 5m11-5h-5m5 0v5m0-5-5 5M4 15v5m0 0h5m-5 0 5-5m11 5h-5m5 0v-5m0 5-5-5" }
+                    path { d: "M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4" }
                 },
                 IconKind::Minimize => rsx! {
-                    path { d: "M9 4v5m0 0H4M9 9 4 4m6-5v5m0 0h5m-5 0 5-4M9 20v-5m0 0H4m5 0-5 5m6 0v-5m0 0h5m-5 0 5 5" }
+                    path { d: "M9 4v4a1 1 0 0 1-1 1H4M20 9h-4a1 1 0 0 1-1-1V4M15 20v-4a1 1 0 0 1 1-1h4M4 15h4a1 1 0 0 1 1 1v4" }
                 },
                 IconKind::AspectRatio => rsx! {
                     rect { x: "2.5", y: "4.5", width: "19", height: "15", rx: "3.5" }
@@ -462,6 +400,25 @@ pub fn Icon(
                     path { d: "M15 3h6v6" }
                     path { d: "M10 14 21 3" }
                     path { d: "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" }
+                },
+                IconKind::SkipBack => rsx! {
+                    rect { x: "5", y: "5", width: "2.4", height: "14", rx: "0.8", fill: "currentColor", stroke: "none" }
+                    path { d: "M19 5.5v13a.8.8 0 0 1-1.26.65l-9.1-6.5a.8.8 0 0 1 0-1.3l9.1-6.5A.8.8 0 0 1 19 5.5Z", fill: "currentColor", stroke: "none" }
+                },
+                IconKind::SkipForward => rsx! {
+                    path { d: "M5 5.5v13a.8.8 0 0 0 1.26.65l9.1-6.5a.8.8 0 0 0 0-1.3l-9.1-6.5A.8.8 0 0 0 5 5.5Z", fill: "currentColor", stroke: "none" }
+                    rect { x: "16.6", y: "5", width: "2.4", height: "14", rx: "0.8", fill: "currentColor", stroke: "none" }
+                },
+                IconKind::Cast => rsx! {
+                    path { d: "M2 16.1A5 5 0 0 1 5.9 20" }
+                    path { d: "M2 12.05A9 9 0 0 1 9.95 20" }
+                    path { d: "M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6" }
+                    circle { cx: "2.5", cy: "19.5", r: "1", fill: "currentColor", stroke: "none" }
+                },
+                IconKind::Scissors => rsx! {
+                    circle { cx: "6", cy: "6", r: "3" }
+                    circle { cx: "6", cy: "18", r: "3" }
+                    path { d: "M20 4 8.12 15.88M14.47 14.48 20 20M8.12 8.12 12 12" }
                 },
             }
         }

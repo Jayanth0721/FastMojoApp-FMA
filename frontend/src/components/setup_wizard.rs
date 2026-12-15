@@ -81,6 +81,9 @@ pub fn SetupWizardModal() -> Element {
     rsx! {
         div {
             class: "modal-backdrop setup-wizard-backdrop",
+            role: "dialog",
+            aria_modal: "true",
+            aria_labelledby: "setup-wizard-heading",
             div {
                 class: "modal-dialog setup-wizard-dialog",
                 onclick: move |e| e.stop_propagation(),
@@ -88,26 +91,30 @@ pub fn SetupWizardModal() -> Element {
                     div { class: "setup-wizard-title",
                         Icon { kind: IconKind::Folder, size: 18 }
                         div {
-                            h3 { "FastMojo Workspace & Storage Setup" }
+                            h3 { id: "setup-wizard-heading", "FastMojo Workspace & Storage Setup" }
                             span { class: "setup-step-tag", "Step {step()} of 3" }
                         }
                     }
                     button {
                         class: "icon-button sm",
+                        r#type: "button",
                         title: "Skip setup for now",
+                        aria_label: "Skip setup for now",
                         onclick: move |_| wizard.open.set(false),
                         Icon { kind: IconKind::Close, size: 16 }
                     }
                 }
 
                 // Step Progress Strip
-                div { class: "setup-progress-strip",
+                div { class: "setup-progress-strip", role: "list", aria_label: "Setup steps",
                     for &(idx, title) in &[(1u8, "Destination Folder"), (2u8, "Details & Permissions"), (3u8, "Ready to Initialize")] {
                         div {
                             key: "{idx}",
+                            role: "listitem",
+                            aria_current: if step() == idx { "step" } else { "" },
                             class: if step() == idx { "setup-step-pill active" } else if step() > idx { "setup-step-pill done" } else { "setup-step-pill" },
                             span { class: "setup-step-num", "{idx}" }
-                            span { "{title}" }
+                            span { class: "setup-step-label", "{title}" }
                         }
                     }
                 }
@@ -121,9 +128,10 @@ pub fn SetupWizardModal() -> Element {
                             BlueprintGraphic { kind: BlueprintKind::StorageTree }
                         }
                         div { class: "setup-field-group",
-                            label { class: "label", "Workspace Destination Folder" }
+                            label { class: "label", r#for: "setup-workspace-root", "Workspace Destination Folder" }
                             div { class: "setup-path-row",
                                 input {
+                                    id: "setup-workspace-root",
                                     class: "input",
                                     value: "{root_dir}",
                                     oninput: move |e| root_dir.set(e.value()),

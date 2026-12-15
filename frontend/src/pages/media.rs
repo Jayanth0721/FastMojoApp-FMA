@@ -610,12 +610,29 @@ pub fn Media() -> Element {
                 }
 
                 div { class: "search-group",
-                    input {
-                        class: "input",
-                        r#type: "search",
-                        placeholder: "Search library…",
-                        value: "{search}",
-                        oninput: move |e| search.set(e.value()),
+                    div { class: "search-input-wrap media-search-wrap",
+                        label { class: "sr-only", r#for: "media-library-search", "Search media library" }
+                        Icon { kind: IconKind::Search, size: 16, class: "search-icon".to_string() }
+                        input {
+                            id: "media-library-search",
+                            class: "input search-input",
+                            r#type: "search",
+                            placeholder: "Search library…",
+                            aria_label: "Search media library",
+                            autocomplete: "off",
+                            value: "{search}",
+                            oninput: move |e| search.set(e.value()),
+                        }
+                        if !search.read().is_empty() {
+                            button {
+                                class: "search-clear-btn",
+                                r#type: "button",
+                                title: "Clear search",
+                                aria_label: "Clear search",
+                                onclick: move |_| search.set(String::new()),
+                                Icon { kind: IconKind::Close, size: 14 }
+                            }
+                        }
                     }
                 }
 
@@ -2530,50 +2547,53 @@ fn MediaPlayerModal(
                                 button {
                                     class: "hud-round-btn",
                                     title: "Previous in Playlist",
+                                    aria_label: "Previous in playlist",
                                     onclick: move |_| on_select.call(prev.clone()),
-                                    Icon { kind: IconKind::ChevronLeft, size: 16 }
+                                    Icon { kind: IconKind::SkipBack, size: 18 }
                                 }
                             }
                             button {
                                 class: "hud-round-btn",
-                                title: "Rewind 10 seconds (J / â†)",
+                                title: "Rewind 10 seconds (J / ←)",
+                                aria_label: "Rewind 10 seconds",
                                 onclick: move |_| {
                                     spawn(async move {
                                         let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.currentTime -= 10;");
                                     });
                                 },
-                                Icon { kind: IconKind::ChevronLeft, size: 15 }
-                                span { "-10s" }
+                                Icon { kind: IconKind::Rewind10, size: 22 }
                             }
                             button {
                                 id: "theatre-play-btn",
                                 class: "play-pause-btn is-playing",
                                 title: "Play / Pause (Space)",
+                                aria_label: "Play or pause",
                                 onclick: move |_| {
                                     spawn(async move {
                                         let _ = document::eval("let v = document.querySelector('.player-video'); if (v) { if (v.paused) v.play(); else v.pause(); }");
                                     });
                                 },
-                                span { class: "play-icon", Icon { kind: IconKind::Play, size: 22 } }
-                                span { class: "pause-icon", Icon { kind: IconKind::Pause, size: 22 } }
+                                span { class: "play-icon", Icon { kind: IconKind::Play, size: 24 } }
+                                span { class: "pause-icon", Icon { kind: IconKind::Pause, size: 24 } }
                             }
                             button {
                                 class: "hud-round-btn",
                                 title: "Forward 10 seconds (L / →)",
+                                aria_label: "Forward 10 seconds",
                                 onclick: move |_| {
                                     spawn(async move {
                                         let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.currentTime += 10;");
                                     });
                                 },
-                                span { "+10s" }
-                                Icon { kind: IconKind::ChevronRight, size: 15 }
+                                Icon { kind: IconKind::Forward10, size: 22 }
                             }
                             if let Some(next) = next_name.clone() {
                                 button {
                                     class: "hud-round-btn",
                                     title: "Next in Playlist",
+                                    aria_label: "Next in playlist",
                                     onclick: move |_| on_select.call(next.clone()),
-                                    Icon { kind: IconKind::ChevronRight, size: 16 }
+                                    Icon { kind: IconKind::SkipForward, size: 18 }
                                 }
                             }
                         }
@@ -2585,6 +2605,7 @@ fn MediaPlayerModal(
                                 button {
                                     class: "unlock-screen-button",
                                     title: "Click to Unlock Controls (or press K)",
+                                    aria_label: "Unlock player controls",
                                     onclick: move |_| screen_locked.set(false),
                                     Icon { kind: IconKind::Unlock, size: 16 }
                                     span { "Tap to Unlock" }
@@ -2602,6 +2623,7 @@ fn MediaPlayerModal(
                                     id: "theatre-back-btn",
                                     class: "icon-button sm",
                                     title: "Back / Exit (Esc)",
+                                    aria_label: "Exit player",
                                     onclick: move |_| {
                                         if is_expanded() {
                                             is_expanded.set(false);
@@ -2657,6 +2679,7 @@ fn MediaPlayerModal(
                                 button {
                                     class: "hud-round-btn",
                                     title: "Screen Lock (Kid Lock) - Hides all controls and blocks touches (K)",
+                                    aria_label: "Lock player controls",
                                     onclick: move |_| screen_locked.set(true),
                                     Icon { kind: IconKind::Lock, size: 16 }
                                 }
@@ -2687,6 +2710,9 @@ fn MediaPlayerModal(
                                         div {
                                             id: "theatre-track-wrapper",
                                             class: "{track_cls}",
+                                            role: "slider",
+                                            tabindex: "0",
+                                            aria_label: "Seek timeline",
                                             title: "Click or drag to seek",
                                             onclick: move |e| {
                                                 e.stop_propagation();
@@ -2725,6 +2751,8 @@ fn MediaPlayerModal(
                                         button {
                                             class: "volume-mute-btn",
                                             title: "Mute / Unmute (M)",
+                                            aria_label: if is_muted() { "Unmute audio" } else { "Mute audio" },
+                                            aria_pressed: is_muted(),
                                             onclick: move |_| {
                                                 is_muted.set(!is_muted());
                                                 spawn(async move {
@@ -2740,6 +2768,7 @@ fn MediaPlayerModal(
                                         input {
                                             class: "volume-boost-slider",
                                             r#type: "range",
+                                            aria_label: "Volume level",
                                             min: "0",
                                             max: "200",
                                             step: "5",
@@ -2756,7 +2785,7 @@ fn MediaPlayerModal(
                                         span {
                                             class: if volume() > 100.0 { "volume-readout is-boosted" } else { "volume-readout" },
                                             if volume() > 100.0 {
-                                                "{volume():.0}% 🔥"
+                                                "{volume():.0}% Boost"
                                             } else {
                                                 "{volume():.0}%"
                                             }
@@ -2771,7 +2800,7 @@ fn MediaPlayerModal(
                                                 onclick: move |_| {
                                                     if active_cat() == Some("audio_subs") { active_cat.set(None); } else { active_cat.set(Some("audio_subs")); }
                                                 },
-                                                Icon { kind: IconKind::Sliders, size: 14 }
+                                                Icon { kind: IconKind::Sliders, size: 15 }
                                                 span { "Audio & Subs" }
                                             }
                                             button {
@@ -2780,7 +2809,7 @@ fn MediaPlayerModal(
                                                 onclick: move |_| {
                                                     if active_cat() == Some("playback") { active_cat.set(None); } else { active_cat.set(Some("playback")); }
                                                 },
-                                                Icon { kind: IconKind::Speedometer, size: 14 }
+                                                Icon { kind: IconKind::Speedometer, size: 15 }
                                                 span { "Playback" }
                                             }
                                             button {
@@ -2789,7 +2818,7 @@ fn MediaPlayerModal(
                                                 onclick: move |_| {
                                                     if active_cat() == Some("view") { active_cat.set(None); } else { active_cat.set(Some("view")); }
                                                 },
-                                                Icon { kind: IconKind::AspectRatio, size: 14 }
+                                                Icon { kind: IconKind::AspectRatio, size: 15 }
                                                 span { "View" }
                                             }
                                             button {
@@ -2798,7 +2827,7 @@ fn MediaPlayerModal(
                                                 onclick: move |_| {
                                                     if active_cat() == Some("tools") { active_cat.set(None); } else { active_cat.set(Some("tools")); }
                                                 },
-                                                Icon { kind: IconKind::Split, size: 14 }
+                                                Icon { kind: IconKind::Scissors, size: 15 }
                                                 span { "Tools" }
                                             }
                                         }
@@ -2834,7 +2863,7 @@ fn MediaPlayerModal(
                                                     }
                                                 }
                                             },
-                                            Icon { kind: IconKind::ArrowUpRight, size: 15 }
+                                            Icon { kind: IconKind::Cast, size: 15 }
                                             span { "Cast" }
                                         }
                                         button {
@@ -2871,7 +2900,8 @@ fn MediaPlayerModal(
                                         onclick: move |_| {
                                             if drawer() == Some("seek_theme") { drawer.set(None); } else { drawer.set(Some("seek_theme")); }
                                         },
-                                        span { "🏎️ Seek" }
+                                        Icon { kind: IconKind::Sliders, size: 15 }
+                                        span { "Seek" }
                                     }
                                     button {
                                         class: "theatre-pill-btn",
@@ -2903,6 +2933,7 @@ fn MediaPlayerModal(
                                     button {
                                         class: "hud-round-btn",
                                         title: "Capture High-Res Frame Snapshot (S)",
+                                        aria_label: "Capture frame snapshot",
                                         onclick: {
                                             let fn_copy = filename.clone();
                                             move |_| {
@@ -2918,6 +2949,7 @@ fn MediaPlayerModal(
                                         id: "theatre-fullscreen-btn",
                                         class: "hud-round-btn",
                                         title: if is_expanded() { "Restore Window (Esc / F)" } else { "Expand to Fullscreen (F)" },
+                                        aria_label: if is_expanded() { "Exit fullscreen" } else { "Enter fullscreen" },
                                         onclick: move |_| {
                                             let next = !is_expanded();
                                             is_expanded.set(next);
@@ -2990,6 +3022,7 @@ fn MediaPlayerModal(
                                                             Icon { kind: IconKind::Volume, size: 14 }
                                                             select {
                                                                 class: "speed-select-native",
+                                                                aria_label: "Audio language track",
                                                                 value: "{selected_audio_track().unwrap_or(0)}",
                                                                 onchange: move |e| {
                                                                     if let Ok(idx) = e.value().parse::<usize>() {
@@ -3063,6 +3096,7 @@ fn MediaPlayerModal(
                                                         Icon { kind: IconKind::Speedometer, size: 14 }
                                                         select {
                                                             class: "speed-select-native",
+                                                            aria_label: "Playback speed",
                                                             title: "Playback Speed",
                                                             value: "{playback_rate()}",
                                                             onchange: move |e| {
@@ -3163,7 +3197,8 @@ fn MediaPlayerModal(
                                                         onclick: move |_| {
                                                             if drawer() == Some("seek_theme") { drawer.set(None); } else { drawer.set(Some("seek_theme")); }
                                                         },
-                                                        span { "🏎️ Seekbar Style" }
+                                                        Icon { kind: IconKind::Sliders, size: 14 }
+                                                        span { "Seekbar Style" }
                                                     }
                                                     button {
                                                         class: if drawer() == Some("trim") { "theatre-pill-btn active" } else { "theatre-pill-btn" },
@@ -3171,7 +3206,7 @@ fn MediaPlayerModal(
                                                         onclick: move |_| {
                                                             if drawer() == Some("trim") { drawer.set(None); } else { drawer.set(Some("trim")); }
                                                         },
-                                                        Icon { kind: IconKind::Split, size: 14 }
+                                                        Icon { kind: IconKind::Scissors, size: 14 }
                                                         span { "Trim" }
                                                     }
                                                     button {
@@ -3227,6 +3262,7 @@ fn MediaPlayerModal(
                                     input {
                                         class: "volume-boost-slider",
                                         r#type: "range",
+                                        aria_label: "Audio volume level",
                                         min: "0",
                                         max: "200",
                                         step: "5",
@@ -3243,7 +3279,7 @@ fn MediaPlayerModal(
                                     span {
                                         class: if volume() > 100.0 { "volume-readout is-boosted" } else { "volume-readout" },
                                         if volume() > 100.0 {
-                                            "{volume():.0}% 🔥"
+                                            "{volume():.0}% Boost"
                                         } else {
                                             "{volume():.0}%"
                                         }
@@ -3283,6 +3319,7 @@ fn MediaPlayerModal(
                                             button {
                                                 class: if photo_edit_open() { "photo-edit-pill active" } else { "photo-edit-pill" },
                                                 title: "Quick Image Adjustments",
+                                                aria_label: "Quick image adjustments",
                                                 onclick: move |_| photo_edit_open.set(!photo_edit_open()),
                                                 Icon { kind: IconKind::Edit, size: 15 }
                                                 span { "Edit" }
@@ -3290,12 +3327,14 @@ fn MediaPlayerModal(
                                             button {
                                                 class: "photo-tool-btn",
                                                 title: "Rotate 90° (R)",
+                                                aria_label: "Rotate 90 degrees",
                                                 onclick: move |_| rotation.set((rotation() + 90) % 360),
                                                 Icon { kind: IconKind::Rotate, size: 16 }
                                             }
                                             button {
                                                 class: if mirror_mode() { "photo-tool-btn active" } else { "photo-tool-btn" },
                                                 title: "Flip Horizontal",
+                                                aria_label: "Flip horizontal",
                                                 onclick: move |_| mirror_mode.set(!mirror_mode()),
                                                 Icon { kind: IconKind::FlipHorizontal, size: 16 }
                                             }
@@ -3304,11 +3343,13 @@ fn MediaPlayerModal(
                                                 href: "{url}",
                                                 download: "{filename}",
                                                 title: "Save / Download Image",
+                                                aria_label: "Download image",
                                                 Icon { kind: IconKind::Download, size: 16 }
                                             }
                                             button {
                                                 class: "photo-tool-btn",
                                                 title: "Print Image",
+                                                aria_label: "Print image",
                                                 onclick: move |_| {
                                                     spawn(async move {
                                                         let _ = document::eval("window.print();");
@@ -3319,6 +3360,7 @@ fn MediaPlayerModal(
                                             button {
                                                 class: if drawer() == Some("share") { "photo-tool-btn active" } else { "photo-tool-btn" },
                                                 title: "Share Image",
+                                                aria_label: "Share image",
                                                 onclick: move |_| {
                                                     if drawer() == Some("share") { drawer.set(None); } else { drawer.set(Some("share")); }
                                                 },
@@ -3327,6 +3369,7 @@ fn MediaPlayerModal(
                                             button {
                                                 class: "photo-tool-btn danger-btn",
                                                 title: "Delete Image",
+                                                aria_label: "Delete image",
                                                 onclick: move |_| confirm_delete.set(true),
                                                 Icon { kind: IconKind::Trash, size: 16 }
                                             }
@@ -3341,21 +3384,24 @@ fn MediaPlayerModal(
                                                 button {
                                                     class: "photo-tool-btn",
                                                     title: "Previous Image (Left Arrow)",
+                                                    aria_label: "Previous image",
                                                     onclick: move |_| on_select.call(p.clone()),
-                                                    Icon { kind: IconKind::ChevronLeft, size: 16 }
+                                                    Icon { kind: IconKind::SkipBack, size: 16 }
                                                 }
                                             }
                                             if let Some(n) = next_img {
                                                 button {
                                                     class: "photo-tool-btn",
                                                     title: "Next Image (Right Arrow)",
+                                                    aria_label: "Next image",
                                                     onclick: move |_| on_select.call(n.clone()),
-                                                    Icon { kind: IconKind::ChevronRight, size: 16 }
+                                                    Icon { kind: IconKind::SkipForward, size: 16 }
                                                 }
                                             }
                                             button {
                                                 class: "photo-openwith-pill",
                                                 title: "Open raw image in browser tab",
+                                                aria_label: "Open raw image",
                                                 onclick: move |_| {
                                                     let target = url_open.clone();
                                                     spawn(async move {
@@ -3368,6 +3414,7 @@ fn MediaPlayerModal(
                                             button {
                                                 class: "photo-tool-btn close-btn",
                                                 title: "Close Viewer (Esc)",
+                                                aria_label: "Close viewer",
                                                 onclick: move |_| on_close.call(()),
                                                 Icon { kind: IconKind::Close, size: 16 }
                                             }
@@ -3411,6 +3458,7 @@ fn MediaPlayerModal(
                                             button {
                                                 class: "photo-nav-overlay prev",
                                                 title: "Previous Image",
+                                                aria_label: "Previous image",
                                                 onclick: move |_| on_select.call(p.clone()),
                                                 Icon { kind: IconKind::ChevronLeft, size: 22 }
                                             }
@@ -3438,6 +3486,7 @@ fn MediaPlayerModal(
                                             button {
                                                 class: "photo-nav-overlay next",
                                                 title: "Next Image",
+                                                aria_label: "Next image",
                                                 onclick: move |_| on_select.call(n.clone()),
                                                 Icon { kind: IconKind::ChevronRight, size: 22 }
                                             }
@@ -3450,6 +3499,7 @@ fn MediaPlayerModal(
                                             button {
                                                 class: if drawer() == Some("queue") { "photo-tool-btn active" } else { "photo-tool-btn" },
                                                 title: "Toggle Library Filmstrip / Queue",
+                                                aria_label: "Toggle queue",
                                                 onclick: move |_| {
                                                     if drawer() == Some("queue") { drawer.set(None); } else { drawer.set(Some("queue")); }
                                                 },
@@ -3458,6 +3508,7 @@ fn MediaPlayerModal(
                                             button {
                                                 class: if photo_slideshow() { "photo-tool-btn active" } else { "photo-tool-btn" },
                                                 title: "Advance / Slideshow Next",
+                                                aria_label: if photo_slideshow() { "Pause slideshow" } else { "Start slideshow" },
                                                 onclick: {
                                                     let s_next = slideshow_next.clone();
                                                     move |_| {
@@ -3504,6 +3555,7 @@ fn MediaPlayerModal(
                                             button {
                                                 class: if drawer() == Some("info") { "photo-tool-btn active" } else { "photo-tool-btn" },
                                                 title: "File Details",
+                                                aria_label: "File details",
                                                 onclick: move |_| {
                                                     if drawer() == Some("info") { drawer.set(None); } else { drawer.set(Some("info")); }
                                                 },
@@ -3512,6 +3564,7 @@ fn MediaPlayerModal(
                                             button {
                                                 class: if (zoom() - 1.0).abs() < 0.01 { "photo-tool-btn active" } else { "photo-tool-btn" },
                                                 title: "Reset Fit / 100%",
+                                                aria_label: "Reset zoom",
                                                 onclick: move |_| {
                                                     if (zoom() - 1.0).abs() < 0.01 {
                                                         zoom.set(0.8);
@@ -3525,6 +3578,7 @@ fn MediaPlayerModal(
                                             select {
                                                 class: "photo-zoom-select",
                                                 title: "Select Zoom Level",
+                                                aria_label: "Zoom level",
                                                 value: "{zoom_pct}",
                                                 onchange: move |e| {
                                                     if let Ok(pct) = e.value().parse::<f64>() {
@@ -3542,6 +3596,7 @@ fn MediaPlayerModal(
                                             button {
                                                 class: "photo-tool-btn",
                                                 title: "Zoom Out",
+                                                aria_label: "Zoom out",
                                                 onclick: move |_| zoom.set((zoom() - 0.15).max(0.25)),
                                                 Icon { kind: IconKind::ZoomOut, size: 16 }
                                             }
@@ -3549,6 +3604,7 @@ fn MediaPlayerModal(
                                             input {
                                                 class: "photo-zoom-slider",
                                                 r#type: "range",
+                                                aria_label: "Zoom slider",
                                                 min: "25",
                                                 max: "400",
                                                 step: "5",
@@ -3563,6 +3619,7 @@ fn MediaPlayerModal(
                                             button {
                                                 class: "photo-tool-btn",
                                                 title: "Zoom In",
+                                                aria_label: "Zoom in",
                                                 onclick: move |_| zoom.set((zoom() + 0.15).min(4.0)),
                                                 Icon { kind: IconKind::ZoomIn, size: 16 }
                                             }
@@ -3572,6 +3629,7 @@ fn MediaPlayerModal(
                                             button {
                                                 class: "photo-tool-btn",
                                                 title: "Toggle Fullscreen (F)",
+                                                aria_label: if is_expanded() { "Exit fullscreen" } else { "Enter fullscreen" },
                                                 onclick: move |_| {
                                                     let next = !is_expanded();
                                                     is_expanded.set(next);
@@ -3621,6 +3679,7 @@ fn MediaPlayerModal(
                             }
                             button {
                                 class: "icon-button sm",
+                                aria_label: "Close aspect ratio preview",
                                 onclick: move |_| drawer.set(None),
                                 Icon { kind: IconKind::Close, size: 16 }
                             }

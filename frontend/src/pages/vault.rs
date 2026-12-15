@@ -432,9 +432,14 @@ pub fn Vault() -> Element {
                 div { class: "keep-workspace",
                     div { class: "keep-top-bar",
                         div { class: "search-input-wrap keep-search-wrap",
+                            label { class: "sr-only", r#for: "keep-notes-search", "Search quick notes" }
                             Icon { kind: IconKind::Search, size: 15, class: "search-icon".to_string() }
                             input {
+                                id: "keep-notes-search",
                                 class: "input search-input",
+                                r#type: "search",
+                                aria_label: "Search quick notes",
+                                autocomplete: "off",
                                 placeholder: "Search quick notes…",
                                 value: "{keep_search}",
                                 oninput: move |e| keep_search.set(e.value()),
@@ -755,9 +760,14 @@ pub fn Vault() -> Element {
                 div { class: "vault-layout",
                     aside { class: "vault-sidebar",
                         div { class: "search-input-wrap",
+                            label { class: "sr-only", r#for: "vault-notes-search", "Search vault notes" }
                             Icon { kind: IconKind::Search, size: 15, class: "search-icon".to_string() }
                             input {
+                                id: "vault-notes-search",
                                 class: "input search-input",
+                                r#type: "search",
+                                aria_label: "Search Markdown and text notes",
+                                autocomplete: "off",
                                 placeholder: "Search .md & .txt notes…",
                                 value: "{search}",
                                 oninput: move |e| search.set(e.value()),
