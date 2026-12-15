@@ -616,7 +616,7 @@ pub fn Settings() -> Element {
                             p { "Local-First Desktop & Web Productivity Suite • Zero Cloud Telemetry" }
                         }
                         div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap;",
-                            span { class: "badge badge-success", "v3.2.4.1 • Movie Party & Lost at Sea Edition" }
+                            span { class: "badge badge-success", "v3.2.4.2 • Movie Party & Lost at Sea Edition" }
                             button {
                                 class: "button secondary sm",
                                 disabled: checking_update(),
