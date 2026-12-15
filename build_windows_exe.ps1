@@ -37,4 +37,11 @@ foreach ($tool in @("ffmpeg.exe", "ffprobe.exe")) {
     }
 }
 
+# 4. Bundle license and third-party notices alongside FastMojoApp.exe
+foreach ($doc in @("LICENSE", "THIRD_PARTY_NOTICES.md")) {
+    if (Test-Path $doc) {
+        Copy-Item -Force $doc "dist\FastMojoApp\$doc"
+    }
+}
+
 Write-Host "Standalone Windows app built at: dist\FastMojoApp\FastMojoApp.exe"

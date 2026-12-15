@@ -3,6 +3,7 @@ name = "fastmojo-ui"
 version = "0.1.0"
 edition = "2021"
 description = "Cross-platform Dioxus frontend for FastMojoApp"
+license = "AGPL-3.0-only"
 publish = false
 
 [dependencies]

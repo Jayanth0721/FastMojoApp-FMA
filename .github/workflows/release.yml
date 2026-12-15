@@ -59,6 +59,7 @@ jobs:
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "frontend\dist\public"
           New-Item -ItemType Directory -Force -Path "frontend\dist\public" | Out-Null
           Copy-Item -Recurse -Force "frontend\target\dx\fastmojo-ui\release\web\public\*" "frontend\dist\public\"
+          Copy-Item -Force "LICENSE", "THIRD_PARTY_NOTICES.md" "frontend\dist\public\"
 
       - name: Run Backend Unit Tests
         run: .venv\Scripts\python.exe -m unittest discover -s tests -v
@@ -193,6 +194,7 @@ jobs:
           rm -rf android/app/src/main/assets/web
           mkdir -p android/app/src/main/assets/web
           cp -r frontend/target/dx/fastmojo-ui/release/web/public/* android/app/src/main/assets/web/
+          cp LICENSE THIRD_PARTY_NOTICES.md android/app/src/main/assets/web/
           test -f android/app/src/main/assets/web/index.html
 
       - name: Restore cargo-ndk cache

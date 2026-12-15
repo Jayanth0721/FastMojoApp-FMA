@@ -673,9 +673,37 @@ pub fn Settings() -> Element {
                             span { class: "diag-label", "Privacy & Offline UX" }
                             span { style: "font-size: 0.88rem; font-weight: 600; color: var(--accent-emerald);", "100% Local LAN • Interactive Lost-at-Sea Fallback" }
                         }
+                        div { class: "diag-item",
+                            span { class: "diag-label", "License" }
+                            span { style: "font-size: 0.88rem; font-weight: 600; color: var(--text-primary);", "GNU AGPL-3.0-only" }
+                        }
                     }
 
                     div { style: "margin-top: 16px; padding: 14px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); font-size: 0.84rem; color: var(--text-secondary); line-height: 1.5;",
+                        p { style: "margin: 0 0 6px 0;",
+                            strong { style: "color: var(--text-primary);", "License & Source Code: " }
+                            "Licensed under GNU AGPL-3.0. "
+                            a {
+                                href: "https://github.com/Jayanth0721/FastMojoApp-FMA",
+                                target: "_blank",
+                                rel: "noopener noreferrer",
+                                "Source Code"
+                            }
+                            " • "
+                            a {
+                                href: "https://github.com/Jayanth0721/FastMojoApp-FMA/blob/main/LICENSE",
+                                target: "_blank",
+                                rel: "noopener noreferrer",
+                                "AGPL-3.0 License"
+                            }
+                            " • "
+                            a {
+                                href: "https://github.com/Jayanth0721/FastMojoApp-FMA/blob/main/THIRD_PARTY_NOTICES.md",
+                                target: "_blank",
+                                rel: "noopener noreferrer",
+                                "Third-Party Notices"
+                            }
+                        }
                         p { style: "margin: 0 0 6px 0;",
                             strong { style: "color: var(--text-primary);", "Inspiration & Credits: " }
                             "Conversion presets and batch queue design inspired by "

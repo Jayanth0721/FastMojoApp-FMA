@@ -3,6 +3,7 @@ name = "fastmojo_android_core"
 version = "3.2.3"
 edition = "2021"
 description = "Embedded Rust HTTP/API core + C/C++ NDK FFI engine for FastMojoApp Android"
+license = "AGPL-3.0-only"
 
 [lib]
 name = "fastmojo_core"

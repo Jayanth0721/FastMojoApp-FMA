@@ -3,6 +3,7 @@
 [![GitHub Downloads](https://img.shields.io/github/downloads/Jayanth0721/FastMojoApp-FMA/total?style=for-the-badge&color=2563eb&label=Downloads)](https://github.com/Jayanth0721/FastMojoApp-FMA/releases)
 [![GitHub Release](https://img.shields.io/github/v/release/Jayanth0721/FastMojoApp-FMA?style=for-the-badge&color=0ea5e9)](https://github.com/Jayanth0721/FastMojoApp-FMA/releases)
 [![GitHub Stars](https://img.shields.io/github/stars/Jayanth0721/FastMojoApp-FMA?style=for-the-badge&color=f59e0b)](https://github.com/Jayanth0721/FastMojoApp-FMA/stargazers)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue?style=for-the-badge)](LICENSE)
 
 > **Formerly `3in1.py` → `Streamlit_Page-3.1` → `FastMojoApp (FMA)`** (`FastMojoApp-FMA` on GitHub)
 
@@ -246,3 +247,11 @@ If you find FastMojoApp useful:
 FastMojoApp (FMA) runs **100% locally on your machine**:
 - No account, cloud sign-in, or external telemetry required.
 - All document, image, audio/video, PDF signing, and OCR workflows execute on-device or on your explicitly configured home LAN server.
+
+---
+
+## 📄 License
+
+FastMojoApp is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**. See [LICENSE](LICENSE) for the full text and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party component notices (including PyMuPDF, FFmpeg, PDFium, Rust/Python libraries, and Google ML Kit).
+
+Corresponding source code (including LAN / Movie Party server components under AGPL-3.0 §13) is available at [github.com/Jayanth0721/FastMojoApp-FMA](https://github.com/Jayanth0721/FastMojoApp-FMA).

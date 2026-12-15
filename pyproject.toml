@@ -3,6 +3,8 @@ name = "fastmojoapp"
 version = "3.2.0"
 description = "Offline-first Media, File & PDF Studio, and Knowledge Vault built with FastAPI, Dioxus WASM, and PyWebView"
 readme = "README.md"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.12"
 dependencies = [
     "comtypes>=1.5.0; sys_platform == 'win32'",

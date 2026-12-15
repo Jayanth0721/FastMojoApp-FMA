@@ -15,6 +15,7 @@ PrivilegesRequired=lowest
 DisableProgramGroupPage=yes
 OutputDir=.
 OutputBaseFilename=FastMojoApp-Setup
+LicenseFile=LICENSE
 SetupIconFile=FastMojoApp.ico
 UninstallDisplayIcon={app}\FastMojoApp.exe
 Compression=lzma2/normal

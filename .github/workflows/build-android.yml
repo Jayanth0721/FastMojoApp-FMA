@@ -125,6 +125,7 @@ jobs:
           rm -rf frontend/dist/public android/app/src/main/assets/web
           mkdir -p frontend/dist/public android/app/src/main/assets/web
           cp -r frontend/target/dx/fastmojo-ui/release/web/public/* frontend/dist/public/
+          cp LICENSE THIRD_PARTY_NOTICES.md frontend/dist/public/
           cp -r frontend/dist/public/* android/app/src/main/assets/web/
           test -f android/app/src/main/assets/web/index.html
 
