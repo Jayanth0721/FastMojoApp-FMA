@@ -17,6 +17,8 @@ from backend.config import (
     IMAGE_EXTENSIONS,
     UPLOAD_DIR,
     VIDEO_EXTENSIONS,
+    find_bundled_binary,
+    hidden_subprocess_kwargs,
     safe_filename,
     safe_resolve,
 )
@@ -32,17 +34,8 @@ mimetypes.add_type("image/webp", ".webp")
 
 @lru_cache(maxsize=1)
 def has_ffprobe() -> bool:
-    """Return whether ffprobe is available on PATH."""
-    try:
-        subprocess.run(
-            ["ffprobe", "-version"],
-            capture_output=True,
-            timeout=3,
-            check=False,
-        )
-        return True
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
-        return False
+    """Return whether ffprobe is bundled or available on PATH (no cold subprocess)."""
+    return find_bundled_binary("ffprobe") is not None
 
 
 @lru_cache(maxsize=1)
@@ -56,25 +49,28 @@ def has_pillow() -> bool:
         return False
 
 
-def _probe_duration(file_path: Path) -> float | None:
-    if not has_ffprobe():
+@lru_cache(maxsize=256)
+def _probe_duration_cached(path_str: str, size: int, mtime_ns: int) -> float | None:
+    ffprobe_bin = find_bundled_binary("ffprobe")
+    if not ffprobe_bin:
         return None
     try:
         probe = subprocess.run(
             [
-                "ffprobe",
+                ffprobe_bin,
                 "-v",
                 "error",
                 "-show_entries",
                 "format=duration",
                 "-of",
                 "default=noprint_wrappers=1:nokey=1",
-                str(file_path),
+                path_str,
             ],
             capture_output=True,
             text=True,
             timeout=5,
             check=False,
+            **hidden_subprocess_kwargs(),
         )
         output = probe.stdout.strip()
         if output:
@@ -84,16 +80,27 @@ def _probe_duration(file_path: Path) -> float | None:
     return None
 
 
-def _probe_video_meta(file_path: Path) -> dict[str, Any]:
-    """Extract width, height, codec, and duration using ffprobe."""
+def _probe_duration(file_path: Path) -> float | None:
     if not has_ffprobe():
+        return None
+    try:
+        st = file_path.stat()
+    except OSError:
+        return None
+    return _probe_duration_cached(str(file_path), st.st_size, st.st_mtime_ns)
+
+
+@lru_cache(maxsize=256)
+def _probe_video_meta_cached(path_str: str, size: int, mtime_ns: int) -> dict[str, Any]:
+    ffprobe_bin = find_bundled_binary("ffprobe")
+    if not ffprobe_bin:
         return {}
     try:
         import json
 
         probe = subprocess.run(
             [
-                "ffprobe",
+                ffprobe_bin,
                 "-v",
                 "error",
                 "-select_streams",
@@ -104,12 +111,13 @@ def _probe_video_meta(file_path: Path) -> dict[str, Any]:
                 "format=duration",
                 "-of",
                 "json",
-                str(file_path),
+                path_str,
             ],
             capture_output=True,
             text=True,
             timeout=5,
             check=False,
+            **hidden_subprocess_kwargs(),
         )
         data = json.loads(probe.stdout)
         meta: dict[str, Any] = {}
@@ -134,6 +142,17 @@ def _probe_video_meta(file_path: Path) -> dict[str, Any]:
         return meta
     except Exception:
         return {}
+
+
+def _probe_video_meta(file_path: Path) -> dict[str, Any]:
+    """Extract width, height, codec, and duration using ffprobe (cached by size/mtime)."""
+    if not has_ffprobe():
+        return {}
+    try:
+        st = file_path.stat()
+    except OSError:
+        return {}
+    return dict(_probe_video_meta_cached(str(file_path), st.st_size, st.st_mtime_ns))
 
 
 _PIL_MODE_BITS: dict[str, int] = {
@@ -265,20 +284,17 @@ def rename_media_file(old_name: str, new_name: str) -> tuple[str, str]:
     return clean_old, clean_new
 
 
-def probe_audio_tracks(filename: str) -> list[dict[str, Any]]:
+def _probe_audio_tracks_for_path(file_path: Path) -> list[dict[str, Any]]:
     """Return audio stream metadata (index, language, title, codec, channels) via ffprobe."""
-    clean_name = safe_filename(filename)
-    file_path = safe_resolve(UPLOAD_DIR, clean_name)
-    if not file_path.exists() or not file_path.is_file():
-        raise HTTPException(status_code=404, detail="File not found")
-    if not has_ffprobe():
+    ffprobe_bin = find_bundled_binary("ffprobe")
+    if not ffprobe_bin:
         return []
     try:
         import json
 
         probe = subprocess.run(
             [
-                "ffprobe",
+                ffprobe_bin,
                 "-v",
                 "error",
                 "-select_streams",
@@ -293,6 +309,7 @@ def probe_audio_tracks(filename: str) -> list[dict[str, Any]]:
             text=True,
             timeout=8,
             check=False,
+            **hidden_subprocess_kwargs(),
         )
         data = json.loads(probe.stdout or "{}")
         tracks: list[dict[str, Any]] = []
@@ -315,15 +332,28 @@ def probe_audio_tracks(filename: str) -> list[dict[str, Any]]:
         return []
 
 
+def probe_audio_tracks(filename: str) -> list[dict[str, Any]]:
+    """Return audio stream metadata for an uploaded file via ffprobe."""
+    clean_name = safe_filename(filename)
+    file_path = safe_resolve(UPLOAD_DIR, clean_name)
+    if not file_path.exists() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    return _probe_audio_tracks_for_path(file_path)
+
+
 def _ensure_audio_track_mp4(file_path: Path, audio_track: int) -> Path:
     """Remux a specific audio stream index into a cached fast-start MP4 for browser playback."""
     cache_dir = UPLOAD_DIR / ".track_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    cached = cache_dir / f"{file_path.stem}.a{audio_track}.mp4"
-    if cached.exists() and cached.stat().st_mtime >= file_path.stat().st_mtime and cached.stat().st_size > 0:
+    st = file_path.stat()
+    key = hashlib.sha256(
+        f"{file_path.resolve()}|{st.st_size}|{st.st_mtime_ns}|{audio_track}".encode("utf-8", errors="ignore")
+    ).hexdigest()[:16]
+    cached = cache_dir / f"{key}.a{audio_track}.mp4"
+    if cached.exists() and cached.stat().st_size > 0:
         return cached
 
-    ffmpeg_bin = shutil.which("ffmpeg")
+    ffmpeg_bin = find_bundled_binary("ffmpeg")
     if not ffmpeg_bin:
         raise HTTPException(status_code=503, detail="ffmpeg is required to switch audio tracks")
 
@@ -346,7 +376,7 @@ def _ensure_audio_track_mp4(file_path: Path, audio_track: int) -> Path:
         "+faststart",
         str(cached),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False, **hidden_subprocess_kwargs())
     if proc.returncode != 0 or not cached.exists() or cached.stat().st_size == 0:
         cached.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail=f"Unable to select audio track {audio_track}")
@@ -442,8 +472,9 @@ def trim_media_clip(
     out_filename = f"{out_stem}{ext}"
     out_path = safe_resolve(CONVERT_DIR, out_filename)
 
+    ffmpeg_bin = find_bundled_binary("ffmpeg") or "ffmpeg"
     cmd_copy = [
-        "ffmpeg",
+        ffmpeg_bin,
         "-y",
         "-ss",
         f"{s:.3f}",
@@ -457,12 +488,12 @@ def trim_media_clip(
         "make_zero",
         str(out_path),
     ]
-    proc = subprocess.run(cmd_copy, capture_output=True, text=True, timeout=180, check=False)
+    proc = subprocess.run(cmd_copy, capture_output=True, text=True, timeout=180, check=False, **hidden_subprocess_kwargs())
     mode = "lossless-copy"
     if proc.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
         # Clean fallback re-encode if container keyframe boundary rejects stream copy
         cmd_reenc = [
-            "ffmpeg",
+            ffmpeg_bin,
             "-y",
             "-ss",
             f"{s:.3f}",
@@ -472,7 +503,7 @@ def trim_media_clip(
             str(src_path),
             str(out_path),
         ]
-        proc2 = subprocess.run(cmd_reenc, capture_output=True, text=True, timeout=300, check=False)
+        proc2 = subprocess.run(cmd_reenc, capture_output=True, text=True, timeout=300, check=False, **hidden_subprocess_kwargs())
         if proc2.returncode != 0 or not out_path.exists():
             err = (proc2.stderr or proc.stderr or "FFmpeg trim failed").strip()[-240:]
             raise RuntimeError(err)
@@ -677,8 +708,50 @@ def add_local_media_root(raw_path: str) -> dict[str, Any]:
     return list_local_media_folders()
 
 
-def stream_local_media_item(item_id: str, request: Request) -> StreamingResponse | FileResponse:
-    """Stream one indexed local media item with HTTP byte-range support (no raw paths)."""
+def _classify_local_media_category(path: Path) -> str | None:
+    ext = path.suffix.lower()
+    if ext in VIDEO_EXTENSIONS:
+        return "video"
+    if ext in AUDIO_EXTENSIONS:
+        return "audio"
+    if ext in IMAGE_EXTENSIONS:
+        return "image"
+    return None
+
+
+def register_direct_local_file(raw_path: str) -> dict[str, Any] | None:
+    """Index one explicit local file path passed via OS launch arguments (Open With)."""
+    candidate = Path((raw_path or "").strip().strip('"'))
+    if not candidate.is_file():
+        return None
+    category = _classify_local_media_category(candidate)
+    if category is None:
+        return None
+    resolved = candidate.resolve()
+    st = resolved.stat()
+    mime, _ = mimetypes.guess_type(str(resolved))
+    default_mime = (
+        "video/mp4"
+        if category == "video"
+        else ("audio/mpeg" if category == "audio" else "image/jpeg")
+    )
+    mime = mime or default_mime
+    item_id = _local_token("f", resolved)
+    with _LOCAL_INDEX_LOCK:
+        _LOCAL_ITEM_MAP[item_id] = (resolved, mime)
+    return {
+        "id": item_id,
+        "name": resolved.name,
+        "size": st.st_size,
+        "category": category,
+        "mime": mime,
+        "modified": st.st_mtime,
+        "url": f"/api/media/local-stream/{item_id}",
+    }
+
+
+def get_local_media_item(item_id: str) -> dict[str, Any]:
+    """Return metadata for one previously indexed local media item (no raw path)."""
     if not re.match(r"^f_[0-9a-f]{16}$", item_id):
         raise HTTPException(status_code=400, detail="Invalid media item id")
     with _LOCAL_INDEX_LOCK:
@@ -688,6 +761,50 @@ def stream_local_media_item(item_id: str, request: Request) -> StreamingResponse
     file_path, media_type = entry
     if not file_path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
-    resp = _serve_file_with_ranges(file_path, media_type, request)
+    st = file_path.stat()
+    category = _classify_local_media_category(file_path) or "video"
+    return {
+        "id": item_id,
+        "name": file_path.name,
+        "size": st.st_size,
+        "category": category,
+        "mime": media_type,
+        "modified": st.st_mtime,
+        "url": f"/api/media/local-stream/{item_id}",
+    }
+
+
+def probe_local_audio_tracks(item_id: str) -> list[dict[str, Any]]:
+    """Probe embedded audio tracks for one indexed local media item via ffprobe."""
+    if not re.match(r"^f_[0-9a-f]{16}$", item_id):
+        raise HTTPException(status_code=400, detail="Invalid media item id")
+    with _LOCAL_INDEX_LOCK:
+        entry = _LOCAL_ITEM_MAP.get(item_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Local media item not indexed")
+    file_path, _media_type = entry
+    if not file_path.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    return _probe_audio_tracks_for_path(file_path)
+
+
+def stream_local_media_item(
+    item_id: str, request: Request, audio_track: int | None = None
+) -> StreamingResponse | FileResponse:
+    """Stream one indexed local media item (or selected audio track) with HTTP byte-range support."""
+    if not re.match(r"^f_[0-9a-f]{16}$", item_id):
+        raise HTTPException(status_code=400, detail="Invalid media item id")
+    with _LOCAL_INDEX_LOCK:
+        entry = _LOCAL_ITEM_MAP.get(item_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Local media item not indexed")
+    file_path, media_type = entry
+    if not file_path.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    if audio_track is not None and audio_track > 0:
+        cached = _ensure_audio_track_mp4(file_path, audio_track)
+        resp = _serve_file_with_ranges(cached, "video/mp4", request)
+    else:
+        resp = _serve_file_with_ranges(file_path, media_type, request)
     resp.headers["X-Content-Type-Options"] = "nosniff"
     return resp

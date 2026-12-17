@@ -11,10 +11,12 @@ from backend.services.media import (
     add_local_media_root,
     build_media_response,
     delete_media_file,
+    get_local_media_item,
     list_local_media_folder_items,
     list_local_media_folders,
     list_media_files,
     probe_audio_tracks,
+    probe_local_audio_tracks,
     rename_media_file,
     save_uploaded_media,
     stream_local_media_item,
@@ -116,11 +118,31 @@ def api_list_local_folder_items(folder_id: str, request: Request) -> dict[str, A
     return list_local_media_folder_items(folder_id)
 
 
+@router.get("/api/media/local-item/{item_id}")
+def api_get_local_media_item(item_id: str, request: Request) -> dict[str, Any]:
+    if _is_remote_locked(request):
+        raise HTTPException(status_code=403, detail="Local media is only accessible on this device.")
+    return get_local_media_item(item_id)
+
+
+@router.get("/api/media/local-tracks/{item_id}")
+def api_get_local_media_tracks(item_id: str, request: Request) -> dict[str, Any]:
+    if _is_remote_locked(request):
+        raise HTTPException(status_code=403, detail="Local media tracks are only accessible on this device.")
+    return {"item_id": item_id, "tracks": probe_local_audio_tracks(item_id)}
+
+
 @router.get("/api/media/local-stream/{item_id}")
-def api_stream_local_media_item(item_id: str, request: Request):
+def api_stream_local_media_item(
+    item_id: str,
+    request: Request,
+    audio_track: int | None = None,
+    a: int | None = None,
+):
     if _is_remote_locked(request):
         raise HTTPException(status_code=403, detail="Local media streaming is only accessible on this device.")
-    return stream_local_media_item(item_id, request)
+    track = audio_track if audio_track is not None else a
+    return stream_local_media_item(item_id, request, audio_track=track)
 
 
 @router.get("/api/media/tracks/{filename}")

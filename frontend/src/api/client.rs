@@ -1935,6 +1935,64 @@ impl ApiClient {
         }
     }
 
+    pub fn local_media_url_with_track(
+        &self,
+        item_url: &str,
+        audio_track: Option<usize>,
+    ) -> String {
+        let base = self.local_stream_url(item_url);
+        match audio_track {
+            Some(idx) if idx > 0 => {
+                let sep = if base.contains('?') { '&' } else { '?' };
+                format!("{base}{sep}audio_track={idx}")
+            }
+            _ => base,
+        }
+    }
+
+    pub async fn get_local_media_item(&self, item_id: &str) -> Result<LocalFolderItem, String> {
+        let url = self.url(&format!(
+            "/api/media/local-item/{}",
+            encode_uri_component(item_id)
+        ));
+        let resp = self
+            .client
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json::<LocalFolderItem>()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn get_local_media_tracks(
+        &self,
+        item_id: &str,
+    ) -> Result<Vec<MediaAudioTrack>, String> {
+        let url = self.url(&format!(
+            "/api/media/local-tracks/{}",
+            encode_uri_component(item_id)
+        ));
+        let resp = self
+            .client
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        let parsed: MediaTracksResponse = resp
+            .json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))?;
+        Ok(parsed.tracks)
+    }
+
     pub async fn create_transfer(
         &self,
         files: &[String],

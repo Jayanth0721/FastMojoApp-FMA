@@ -33,7 +33,7 @@ try:
 except ImportError:
     XLSX_AVAILABLE = False
 
-from backend.config import CONVERT_DIR, UPLOAD_DIR, safe_filename, safe_resolve
+from backend.config import CONVERT_DIR, UPLOAD_DIR, find_bundled_binary, hidden_subprocess_kwargs, safe_filename, safe_resolve
 
 try:
     from PyPDF2 import PdfReader
@@ -205,22 +205,14 @@ DEFAULT_TARGETS: dict[str, str] = {
 
 @lru_cache(maxsize=1)
 def has_ffmpeg() -> bool:
-    """Return whether ffmpeg CLI is installed and available."""
-    try:
-        subprocess.run(["ffmpeg", "-version"], capture_output=True, timeout=3, check=False)
-        return True
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
-        return False
+    """Return whether ffmpeg CLI is bundled or installed on PATH (no cold subprocess)."""
+    return find_bundled_binary("ffmpeg") is not None
 
 
 @lru_cache(maxsize=1)
 def has_libreoffice() -> bool:
-    """Return whether LibreOffice CLI is installed."""
-    try:
-        subprocess.run(["libreoffice", "--version"], capture_output=True, timeout=5, check=False)
-        return True
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
-        return False
+    """Return whether LibreOffice CLI is installed on PATH (no cold subprocess)."""
+    return find_bundled_binary("libreoffice") is not None
 
 
 @lru_cache(maxsize=1)
@@ -312,7 +304,7 @@ def convert_docx_to_pdf(docx_bytes: bytes, out_path: str) -> None:
             try:
                 res = subprocess.run(
                     [
-                        "libreoffice",
+                        find_bundled_binary("libreoffice") or "libreoffice",
                         "--headless",
                         "--convert-to",
                         "pdf",
@@ -323,6 +315,7 @@ def convert_docx_to_pdf(docx_bytes: bytes, out_path: str) -> None:
                     capture_output=True,
                     timeout=30,
                     check=False,
+                    **hidden_subprocess_kwargs(),
                 )
                 generated_pdf = os.path.splitext(tmp_docx)[0] + ".pdf"
                 if res.returncode == 0 and os.path.exists(generated_pdf):
@@ -490,7 +483,8 @@ def convert_media(
         tmp_in_path = tmp_in.name
 
     try:
-        cmd = ["ffmpeg", "-y", "-i", tmp_in_path]
+        ffmpeg_bin = find_bundled_binary("ffmpeg") or "ffmpeg"
+        cmd = [ffmpeg_bin, "-y", "-i", tmp_in_path]
         if target == "gif":
             # High-quality 10fps animated GIF capped at 480px width for social/web
             cmd += ["-t", "15", "-vf", "fps=10,scale=480:-1:flags=lanczos", out_path]
@@ -514,7 +508,7 @@ def convert_media(
         else:
             cmd += [out_path]
 
-        res = subprocess.run(cmd, capture_output=True, timeout=120, check=False)
+        res = subprocess.run(cmd, capture_output=True, timeout=120, check=False, **hidden_subprocess_kwargs())
         if res.returncode != 0 or not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
             err = res.stderr.decode("utf-8", errors="replace")[-400:]
             raise RuntimeError(f"FFmpeg conversion failed: {err}")
@@ -969,7 +963,7 @@ def convert_archive(
                     ["tar", "-xf", str(in_file), "-C", str(stage_dir)],
                 ):
                     try:
-                        res = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+                        res = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False, **hidden_subprocess_kwargs())
                         if res.returncode == 0 and any(stage_dir.rglob("*")):
                             extracted = True
                             break

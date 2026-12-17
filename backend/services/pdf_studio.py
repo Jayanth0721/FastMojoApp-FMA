@@ -24,7 +24,7 @@ from reportlab.lib.pagesizes import A4, letter as LETTER
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas as rl_canvas
 
-from backend.config import CONVERT_DIR, safe_filename, safe_resolve
+from backend.config import CONVERT_DIR, find_bundled_binary, hidden_subprocess_kwargs, safe_filename, safe_resolve
 
 try:
     import pymupdf
@@ -1340,13 +1340,15 @@ def _ocr_image_bytes(raw_img: bytes) -> str:
                 img = img.resize((img.width * scale, img.height * scale), Image.Resampling.LANCZOS)
             img.convert("RGB").save(tmp_path, format="PNG")
 
-        if shutil.which("tesseract"):
+        tess_bin = find_bundled_binary("tesseract")
+        if tess_bin:
             res = subprocess.run(
-                ["tesseract", str(tmp_path), "stdout", "--psm", "6"],
+                [tess_bin, str(tmp_path), "stdout", "--psm", "6"],
                 capture_output=True,
                 text=True,
                 timeout=30,
                 check=False,
+                **hidden_subprocess_kwargs(),
             )
             if res.returncode == 0 and res.stdout.strip():
                 return res.stdout.strip()
@@ -1366,6 +1368,7 @@ def _ocr_image_bytes(raw_img: bytes) -> str:
                 text=True,
                 timeout=30,
                 check=False,
+                **hidden_subprocess_kwargs(),
             )
             if res.returncode == 0:
                 return res.stdout.strip()

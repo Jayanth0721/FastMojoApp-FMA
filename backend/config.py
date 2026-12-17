@@ -1,6 +1,8 @@
 """Configuration, directory setup, and path safety utilities."""
 
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -213,3 +215,23 @@ def safe_filename(filename: str) -> str:
     if not name or name in {".", ".."}:
         raise HTTPException(status_code=400, detail="Invalid filename")
     return name
+
+
+def hidden_subprocess_kwargs() -> dict[str, Any]:
+    """Suppress transient black console windows on Windows GUI (--noconsole) builds."""
+    if sys.platform == "win32":
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if flags:
+            return {"creationflags": flags}
+    return {}
+
+
+def find_bundled_binary(name: str) -> str | None:
+    """Locate a CLI binary bundled beside the executable before falling back to PATH."""
+    candidates = (f"{name}.exe", name) if sys.platform == "win32" else (name,)
+    for root in (BASE_DIR, BUNDLE_DIR):
+        for fname in candidates:
+            candidate = root / fname
+            if candidate.is_file():
+                return str(candidate)
+    return shutil.which(name)

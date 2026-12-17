@@ -301,6 +301,46 @@ pub fn Media() -> Element {
         });
     });
 
+    // Open directly into the player when desktop app was launched with a file path ("Open with").
+    let api_open_local = api.clone();
+    use_effect(move || {
+        let api = api_open_local.clone();
+        spawn(async move {
+            let mut ev = document::eval(
+                "try { \
+                    const params = new URLSearchParams(window.location.search); \
+                    const id = params.get('open_local') || ''; \
+                    if (id) { \
+                        params.delete('open_local'); \
+                        const next = window.location.pathname + (params.toString() ? '?' + params.toString() : '') + window.location.hash; \
+                        window.history.replaceState(null, '', next); \
+                    } \
+                    dioxus.send(id); \
+                } catch (_) { dioxus.send(''); }",
+            );
+            if let Ok(item_id) = ev.recv::<String>().await {
+                let id = item_id.trim();
+                if !id.is_empty() {
+                    if let Ok(item) = api.get_local_media_item(id).await {
+                        let stream_url = api.local_stream_url(&item.url);
+                        active_player_item.set(Some(ActivePlayItem {
+                            name: item.name,
+                            url: stream_url,
+                            is_local: true,
+                            size: Some(item.size),
+                            modified: item.modified,
+                            width: item.width,
+                            height: item.height,
+                            dpi: None,
+                            bit_depth: None,
+                            path: None,
+                        }));
+                    }
+                }
+            }
+        });
+    });
+
     let mut handoff = use_context::<HandoffState>();
     let api_handoff = api.clone();
     let mut toast_handoff = toast.clone();
@@ -3138,6 +3178,17 @@ fn FilterTab(
     }
 }
 
+fn extract_local_stream_id(url: &str) -> Option<String> {
+    let without_query = url.split('?').next().unwrap_or(url);
+    let rest = without_query.split("/api/media/local-stream/").nth(1)?;
+    let id = rest.split('/').next().unwrap_or("").trim();
+    if id.starts_with("f_") && id.len() == 18 && id[2..].bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(id.to_string())
+    } else {
+        None
+    }
+}
+
 fn match_preferred_audio_track(tracks: &[MediaAudioTrack], pref: &str) -> Option<usize> {
     let p = pref.trim().to_lowercase();
     if p.is_empty() || tracks.is_empty() {
@@ -3322,10 +3373,11 @@ fn MediaPlayerModal(
         None
     };
     let item_name_sync = filename.clone();
+    let item_url_sync = url.clone();
     let api_tracks = api.clone();
     use_effect(use_reactive(
-        (&item_name_sync, &mod_stamp_sec),
-        move |(cur_name, mod_sec)| {
+        (&item_name_sync, &mod_stamp_sec, &item_url_sync),
+        move |(cur_name, mod_sec, cur_url)| {
             rename_draft.set(cur_name.clone());
             renaming_info.set(false);
             confirm_delete.set(false);
@@ -3336,7 +3388,12 @@ fn MediaPlayerModal(
             projector_mode.set(false);
             audio_tracks.set(Vec::new());
             selected_audio_track.set(None);
-            if !is_local && is_video {
+            let local_stream_id = if is_local {
+                extract_local_stream_id(&cur_url)
+            } else {
+                None
+            };
+            if is_video && (!is_local || local_stream_id.is_some()) {
                 let api = api_tracks.clone();
                 let track_file = cur_name.clone();
                 spawn(async move {
@@ -3347,14 +3404,15 @@ fn MediaPlayerModal(
                         }
                         Err(_) => preferred_language.read().clone(),
                     };
-                    if let Ok(tracks) = api.get_media_tracks(&track_file).await {
+                    let tracks_res = if let Some(lid) = local_stream_id {
+                        api.get_local_media_tracks(&lid).await
+                    } else {
+                        api.get_media_tracks(&track_file).await
+                    };
+                    if let Ok(tracks) = tracks_res {
                         let matched = match_preferred_audio_track(&tracks, &pref);
                         if let Some(idx) = matched {
-                            if idx > 0 {
-                                selected_audio_track.set(Some(idx));
-                            } else {
-                                selected_audio_track.set(Some(0));
-                            }
+                            selected_audio_track.set(Some(idx));
                         } else if !tracks.is_empty() {
                             selected_audio_track.set(Some(0));
                         }
@@ -4252,8 +4310,10 @@ fn MediaPlayerModal(
                         }
 
                         {
-                            let stream_url = if !is_local && is_video {
+                            let stream_url = if is_video && !is_local {
                                 api.media_url_with_track(&filename, selected_audio_track())
+                            } else if is_video && extract_local_stream_id(&url).is_some() {
+                                api.local_media_url_with_track(&url, selected_audio_track())
                             } else {
                                 url.clone()
                             };
@@ -6167,10 +6227,24 @@ fn MediaPlayerModal(
                                                             }
                                                             let msg = if lang_val.is_empty() {
                                                                 "Default media language set to Auto".to_string()
+                                                            } else if tracks_snapshot.is_empty() {
+                                                                format!(
+                                                                    "Saved {} default — no selectable audio tracks detected for this video",
+                                                                    lang_val.to_uppercase()
+                                                                )
+                                                            } else if matched.is_none() {
+                                                                format!(
+                                                                    "Saved {} default — this video has no matching track",
+                                                                    lang_val.to_uppercase()
+                                                                )
                                                             } else {
-                                                                format!("Default media language set to {}", lang_val.to_uppercase())
+                                                                format!("Switched audio & saved default: {}", lang_val.to_uppercase())
                                                             };
-                                                            toast.success(msg);
+                                                            if matched.is_some() || lang_val.is_empty() {
+                                                                toast.success(msg);
+                                                            } else {
+                                                                toast.info(msg);
+                                                            }
                                                         }
                                                         Err(err) => toast.error(err),
                                                     }

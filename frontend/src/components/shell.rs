@@ -76,10 +76,11 @@ pub fn AppShell() -> Element {
         });
     });
 
+    let health_is_pending = health_state.health.read().is_none();
     let (status_dot_cls, status_title, status_sub) = match health_state.health.read().as_ref() {
         Some(Ok(_)) => ("online", "Local Mode", "Ready"),
         Some(Err(_)) => ("offline", "Local Mode", "Offline"),
-        None => ("pending", "Local Mode", "Connecting…"),
+        None => ("pending", "FastMojo", ""),
     };
 
     // Full-screen Lost at Sea whenever backend is down (keeping /settings accessible).
@@ -366,10 +367,17 @@ pub fn AppShell() -> Element {
                         to: Route::Settings {},
                         title: "Backend status & server settings",
                         onclick: move |_| mobile_open.set(false),
-                        span { class: "local-status-dot {status_dot_cls}" }
-                        div { class: "local-status-text",
-                            strong { "{status_title}" }
-                            span { "{status_sub}" }
+                        if health_is_pending {
+                            Logo { compact: true }
+                            div { class: "local-status-text",
+                                strong { "FastMojo" }
+                            }
+                        } else {
+                            span { class: "local-status-dot {status_dot_cls}" }
+                            div { class: "local-status-text",
+                                strong { "{status_title}" }
+                                span { "{status_sub}" }
+                            }
                         }
                     }
                 }

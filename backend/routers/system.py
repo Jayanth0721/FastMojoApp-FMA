@@ -136,6 +136,7 @@ def build_update_payload(
 
 
 def _build_health_payload() -> dict:
+    # Fast, non-blocking probe using binary existence (no cold subprocess spawn on startup).
     # Include cfg.UPLOAD_DIR etc. while exposing setup_completed & permissions
     storage = cfg.get_storage_state()
     storage["uploads"] = str(cfg.UPLOAD_DIR)
@@ -202,6 +203,7 @@ def pick_system_folder() -> dict:
             text=True,
             timeout=90,
             check=False,
+            **cfg.hidden_subprocess_kwargs(),
         )
         chosen = proc.stdout.strip()
         return {"success": True, "path": chosen, "cancelled": not bool(chosen)}

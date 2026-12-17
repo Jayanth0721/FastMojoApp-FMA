@@ -65,12 +65,39 @@ def wait_for_server(port: int, timeout: float = 30.0) -> bool:
                 if resp.status == 200:
                     return True
         except (urllib.error.URLError, ConnectionRefusedError, OSError):
-            time.sleep(0.25)
+            time.sleep(0.05)
     return False
+
+
+def resolve_initial_launch(port: int, argv: list[str] | None = None) -> tuple[str, str]:
+    """Return ``(url, window_title)``, opening directly into Media Player when given a file path."""
+    args = argv if argv is not None else sys.argv[1:]
+    default_url = f"http://127.0.0.1:{port}/"
+    default_title = "FastMojoApp - 3-in-1 Media, Converter & Vault"
+    for arg in args:
+        if not arg or arg.startswith("-"):
+            continue
+        try:
+            from backend.services.media import register_direct_local_file
+
+            item = register_direct_local_file(arg)
+        except Exception:
+            item = None
+        if item:
+            return (
+                f"http://127.0.0.1:{port}/media?open_local={item['id']}",
+                f"FastMojoApp - {item['name']}",
+            )
+    return default_url, default_title
 
 
 def main() -> None:
     os.environ.setdefault("FASTMOJO_DESKTOP_LAN_LOCK", "1")
+    # Allow the soft synthesized startup chime to play on cold boot in WebView2.
+    os.environ.setdefault(
+        "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+        "--autoplay-policy=no-user-gesture-required",
+    )
     port = get_preferred_port(8000)
     server_thread = threading.Thread(target=start_server, args=(port,), daemon=True)
     server_thread.start()
@@ -79,13 +106,13 @@ def main() -> None:
         print("ERROR: FastAPI server failed to start within timeout.", file=sys.stderr)
         sys.exit(1)
 
-    url = f"http://127.0.0.1:{port}/"
+    url, title = resolve_initial_launch(port)
     print(f"FastMojoApp local backend ready on {url}")
     print("Launching native desktop application window...")
 
     try:
         webview.create_window(
-            "FastMojoApp - 3-in-1 Media, Converter & Vault",
+            title,
             url,
             width=1440,
             height=900,

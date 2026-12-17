@@ -13,7 +13,11 @@ if %errorlevel%==0 (
         echo Syncing virtual environment with uv...
         call uv sync --quiet
     )
-    start "" uv run --no-sync python desktop.py
+    if exist ".venv\Scripts\pythonw.exe" (
+        start "" ".venv\Scripts\pythonw.exe" desktop.py %*
+        exit /b 0
+    )
+    start "" uv run --no-sync python desktop.py %*
     exit /b 0
 )
 
@@ -24,6 +28,11 @@ if not exist ".venv\Scripts\python.exe" (
     exit /b 1
 )
 
+if exist ".venv\Scripts\pythonw.exe" (
+    start "" ".venv\Scripts\pythonw.exe" desktop.py %*
+    exit /b 0
+)
+
 echo Starting FastMojoApp native desktop window...
-start "" ".venv\Scripts\python.exe" desktop.py
+start "" ".venv\Scripts\python.exe" desktop.py %*
 exit /b 0

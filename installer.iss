@@ -35,5 +35,26 @@ Source: "dist\FastMojoApp\*"; DestDir: "{app}"; Flags: ignoreversion recursesubd
 Name: "{autoprograms}\FastMojoApp"; Filename: "{app}\FastMojoApp.exe"
 Name: "{autodesktop}\FastMojoApp"; Filename: "{app}\FastMojoApp.exe"; Tasks: desktopicon
 
+[Registry]
+; Register FastMojoApp in Windows "Open with" menu without overriding default apps
+Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "FastMojoApp"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\FastMojoApp.exe"" ""%1"""
+Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe\SupportedTypes"; ValueType: string; ValueName: ".mp4"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe\SupportedTypes"; ValueType: string; ValueName: ".mkv"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe\SupportedTypes"; ValueType: string; ValueName: ".avi"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe\SupportedTypes"; ValueType: string; ValueName: ".mov"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe\SupportedTypes"; ValueType: string; ValueName: ".webm"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe\SupportedTypes"; ValueType: string; ValueName: ".flv"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe\SupportedTypes"; ValueType: string; ValueName: ".wmv"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe\SupportedTypes"; ValueType: string; ValueName: ".m4v"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe\SupportedTypes"; ValueType: string; ValueName: ".mp3"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe\SupportedTypes"; ValueType: string; ValueName: ".wav"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe\SupportedTypes"; ValueType: string; ValueName: ".flac"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe\SupportedTypes"; ValueType: string; ValueName: ".ogg"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe\SupportedTypes"; ValueType: string; ValueName: ".m4a"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe\SupportedTypes"; ValueType: string; ValueName: ".mp4a"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe\SupportedTypes"; ValueType: string; ValueName: ".aac"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe\SupportedTypes"; ValueType: string; ValueName: ".wma"; ValueData: ""
+
 [Run]
 Filename: "{app}\FastMojoApp.exe"; Description: "{cm:LaunchProgram,FastMojoApp}"; Flags: nowait postinstall skipifsilent
