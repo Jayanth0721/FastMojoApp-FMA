@@ -5,11 +5,12 @@ use crate::api::types::{
     PartyCreateResponse, TransferCreateResponse, TransferFileEntry,
 };
 use crate::api::{use_api_client, ApiClient, MediaFile, MediaListResponse};
-use crate::app::{HandoffState, Route, ThemeState};
+use crate::app::{HandoffState, Route, ThemeState, UpdateState};
 use crate::components::blueprint::{BlueprintGraphic, BlueprintKind};
 use crate::components::icons::{Icon, IconKind};
 use crate::components::music_player::{parse_music_meta, use_music_player, MusicTrack};
 use crate::components::toast::use_toast;
+use crate::components::update_modal::{now_epoch_ms, stamp_last_check};
 use crate::pages::LostAtSeaView;
 
 fn stop_active_streaming_session(
@@ -132,6 +133,8 @@ pub fn Media() -> Element {
     let mut toast = use_toast();
     let mut music_player = use_music_player();
     let mut theme_state = use_context::<ThemeState>();
+    let mut update_state = use_context::<UpdateState>();
+    let mut checking_update_hub = use_signal(|| false);
     let nav = use_navigator();
 
     let mut media_list = use_signal(|| MediaListResponse {
@@ -2589,6 +2592,42 @@ pub fn Media() -> Element {
                                             div { class: "hub-row-left",
                                                 Icon { kind: IconKind::Settings, size: 18 }
                                                 span { "Settings" }
+                                            }
+                                            Icon { kind: IconKind::ChevronRight, size: 16 }
+                                        }
+                                        button {
+                                            class: "hub-row-btn",
+                                            r#type: "button",
+                                            disabled: checking_update_hub(),
+                                            onclick: {
+                                                let api_u = api.clone();
+                                                move |_| {
+                                                    hub_menu_open.set(false);
+                                                    let api = api_u.clone();
+                                                    checking_update_hub.set(true);
+                                                    spawn(async move {
+                                                        match api.check_update().await {
+                                                            Ok(res) if res.checked_ok => {
+                                                                stamp_last_check(now_epoch_ms());
+                                                                if res.update_available {
+                                                                    update_state.available.set(Some(res));
+                                                                    update_state.open.set(true);
+                                                                } else {
+                                                                    toast.success(format!(
+                                                                        "You're on the latest version (v{})",
+                                                                        res.current_version
+                                                                    ));
+                                                                }
+                                                            }
+                                                            _ => toast.error("Offline — could not check for updates"),
+                                                        }
+                                                        checking_update_hub.set(false);
+                                                    });
+                                                }
+                                            },
+                                            div { class: "hub-row-left",
+                                                Icon { kind: IconKind::Download, size: 18 }
+                                                span { if checking_update_hub() { "Checking…" } else { "Check for Updates" } }
                                             }
                                             Icon { kind: IconKind::ChevronRight, size: 16 }
                                         }

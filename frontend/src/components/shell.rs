@@ -1,20 +1,24 @@
 use dioxus::prelude::*;
 
 use crate::api::{use_api_client, VaultSearchHit};
-use crate::app::{BackendHealthState, HandoffState, Route, ThemeState};
+use crate::app::{BackendHealthState, HandoffState, Route, ThemeState, UpdateState};
 use crate::components::icons::{Icon, IconKind};
 use crate::components::logo::Logo;
 use crate::components::music_player::MusicPlayerOverlay;
 use crate::components::setup_wizard::SetupWizardModal;
-use crate::components::toast::ToastViewport;
-use crate::components::update_modal::UpdateModal;
+use crate::components::toast::{use_toast, ToastViewport};
+use crate::components::update_modal::{now_epoch_ms, stamp_last_check, UpdateModal};
 use crate::pages::LostAtSeaView;
 
 #[component]
 pub fn AppShell() -> Element {
     let mut theme = use_context::<ThemeState>();
     let mut health_state = use_context::<BackendHealthState>();
+    let mut update_state = use_context::<UpdateState>();
+    let mut toast = use_toast();
     let api = use_api_client();
+    let api_update_nav = api.clone();
+    let mut checking_update = use_signal(|| false);
     let handoff = use_context::<HandoffState>();
     let mut desktop_open = use_signal(|| true);
     let mut mobile_open = use_signal(|| false);
@@ -310,6 +314,37 @@ pub fn AppShell() -> Element {
                         onclick: move |_| mobile_open.set(false),
                         Icon { kind: IconKind::InfoCircle, size: 17 }
                         span { "Guide" }
+                    }
+                    button {
+                        class: "sidebar-link",
+                        r#type: "button",
+                        disabled: checking_update(),
+                        title: "Check GitHub Releases for app updates",
+                        onclick: move |_| {
+                            mobile_open.set(false);
+                            let api = api_update_nav.clone();
+                            checking_update.set(true);
+                            spawn(async move {
+                                match api.check_update().await {
+                                    Ok(res) if res.checked_ok => {
+                                        stamp_last_check(now_epoch_ms());
+                                        if res.update_available {
+                                            update_state.available.set(Some(res));
+                                            update_state.open.set(true);
+                                        } else {
+                                            toast.success(format!(
+                                                "You're on the latest version (v{})",
+                                                res.current_version
+                                            ));
+                                        }
+                                    }
+                                    _ => toast.error("Offline — could not check for updates"),
+                                }
+                                checking_update.set(false);
+                            });
+                        },
+                        Icon { kind: IconKind::Download, size: 17 }
+                        span { if checking_update() { "Checking…" } else { "Check for Updates" } }
                     }
                     button {
                         class: "sidebar-link",
