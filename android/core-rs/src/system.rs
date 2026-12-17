@@ -235,7 +235,7 @@ pub struct HealthResponse {
     pub storage: StorageConfig,
 }
 
-pub const APP_VERSION: &str = "3.2.4.4";
+pub const APP_VERSION: &str = "3.2.4.5";
 const GITHUB_LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/Jayanth0721/FastMojoApp-FMA/releases/latest";
 const GITHUB_LATEST_RELEASE_PAGE: &str =
