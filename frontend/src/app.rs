@@ -1,6 +1,7 @@
 use dioxus::prelude::*;
 
 use crate::api::{provide_api_client, use_api_client, HealthResponse, UpdateCheckResponse};
+use crate::components::music_player::provide_music_player_state;
 use crate::components::shell::AppShell;
 use crate::components::toast::provide_toast_state;
 use crate::components::update_modal::{
@@ -133,6 +134,7 @@ pub fn App() -> Element {
     use_context_provider(|| ThemeState { mode });
     provide_api_client(API_BASE_URL.to_string());
     provide_toast_state();
+    provide_music_player_state();
 
     let mut health_sig = use_signal(|| None::<Result<HealthResponse, String>>);
     use_context_provider(|| BackendHealthState { health: health_sig });

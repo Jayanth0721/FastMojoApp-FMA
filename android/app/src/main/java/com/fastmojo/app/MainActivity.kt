@@ -183,6 +183,18 @@ class MainActivity : AppCompatActivity() {
         StreamingService.setKeepAwake(applicationContext, enabled)
     }
 
+    private val mediaCommandListener: (String, Long) -> Unit = { cmd, posSec ->
+        runOnUiThread {
+            if (!isDestroyed && !isFinishing && ::webView.isInitialized) {
+                val safeCmd = JSONObject.quote(cmd)
+                webView.evaluateJavascript(
+                    "if (window.__fma_music_cmd) window.__fma_music_cmd($safeCmd, $posSec);",
+                    null,
+                )
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -214,16 +226,26 @@ class MainActivity : AppCompatActivity() {
         setContentView(rootLayout)
         splashShownAtMs = SystemClock.elapsedRealtime()
         mainHandler.postDelayed(splashHardCapRunnable, SPLASH_MAX_DURATION_MS)
-        // Android 15 (targetSdk 35) enforces edge-to-edge; pad WebView for system bars, cutout, and IME
-        // while keeping the branded splash overlay full-bleed dark.
+        // Android 15 (targetSdk 35) enforces edge-to-edge; apply system bar, cutout, and IME insets
+        // as WebView margins (Chromium WebView ignores View.setPadding for viewport layout) and consume
+        // them so CSS env(safe-area-inset-*) does not double-pad, while splashOverlay stays full-bleed.
         ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { _, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or
                     WindowInsetsCompat.Type.displayCutout() or
                     WindowInsetsCompat.Type.ime(),
             )
-            webView.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            insets
+            val lp = webView.layoutParams as FrameLayout.LayoutParams
+            if (lp.leftMargin != bars.left ||
+                lp.topMargin != bars.top ||
+                lp.rightMargin != bars.right ||
+                lp.bottomMargin != bars.bottom
+            ) {
+                lp.setMargins(bars.left, bars.top, bars.right, bars.bottom)
+                webView.layoutParams = lp
+                webView.requestLayout()
+            }
+            WindowInsetsCompat.CONSUMED
         }
         ViewCompat.requestApplyInsets(rootLayout)
         configureWebView()
@@ -231,6 +253,7 @@ class MainActivity : AppCompatActivity() {
         requestNotificationPermissionIfNeeded()
 
         CoreBridge.registerKeepAwakeListener(keepAwakeListener)
+        StreamingService.setMediaCommandListener(mediaCommandListener)
         PdfOcrBridge.attach(applicationContext)
         LocalMediaBridge.attach(applicationContext) {
             runOnUiThread {
@@ -256,6 +279,7 @@ class MainActivity : AppCompatActivity() {
             splashOverlay.animate().cancel()
         }
         CoreBridge.unregisterKeepAwakeListener(keepAwakeListener)
+        StreamingService.setMediaCommandListener(null)
         fileUploadCallback?.onReceiveValue(null)
         fileUploadCallback = null
         synchronized(pendingDownloadLock) {
@@ -411,6 +435,27 @@ class MainActivity : AppCompatActivity() {
         when (msg.optString("type")) {
             "app_ready" -> {
                 runOnUiThread { markAppReadyForSplashDismiss() }
+            }
+            "set_brightness" -> {
+                val normalized = normalizeScreenBrightness(msg.optDouble("value", -1.0).toFloat())
+                runOnUiThread {
+                    if (!isDestroyed && !isFinishing) {
+                        val lp = window.attributes
+                        lp.screenBrightness = normalized
+                        window.attributes = lp
+                    }
+                }
+            }
+            "media_state" -> {
+                StreamingService.updateMediaPlayback(
+                    applicationContext,
+                    active = msg.optBoolean("active", false),
+                    playing = msg.optBoolean("playing", false),
+                    title = msg.optString("title", ""),
+                    artist = msg.optString("artist", ""),
+                    positionMs = msg.optLong("positionMs", 0L),
+                    durationMs = msg.optLong("durationMs", 0L),
+                )
             }
             "share" -> {
                 val title = msg.optString("title", "")
@@ -873,6 +918,14 @@ class MainActivity : AppCompatActivity() {
         internal const val SPLASH_MIN_DURATION_MS = 1800L
         internal const val SPLASH_PAGE_FALLBACK_MS = 4500L
         internal const val SPLASH_MAX_DURATION_MS = 8000L
+
+        /** Maps JS brightness requests to WindowManager screenBrightness (negative/NaN resets to system). */
+        internal fun normalizeScreenBrightness(raw: Float): Float {
+            if (raw.isNaN() || raw < 0f) {
+                return WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
+            return raw.coerceIn(0.05f, 1.0f)
+        }
 
         /** Computes remaining splash dwell time so launch feels intentional without exceeding [minDurationMs]. */
         internal fun computeSplashHideDelayMs(elapsedMs: Long, minDurationMs: Long): Long {

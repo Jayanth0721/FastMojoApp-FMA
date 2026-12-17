@@ -4,6 +4,7 @@ use crate::api::{use_api_client, VaultSearchHit};
 use crate::app::{BackendHealthState, HandoffState, Route, ThemeState};
 use crate::components::icons::{Icon, IconKind};
 use crate::components::logo::Logo;
+use crate::components::music_player::MusicPlayerOverlay;
 use crate::components::setup_wizard::SetupWizardModal;
 use crate::components::toast::ToastViewport;
 use crate::components::update_modal::UpdateModal;
@@ -748,6 +749,7 @@ pub fn AppShell() -> Element {
 
             SetupWizardModal {}
             UpdateModal {}
+            MusicPlayerOverlay {}
             ToastViewport {}
         }
     }

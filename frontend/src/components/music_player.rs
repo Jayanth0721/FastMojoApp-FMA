@@ -1,0 +1,576 @@
+use dioxus::prelude::*;
+
+use crate::components::icons::{Icon, IconKind};
+use crate::components::toast::use_toast;
+
+const LOGO_ASSET: Asset = asset!("/assets/logo.jpeg");
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct MusicTrack {
+    pub name: String,
+    pub artist: String,
+    pub url: String,
+    pub is_local: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct MusicPlayerState {
+    pub current: Signal<Option<MusicTrack>>,
+    pub queue: Signal<Vec<MusicTrack>>,
+    pub expanded: Signal<bool>,
+    pub playing: Signal<bool>,
+    pub volume: Signal<f64>,
+    pub current_time: Signal<f64>,
+    pub duration: Signal<f64>,
+}
+
+impl MusicPlayerState {
+    pub fn play_track(&mut self, track: MusicTrack, queue: Vec<MusicTrack>) {
+        self.queue.set(if queue.is_empty() {
+            vec![track.clone()]
+        } else {
+            queue
+        });
+        self.current_time.set(0.0);
+        self.duration.set(0.0);
+        self.playing.set(true);
+        self.current.set(Some(track));
+        self.expanded.set(true);
+    }
+
+    pub fn close(&mut self) {
+        self.playing.set(false);
+        self.current.set(None);
+        self.expanded.set(false);
+        self.current_time.set(0.0);
+        self.duration.set(0.0);
+        sync_native_media_state(false, false, "", "", 0.0, 0.0);
+    }
+
+    pub fn step_track(&mut self, delta: isize) {
+        let q = self.queue.read().clone();
+        if q.is_empty() {
+            return;
+        }
+        let cur_url = self.current.read().as_ref().map(|t| t.url.clone());
+        let cur_idx = cur_url
+            .and_then(|u| q.iter().position(|t| t.url == u))
+            .unwrap_or(0);
+        let len = q.len() as isize;
+        let next_idx = ((cur_idx as isize + delta).rem_euclid(len)) as usize;
+        let next_track = q[next_idx].clone();
+        self.current_time.set(0.0);
+        self.duration.set(0.0);
+        self.playing.set(true);
+        self.current.set(Some(next_track));
+    }
+}
+
+pub fn provide_music_player_state() -> MusicPlayerState {
+    let state = MusicPlayerState {
+        current: use_signal(|| None),
+        queue: use_signal(Vec::new),
+        expanded: use_signal(|| false),
+        playing: use_signal(|| false),
+        volume: use_signal(|| 100.0_f64),
+        current_time: use_signal(|| 0.0_f64),
+        duration: use_signal(|| 0.0_f64),
+    };
+    use_context_provider(|| state);
+    state
+}
+
+pub fn use_music_player() -> MusicPlayerState {
+    use_context::<MusicPlayerState>()
+}
+
+pub fn parse_music_meta(filename: &str, is_local: bool) -> (String, String) {
+    let stem = filename
+        .rsplit_once('.')
+        .map(|(s, _)| s)
+        .unwrap_or(filename)
+        .trim();
+    if let Some((left, right)) = stem.split_once(" - ") {
+        let artist = left.trim();
+        let title = right.trim();
+        if !artist.is_empty() && !title.is_empty() {
+            return (artist.to_string(), title.to_string());
+        }
+    }
+    let fallback_artist = if is_local {
+        "Local Audio".to_string()
+    } else {
+        "FastMojo Library".to_string()
+    };
+    (fallback_artist, stem.to_string())
+}
+
+fn format_mm_ss(sec: f64) -> String {
+    if !sec.is_finite() || sec < 0.0 {
+        return "00:00".to_string();
+    }
+    let total = sec.floor() as u64;
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
+
+fn sync_native_media_state(
+    active: bool,
+    playing: bool,
+    title: &str,
+    artist: &str,
+    pos_sec: f64,
+    dur_sec: f64,
+) {
+    let title_j = serde_json::to_string(title).unwrap_or_else(|_| "\"\"".to_string());
+    let artist_j = serde_json::to_string(artist).unwrap_or_else(|_| "\"\"".to_string());
+    let pos_ms = if pos_sec.is_finite() && pos_sec > 0.0 {
+        (pos_sec * 1000.0) as u64
+    } else {
+        0
+    };
+    let dur_ms = if dur_sec.is_finite() && dur_sec > 0.0 {
+        (dur_sec * 1000.0) as u64
+    } else {
+        0
+    };
+    let js = format!(
+        "(function(){{ \
+            const payload = {{ type: 'media_state', active: {active}, playing: {playing}, title: {title_j}, artist: {artist_j}, positionMs: {pos_ms}, durationMs: {dur_ms} }}; \
+            if (window.FastMojoNative) {{ try {{ window.FastMojoNative.postMessage(JSON.stringify(payload)); }} catch (_) {{}} }} \
+            if ('mediaSession' in navigator) {{ \
+                try {{ \
+                    if ({active}) {{ \
+                        navigator.mediaSession.metadata = new MediaMetadata({{ title: {title_j}, artist: {artist_j} }}); \
+                        navigator.mediaSession.playbackState = {playing} ? 'playing' : 'paused'; \
+                    }} else {{ \
+                        navigator.mediaSession.playbackState = 'none'; \
+                    }} \
+                }} catch (_) {{}} \
+            }} \
+        }})();"
+    );
+    let _ = document::eval(&js);
+}
+
+#[component]
+pub fn MusicPlayerOverlay() -> Element {
+    let mut state = use_music_player();
+    let mut toast = use_toast();
+    let mut last_sync_sec = use_signal(|| -10.0_f64);
+
+    // Bridge Android MediaSession + browser mediaSession commands into Dioxus state.
+    use_effect(move || {
+        spawn(async move {
+            let mut ev = document::eval(
+                r#"
+                if (!window.__fma_music_bridge_bound) {
+                    window.__fma_music_bridge_bound = true;
+                    window.__fma_music = {
+                        ctx: null,
+                        gain: null,
+                        src: null,
+                        el: null,
+                        ensureAudio: function() {
+                            const a = document.getElementById('fma-global-audio');
+                            if (!a) return null;
+                            return a;
+                        },
+                        setVolume: function(pct) {
+                            const a = this.ensureAudio();
+                            if (!a) return;
+                            const val = Math.max(0, Math.min(200, pct)) / 100.0;
+                            if (val > 1.0 && !this.ctx && (window.AudioContext || window.webkitAudioContext)) {
+                                try {
+                                    const AC = window.AudioContext || window.webkitAudioContext;
+                                    this.ctx = new AC();
+                                    this.src = this.ctx.createMediaElementSource(a);
+                                    this.gain = this.ctx.createGain();
+                                    this.src.connect(this.gain);
+                                    this.gain.connect(this.ctx.destination);
+                                    this.el = a;
+                                } catch (_) {}
+                            }
+                            if (this.gain && this.el === a) {
+                                this.gain.gain.value = val;
+                                if (this.ctx && this.ctx.state === 'suspended') {
+                                    this.ctx.resume().catch(function(){});
+                                }
+                            } else {
+                                a.volume = Math.min(1.0, val);
+                            }
+                        },
+                        toggle: function() {
+                            const a = this.ensureAudio();
+                            if (!a) return;
+                            if (a.paused) a.play().catch(function(){});
+                            else a.pause();
+                        },
+                        play: function() {
+                            const a = this.ensureAudio();
+                            if (a) a.play().catch(function(){});
+                        },
+                        pause: function() {
+                            const a = this.ensureAudio();
+                            if (a) a.pause();
+                        },
+                        seek: function(sec) {
+                            const a = this.ensureAudio();
+                            if (a && isFinite(sec)) a.currentTime = Math.max(0, sec);
+                        },
+                        pickOutput: async function() {
+                            const a = this.ensureAudio();
+                            if (a && a.remote && typeof a.remote.prompt === 'function') {
+                                try { await a.remote.prompt(); return 'OK'; } catch (_) { return 'CANCEL'; }
+                            }
+                            return 'NO_REMOTE';
+                        }
+                    };
+                    window.__fma_music_cmd = function(cmd, posSec) {
+                        if (cmd === 'play') window.__fma_music.play();
+                        else if (cmd === 'pause') window.__fma_music.pause();
+                        else if (cmd === 'toggle') window.__fma_music.toggle();
+                        else if (cmd === 'seek') window.__fma_music.seek(Number(posSec || 0));
+                        else if (cmd === 'next' || cmd === 'prev' || cmd === 'stop') {
+                            dioxus.send(cmd);
+                        }
+                    };
+                    if ('mediaSession' in navigator) {
+                        try {
+                            navigator.mediaSession.setActionHandler('play', function() { window.__fma_music.play(); });
+                            navigator.mediaSession.setActionHandler('pause', function() { window.__fma_music.pause(); });
+                            navigator.mediaSession.setActionHandler('previoustrack', function() { dioxus.send('prev'); });
+                            navigator.mediaSession.setActionHandler('nexttrack', function() { dioxus.send('next'); });
+                            navigator.mediaSession.setActionHandler('seekto', function(d) {
+                                if (d && typeof d.seekTime === 'number') window.__fma_music.seek(d.seekTime);
+                            });
+                        } catch (_) {}
+                    }
+                }
+                "#,
+            );
+            while let Ok(cmd) = ev.recv::<String>().await {
+                match cmd.as_str() {
+                    "next" => state.step_track(1),
+                    "prev" => state.step_track(-1),
+                    "stop" => state.close(),
+                    _ => {}
+                }
+            }
+        });
+    });
+
+    // Keep Android MediaSession + web mediaSession synced whenever track or playback state changes.
+    use_effect(move || {
+        let track_opt = state.current.read().clone();
+        let is_playing = *state.playing.read();
+        let dur = *state.duration.read();
+        let pos = *state.current_time.peek();
+        if let Some(t) = track_opt {
+            sync_native_media_state(true, is_playing, &t.name, &t.artist, pos, dur);
+            last_sync_sec.set(pos);
+        }
+    });
+
+    let Some(track) = state.current.read().clone() else {
+        return rsx! {};
+    };
+
+    let is_expanded = *state.expanded.read();
+    let is_playing = *state.playing.read();
+    let cur = *state.current_time.read();
+    let dur = *state.duration.read();
+    let vol = *state.volume.read();
+    let pct = if dur > 0.0 && cur.is_finite() {
+        (cur / dur * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    let track_name_time = track.name.clone();
+    let track_artist_time = track.artist.clone();
+
+    rsx! {
+        // Persistent audio element stays mounted across route changes & minimize/expand transitions.
+        audio {
+            id: "fma-global-audio",
+            key: "{track.url}",
+            src: "{track.url}",
+            autoplay: true,
+            preload: "metadata",
+            style: "display: none;",
+            onplay: move |_| {
+                state.playing.set(true);
+            },
+            onpause: move |_| {
+                state.playing.set(false);
+            },
+            onloadedmetadata: move |_| {
+                let mut state = state;
+                spawn(async move {
+                    let mut ev = document::eval(
+                        "const a = document.getElementById('fma-global-audio'); dioxus.send(a && isFinite(a.duration) ? a.duration : 0);"
+                    );
+                    if let Ok(d) = ev.recv::<f64>().await {
+                        if d > 0.0 {
+                            state.duration.set(d);
+                        }
+                    }
+                    let v = *state.volume.peek();
+                    let _ = document::eval(&format!("if (window.__fma_music) window.__fma_music.setVolume({v});"));
+                });
+            },
+            ontimeupdate: move |_| {
+                let mut state = state;
+                let t_name = track_name_time.clone();
+                let t_artist = track_artist_time.clone();
+                spawn(async move {
+                    let mut ev = document::eval(
+                        "const a = document.getElementById('fma-global-audio'); dioxus.send(a ? [a.currentTime || 0, isFinite(a.duration) ? a.duration : 0] : [0, 0]);"
+                    );
+                    if let Ok(vals) = ev.recv::<Vec<f64>>().await {
+                        if vals.len() == 2 {
+                            let c = vals[0];
+                            let d = vals[1];
+                            state.current_time.set(c);
+                            if d > 0.0 {
+                                state.duration.set(d);
+                            }
+                            if (c - *last_sync_sec.peek()).abs() >= 3.0 {
+                                last_sync_sec.set(c);
+                                sync_native_media_state(true, *state.playing.peek(), &t_name, &t_artist, c, d);
+                            }
+                        }
+                    }
+                });
+            },
+            onended: move |_| {
+                let q_len = state.queue.read().len();
+                if q_len > 1 {
+                    state.step_track(1);
+                } else {
+                    state.playing.set(false);
+                }
+            },
+            onerror: move |_| {
+                state.playing.set(false);
+                toast.error("Unable to play audio track");
+            },
+        }
+
+        if is_expanded {
+            // Expanded Frosted-Glass Music Card (reference Image 1)
+            div {
+                class: "music-card-backdrop",
+                role: "dialog",
+                aria_modal: "true",
+                aria_label: "Music player",
+                onclick: move |_| state.expanded.set(false),
+                div {
+                    class: "music-card-shell",
+                    onclick: move |e| e.stop_propagation(),
+                    div { class: "music-card-art",
+                        img {
+                            class: "music-card-art-bg",
+                            src: LOGO_ASSET,
+                            alt: "",
+                        }
+                        div { class: "music-card-art-fade" }
+                        button {
+                            class: "music-card-min-btn",
+                            r#type: "button",
+                            aria_label: "Minimize to mini player",
+                            title: "Minimize",
+                            onclick: move |_| state.expanded.set(false),
+                            Icon { kind: IconKind::ChevronDown, size: 18 }
+                        }
+                        div { class: "music-card-app-chip", aria_hidden: "true",
+                            Icon { kind: IconKind::Play, size: 12 }
+                        }
+                    }
+                    div { class: "music-card-body",
+                        div { class: "music-card-meta",
+                            div { class: "music-card-title", title: "{track.name}", "{track.name}" }
+                            div { class: "music-card-artist", "{track.artist}" }
+                        }
+
+                        div { class: "music-card-progress-wrap",
+                            input {
+                                class: "music-card-seek",
+                                r#type: "range",
+                                aria_label: "Seek track",
+                                min: "0",
+                                max: if dur > 0.0 { format!("{dur:.1}") } else { "100".to_string() },
+                                step: "0.5",
+                                value: "{cur:.1}",
+                                style: "--music-pct: {pct:.2}%;",
+                                oninput: move |e| {
+                                    if let Ok(sec) = e.value().parse::<f64>() {
+                                        state.current_time.set(sec);
+                                        let _ = document::eval(&format!(
+                                            "if (window.__fma_music) window.__fma_music.seek({sec});"
+                                        ));
+                                    }
+                                },
+                            }
+                            div { class: "music-card-times",
+                                span { "{format_mm_ss(cur)}" }
+                                span { "{format_mm_ss(dur)}" }
+                            }
+                        }
+
+                        div { class: "music-card-transport",
+                            button {
+                                class: "music-ctrl-btn sm",
+                                r#type: "button",
+                                aria_label: "Close music player",
+                                title: "Stop & Close",
+                                onclick: move |_| state.close(),
+                                Icon { kind: IconKind::Close, size: 20 }
+                            }
+                            button {
+                                class: "music-ctrl-btn",
+                                r#type: "button",
+                                aria_label: "Previous track",
+                                onclick: move |_| state.step_track(-1),
+                                Icon { kind: IconKind::SkipBack, size: 22 }
+                            }
+                            button {
+                                class: "music-ctrl-play",
+                                r#type: "button",
+                                aria_label: if is_playing { "Pause" } else { "Play" },
+                                onclick: move |_| {
+                                    let _ = document::eval("if (window.__fma_music) window.__fma_music.toggle();");
+                                },
+                                Icon {
+                                    kind: if is_playing { IconKind::Pause } else { IconKind::Play },
+                                    size: 24,
+                                }
+                            }
+                            button {
+                                class: "music-ctrl-btn",
+                                r#type: "button",
+                                aria_label: "Next track",
+                                onclick: move |_| state.step_track(1),
+                                Icon { kind: IconKind::SkipForward, size: 22 }
+                            }
+                            div { style: "width: 36px;", aria_hidden: "true" }
+                        }
+
+                        div { class: "music-card-vol-row",
+                            button {
+                                class: "music-vol-icon",
+                                r#type: "button",
+                                aria_label: "Mute or unmute",
+                                onclick: move |_| {
+                                    let next_v = if *state.volume.peek() > 0.0 { 0.0 } else { 100.0 };
+                                    state.volume.set(next_v);
+                                    let _ = document::eval(&format!(
+                                        "if (window.__fma_music) window.__fma_music.setVolume({next_v});"
+                                    ));
+                                },
+                                Icon {
+                                    kind: if vol <= 0.0 { IconKind::VolumeMute } else { IconKind::Volume },
+                                    size: 16,
+                                }
+                            }
+                            input {
+                                class: "music-card-vol",
+                                r#type: "range",
+                                aria_label: "Volume",
+                                min: "0",
+                                max: "200",
+                                step: "5",
+                                value: "{vol:.0}",
+                                style: format!("--vol-pct: {:.1}%;", (vol / 200.0 * 100.0).clamp(0.0, 100.0)),
+                                oninput: move |e| {
+                                    if let Ok(v) = e.value().parse::<f64>() {
+                                        state.volume.set(v);
+                                        let _ = document::eval(&format!(
+                                            "if (window.__fma_music) window.__fma_music.setVolume({v});"
+                                        ));
+                                    }
+                                },
+                            }
+                            span { class: "music-vol-label", "{vol:.0}%" }
+                        }
+
+                        button {
+                            class: "music-output-pill",
+                            r#type: "button",
+                            onclick: move |_| {
+                                let mut toast = toast;
+                                spawn(async move {
+                                    let mut ev = document::eval(
+                                        "(async function(){ return window.__fma_music ? await window.__fma_music.pickOutput() : 'NO_REMOTE'; })().then(r => dioxus.send(r));"
+                                    );
+                                    if let Ok(res) = ev.recv::<String>().await {
+                                        if res == "NO_REMOTE" {
+                                            toast.info("Switch speakers via Android Media Output or Bluetooth settings.");
+                                        }
+                                    }
+                                });
+                            },
+                            Icon { kind: IconKind::Cast, size: 15 }
+                            span { "Media output" }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Minimized Dynamic Island Pill (reference Image 2 inspired, stays visible across tabs)
+            div {
+                class: "music-island-pill",
+                role: "region",
+                aria_label: "Now playing",
+                onclick: move |_| state.expanded.set(true),
+                img { class: "music-island-thumb", src: LOGO_ASSET, alt: "" }
+                div { class: "music-island-meta",
+                    div { class: "music-island-title", "{track.name}" }
+                    div { class: "music-island-artist", "{track.artist}" }
+                }
+                div {
+                    class: "music-island-actions",
+                    onclick: move |e| e.stop_propagation(),
+                    button {
+                        class: "music-island-btn play",
+                        r#type: "button",
+                        aria_label: if is_playing { "Pause" } else { "Play" },
+                        onclick: move |_| {
+                            let _ = document::eval("if (window.__fma_music) window.__fma_music.toggle();");
+                        },
+                        Icon {
+                            kind: if is_playing { IconKind::Pause } else { IconKind::Play },
+                            size: 16,
+                        }
+                    }
+                    button {
+                        class: "music-island-btn",
+                        r#type: "button",
+                        aria_label: "Next track",
+                        onclick: move |_| state.step_track(1),
+                        Icon { kind: IconKind::SkipForward, size: 15 }
+                    }
+                    button {
+                        class: "music-island-btn",
+                        r#type: "button",
+                        aria_label: "Stop and close",
+                        onclick: move |_| state.close(),
+                        Icon { kind: IconKind::Close, size: 14 }
+                    }
+                }
+                div { class: "music-island-progress",
+                    div {
+                        class: "music-island-progress-fill",
+                        style: "width: {pct:.2}%;",
+                    }
+                }
+            }
+        }
+    }
+}

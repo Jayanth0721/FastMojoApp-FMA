@@ -8,6 +8,7 @@ use crate::api::{use_api_client, ApiClient, MediaFile, MediaListResponse};
 use crate::app::{HandoffState, Route};
 use crate::components::blueprint::{BlueprintGraphic, BlueprintKind};
 use crate::components::icons::{Icon, IconKind};
+use crate::components::music_player::{parse_music_meta, use_music_player, MusicTrack};
 use crate::components::toast::use_toast;
 use crate::pages::LostAtSeaView;
 
@@ -22,7 +23,8 @@ fn stop_active_streaming_session(
     let norm_opt = normal_cast_info.peek().clone();
     let proj_on = *projector_mode.peek();
     let _ = document::eval(
-        "if (window.__fastmojo_host_sync_cleanup) window.__fastmojo_host_sync_cleanup();",
+        "if (window.__fastmojo_host_sync_cleanup) window.__fastmojo_host_sync_cleanup(); \
+         if (window.__fastmojo_player && window.__fastmojo_player.resetBrightness) window.__fastmojo_player.resetBrightness();",
     );
     if party_opt.is_some() || norm_opt.is_some() || proj_on {
         let api = api.clone();
@@ -128,6 +130,7 @@ fn play_item_from_display(entry: &DisplayItem) -> ActivePlayItem {
 pub fn Media() -> Element {
     let api = use_api_client();
     let mut toast = use_toast();
+    let mut music_player = use_music_player();
 
     let mut media_list = use_signal(|| MediaListResponse {
         video: vec![],
@@ -167,6 +170,67 @@ pub fn Media() -> Element {
     let mut rename_target = use_signal(|| None::<(String, bool)>); // (name, is_local)
     let mut rename_input = use_signal(String::new);
     let mut delete_target = use_signal(|| None::<(String, bool)>); // (name, is_local)
+
+    // Hand off any audio item opened from library, local picker, folders, or handoff to the
+    // persistent global MusicPlayer (frosted card + Dynamic Island mini-player + MediaSession).
+    {
+        let api_audio = api.clone();
+        use_effect(move || {
+            let Some(item) = active_player_item.read().clone() else {
+                return;
+            };
+            let ext = item.name.rsplit('.').next().unwrap_or("").to_lowercase();
+            let is_audio = ["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac", "wma"]
+                .contains(&ext.as_str());
+            if !is_audio {
+                return;
+            }
+            let (artist, title) = parse_music_meta(&item.name, item.is_local);
+            let clicked = MusicTrack {
+                name: title,
+                artist,
+                url: item.url.clone(),
+                is_local: item.is_local,
+            };
+            let mut queue: Vec<MusicTrack> = Vec::new();
+            for f in &media_list.peek().audio {
+                let (a, t) = parse_music_meta(&f.name, false);
+                queue.push(MusicTrack {
+                    name: t,
+                    artist: a,
+                    url: api_audio.media_url(&f.name),
+                    is_local: false,
+                });
+            }
+            for f in local_library.peek().iter() {
+                if matches!(f.category, MediaCategory::Audio) {
+                    let (a, t) = parse_music_meta(&f.name, true);
+                    queue.push(MusicTrack {
+                        name: t,
+                        artist: a,
+                        url: f.url.clone(),
+                        is_local: true,
+                    });
+                }
+            }
+            for f in local_folder_items.peek().iter() {
+                if f.category == "audio" {
+                    let (a, t) = parse_music_meta(&f.name, true);
+                    queue.push(MusicTrack {
+                        name: t,
+                        artist: a,
+                        url: api_audio.local_stream_url(&f.id),
+                        is_local: true,
+                    });
+                }
+            }
+            if !queue.iter().any(|t| t.url == clicked.url) {
+                queue.insert(0, clicked.clone());
+            }
+            active_player_item.set(None);
+            music_player.play_track(clicked, queue);
+        });
+    }
 
     let api_init = api.clone();
     use_effect(move || {
@@ -944,8 +1008,12 @@ pub fn Media() -> Element {
                 }
             }
 
-            // Built-in VLC / MX Theatre Player Modal
-            if let Some(item) = active_player_item.read().clone() {
+            // Built-in VLC / MX Theatre Player Modal (video & image; audio routes to MusicPlayerOverlay)
+            if let Some(item) = active_player_item.read().clone().filter(|i| {
+                let ext = i.name.rsplit('.').next().unwrap_or("").to_lowercase();
+                !["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac", "wma"]
+                    .contains(&ext.as_str())
+            }) {
                 MediaPlayerModal {
                     item: item.clone(),
                     playlist: ordered_names.clone(),
@@ -2144,13 +2212,146 @@ fn MediaPlayerModal(
                         }
                     },
                     setVolume: function(percent) {
-                        let gainVal = Math.max(0, percent / 100.0);
+                        let clamped = Math.max(0, Math.min(200, Math.round(percent)));
+                        window.__fma_volume = clamped;
+                        let gainVal = clamped / 100.0;
                         if (this.gainNode) {
                             this.gainNode.gain.value = gainVal;
                         } else {
                             let v = document.querySelector('.player-video');
                             if (v) v.volume = Math.min(1.0, gainVal);
                         }
+                    },
+                    gestureHudTimer: null,
+                    showGestureHud: function(label) {
+                        let el = document.getElementById('theatre-gesture-hud');
+                        if (!el) return;
+                        el.textContent = label;
+                        el.classList.add('is-visible');
+                        clearTimeout(this.gestureHudTimer);
+                        this.gestureHudTimer = setTimeout(function() {
+                            el.classList.remove('is-visible');
+                        }, 750);
+                    },
+                    setBrightness: function(norm) {
+                        let b = Math.max(0.05, Math.min(1.0, norm));
+                        window.__fma_brightness = b;
+                        if (window.FastMojoNative) {
+                            try {
+                                window.FastMojoNative.postMessage(JSON.stringify({ type: 'set_brightness', value: b }));
+                            } catch (_) {}
+                        } else {
+                            let r = document.getElementById('fastmojo-theatre-root');
+                            if (r) r.style.setProperty('--fma-brightness', String((0.35 + b * 0.95).toFixed(3)));
+                        }
+                    },
+                    resetBrightness: function() {
+                        window.__fma_brightness = 0.75;
+                        let r = document.getElementById('fastmojo-theatre-root');
+                        if (r) r.style.removeProperty('--fma-brightness');
+                        if (window.FastMojoNative) {
+                            try {
+                                window.FastMojoNative.postMessage(JSON.stringify({ type: 'set_brightness', value: -1 }));
+                            } catch (_) {}
+                        }
+                    },
+                    bindGestures: function() {
+                        let self = this;
+                        let stage = document.querySelector('.theatre-video-stage');
+                        if (!stage || stage.dataset.gesturesBound === '1') return;
+                        stage.dataset.gesturesBound = '1';
+                        if (typeof window.__fma_volume !== 'number') window.__fma_volume = 100;
+                        if (typeof window.__fma_brightness !== 'number') window.__fma_brightness = 0.75;
+                        let activeId = null;
+                        let startX = 0, startY = 0, startVol = 100, startBright = 0.75;
+                        let stageRect = null;
+                        let dragMode = null;
+                        let shouldIgnore = function(target) {
+                            if (!target || !target.closest) return false;
+                            return !!target.closest('button, input, a, select, label, .mx-top-bar, .mx-quick-strip, .mx-bottom-bar, .player-drawer-backdrop, .projector-silent-overlay, .theatre-scrubber-bar');
+                        };
+                        stage.addEventListener('pointerdown', function(ev) {
+                            if (ev.button !== 0 && ev.pointerType === 'mouse') return;
+                            let root = document.getElementById('fastmojo-theatre-root');
+                            if (root && root.classList.contains('is-locked')) return;
+                            if (shouldIgnore(ev.target)) return;
+                            activeId = ev.pointerId;
+                            startX = ev.clientX;
+                            startY = ev.clientY;
+                            stageRect = stage.getBoundingClientRect();
+                            startVol = typeof window.__fma_volume === 'number' ? window.__fma_volume : 100;
+                            startBright = typeof window.__fma_brightness === 'number' ? window.__fma_brightness : 0.75;
+                            dragMode = null;
+                            if (stage.setPointerCapture && ev.pointerId !== undefined) {
+                                try { stage.setPointerCapture(ev.pointerId); } catch (_) {}
+                            }
+                        });
+                        stage.addEventListener('pointermove', function(ev) {
+                            if (activeId === null || ev.pointerId !== activeId || !stageRect) return;
+                            let dx = ev.clientX - startX;
+                            let dy = ev.clientY - startY;
+                            if (!dragMode && Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) {
+                                let relX = (startX - stageRect.left) / Math.max(1, stageRect.width);
+                                dragMode = relX >= 0.5 ? 'volume' : 'brightness';
+                            }
+                            if (!dragMode) return;
+                            let deltaRatio = -dy / Math.max(120, stageRect.height);
+                            if (dragMode === 'volume') {
+                                let nextVol = Math.max(0, Math.min(200, Math.round(startVol + deltaRatio * 200)));
+                                self.setVolume(nextVol);
+                                self.showGestureHud('Volume ' + nextVol + '%');
+                            } else {
+                                let nextBright = Math.max(0.05, Math.min(1.0, startBright + deltaRatio));
+                                self.setBrightness(nextBright);
+                                self.showGestureHud('Brightness ' + Math.round(nextBright * 100) + '%');
+                            }
+                        });
+                        let endPointer = function(ev) {
+                            if (activeId === null || ev.pointerId !== activeId) return;
+                            if (stage.releasePointerCapture && ev.pointerId !== undefined) {
+                                try { stage.releasePointerCapture(ev.pointerId); } catch (_) {}
+                            }
+                            let wasDrag = dragMode !== null;
+                            let rect = stageRect;
+                            let tapX = ev.clientX;
+                            activeId = null;
+                            dragMode = null;
+                            stageRect = null;
+                            if (wasDrag || !rect) return;
+                            let root = document.getElementById('fastmojo-theatre-root');
+                            if (root && root.classList.contains('is-locked')) return;
+                            let v = document.querySelector('.player-video');
+                            if (!v) return;
+                            let relX = (tapX - rect.left) / Math.max(1, rect.width);
+                            if (relX < 0.33) {
+                                let t = Math.max(0, (v.currentTime || 0) - 10);
+                                v.currentTime = t;
+                                self.syncScrubberUi(t, v.duration || 0);
+                                self.showGestureHud('« 10s');
+                            } else if (relX > 0.67) {
+                                let dur = isFinite(v.duration) && v.duration > 0 ? v.duration : (v.currentTime || 0) + 10;
+                                let t = Math.min(dur, (v.currentTime || 0) + 10);
+                                v.currentTime = t;
+                                self.syncScrubberUi(t, v.duration || 0);
+                                self.showGestureHud('10s »');
+                            } else {
+                                if (v.paused) {
+                                    v.play().catch(function(){});
+                                    self.showGestureHud('Playing');
+                                } else {
+                                    v.pause();
+                                    self.showGestureHud('Paused');
+                                }
+                            }
+                        };
+                        stage.addEventListener('pointerup', endPointer);
+                        stage.addEventListener('pointercancel', function(ev) {
+                            if (activeId !== null && ev.pointerId === activeId) {
+                                activeId = null;
+                                dragMode = null;
+                                stageRect = null;
+                            }
+                        });
                     },
                     setAudioDelay: function(sec) {
                         if (this.delayNode) {
@@ -2357,6 +2558,7 @@ fn MediaPlayerModal(
                         };
                         if (v.readyState >= 1) updateMeta();
                         this.bindScrubber();
+                        this.bindGestures();
                     }
                 };
                 window.__fastmojo_player.bindVideo();
@@ -2409,11 +2611,11 @@ fn MediaPlayerModal(
 
     // Helper filters string based on Night Mode and HW+ mode
     let filter_style = if night_mode() {
-        "sepia(28%) brightness(85%) contrast(92%)"
+        "sepia(28%) brightness(85%) contrast(92%) brightness(var(--fma-brightness, 1))"
     } else if hw_mode() == "HW+" {
-        "contrast(108%) saturate(106%) brightness(102%)"
+        "contrast(108%) saturate(106%) brightness(102%) brightness(var(--fma-brightness, 1))"
     } else {
-        "none"
+        "brightness(var(--fma-brightness, 1))"
     };
 
     let transform_style = format!(
@@ -2762,38 +2964,41 @@ fn MediaPlayerModal(
                 if is_video {
                     div {
                         class: "theatre-video-stage",
-                        onclick: move |_| {
+                        ondoubleclick: move |e| {
                             if !screen_locked() {
+                                let cx = e.client_coordinates().x;
                                 spawn(async move {
-                                    let _ = document::eval("let v = document.querySelector('.player-video'); if (v) { if (v.paused) v.play(); else v.pause(); }");
-                                });
-                            }
-                        },
-                        ondoubleclick: move |_| {
-                            if !screen_locked() {
-                                let next = !is_expanded();
-                                is_expanded.set(next);
-                                spawn(async move {
-                                    let _ = document::eval(
-                                        "let el = document.getElementById('fastmojo-theatre-root');
+                                    let _ = document::eval(&format!(
+                                        "let st = document.querySelector('.theatre-video-stage');
+                                         if (st) {{
+                                             let r = st.getBoundingClientRect();
+                                             let rel = ({cx} - r.left) / Math.max(1, r.width);
+                                             if (rel < 0.33 || rel > 0.67) return;
+                                         }}
+                                         let el = document.getElementById('fastmojo-theatre-root');
                                          let bar = document.getElementById('theatre-status-meta-bar');
-                                         if (el) {
-                                             if (document.fullscreenElement) {
-                                                 document.exitFullscreen().catch(function(){});
+                                         if (el) {{
+                                             if (document.fullscreenElement) {{
+                                                 document.exitFullscreen().catch(function(){{}});
                                                  if (bar) bar.style.display = 'flex';
                                                  el.classList.remove('is-fullscreen');
                                                  el.classList.remove('is-expanded');
-                                             } else {
-                                                 el.requestFullscreen().catch(function(){});
+                                             }} else {{
+                                                 el.requestFullscreen().catch(function(){{}});
                                                  if (bar) bar.style.display = 'none';
                                                  el.classList.add('is-fullscreen');
                                                  el.classList.add('is-expanded');
-                                             }
-                                         }"
-                                    );
+                                             }}
+                                         }}"
+                                    ));
                                 });
                             }
                         },
+                        div {
+                            id: "theatre-gesture-hud",
+                            class: "theatre-gesture-hud",
+                            aria_live: "polite",
+                        }
 
                         {
                             let stream_url = if !is_local && is_video {
@@ -3813,12 +4018,10 @@ fn MediaPlayerModal(
             // Graphical Aspect Ratio Comparison Modal
             if drawer() == Some("aspect") {
                 div {
-                    class: "player-drawer-backdrop",
-                    style: "align-items: flex-start; padding-top: 72px;",
+                    class: "player-drawer-backdrop aspect-drawer-backdrop",
                     onclick: move |_| drawer.set(None),
                     div {
-                        class: "player-drawer-modal",
-                        style: "max-width: 980px; width: 92vw;",
+                        class: "player-drawer-modal aspect-drawer-modal",
                         onclick: move |e| e.stop_propagation(),
                         div { class: "player-drawer-header",
                             h4 {

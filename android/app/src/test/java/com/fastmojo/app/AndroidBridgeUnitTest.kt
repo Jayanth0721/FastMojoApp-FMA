@@ -198,6 +198,23 @@ class AndroidBridgeUnitTest {
     }
 
     @Test
+    fun normalizeScreenBrightnessClampsAndResetsSystemDefault() {
+        assertEquals(-1f, MainActivity.normalizeScreenBrightness(-1f), 0.0001f)
+        assertEquals(-1f, MainActivity.normalizeScreenBrightness(Float.NaN), 0.0001f)
+        assertEquals(0.05f, MainActivity.normalizeScreenBrightness(0f), 0.0001f)
+        assertEquals(0.6f, MainActivity.normalizeScreenBrightness(0.6f), 0.0001f)
+        assertEquals(1.0f, MainActivity.normalizeScreenBrightness(1.8f), 0.0001f)
+    }
+
+    @Test
+    fun streamingServiceStaysAliveWhileEitherProjectorOrAudioActive() {
+        assertFalse(StreamingService.shouldKeepServiceAlive(false, false))
+        assertTrue(StreamingService.shouldKeepServiceAlive(true, false))
+        assertTrue(StreamingService.shouldKeepServiceAlive(false, true))
+        assertTrue(StreamingService.shouldKeepServiceAlive(true, true))
+    }
+
+    @Test
     fun privateLanHostCheckAllowsLoopbackAndRfc1918AndRejectsPublic() {
         assertTrue(ShareCastBridge.isPrivateLanHost("127.0.0.1"))
         assertTrue(ShareCastBridge.isPrivateLanHost("localhost"))
