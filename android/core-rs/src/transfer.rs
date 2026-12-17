@@ -314,12 +314,8 @@ fn err_resp((status, msg): (StatusCode, &'static str)) -> Response {
 }
 
 fn unique_dest(dir: &std::path::Path, raw_name: &str) -> Result<(String, PathBuf), StatusCode> {
-    let clean = safe_filename(raw_name);
-    let base_name = if clean.is_empty() || clean == "." || clean == ".." {
-        "transfer_file.bin".to_string()
-    } else {
-        clean
-    };
+    let base_raw = raw_name.rsplit(['/', '\\']).next().unwrap_or("");
+    let base_name = safe_filename(base_raw).unwrap_or_else(|_| "transfer_file.bin".to_string());
     let dest = safe_resolve(dir, &base_name).map_err(|_| StatusCode::BAD_REQUEST)?;
     if !dest.exists() {
         return Ok((base_name, dest));
@@ -345,12 +341,14 @@ pub async fn create_transfer(
     headers: HeaderMap,
     body: Option<Json<TransferCreateBody>>,
 ) -> Response {
-    let upload_dir = state.inner.dirs.read().ok().map(|d| d.upload_dir.clone());
+    let upload_dir = state.inner.dirs.read().ok().map(|d| d.uploads.clone());
     let mut attached = Vec::new();
     if let (Some(Json(req)), Some(dir)) = (body, upload_dir) {
         let now = now_epoch();
         for fname in req.files.into_iter().take(25) {
-            let clean = safe_filename(&fname);
+            let Ok(clean) = safe_filename(&fname) else {
+                continue;
+            };
             if let Ok(resolved) = safe_resolve(&dir, &clean) {
                 if let Ok(meta) = std::fs::metadata(&resolved) {
                     if meta.is_file() {
@@ -439,7 +437,7 @@ pub async fn upload_files(
     if let Err(e) = state.inner.transfers.check_auth(&session_id, &tok) {
         return err_resp(e);
     }
-    let Some(upload_dir) = state.inner.dirs.read().ok().map(|d| d.upload_dir.clone()) else {
+    let Some(upload_dir) = state.inner.dirs.read().ok().map(|d| d.uploads.clone()) else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "Upload directory unavailable").into_response();
     };
     let _ = tokio::fs::create_dir_all(&upload_dir).await;
@@ -514,7 +512,7 @@ pub async fn download_file(
         Ok(pair) => pair,
         Err(e) => return err_resp(e),
     };
-    let Some(upload_dir) = state.inner.dirs.read().ok().map(|d| d.upload_dir.clone()) else {
+    let Some(upload_dir) = state.inner.dirs.read().ok().map(|d| d.uploads.clone()) else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "Upload directory unavailable").into_response();
     };
     let Ok(resolved) = safe_resolve(&upload_dir, &stored_name) else {
