@@ -11,6 +11,7 @@ pub mod pdf_edit;
 pub mod qr_svg;
 pub mod server;
 pub mod system;
+pub mod transfer;
 pub mod vault;
 
 use std::net::SocketAddr;

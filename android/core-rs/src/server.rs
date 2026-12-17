@@ -13,7 +13,7 @@ use serde_json::json;
 use tokio_util::io::ReaderStream;
 
 use crate::config::safe_resolve;
-use crate::{cloud, convert_docs_media, media, party, pdf_core, pdf_edit, vault};
+use crate::{cloud, convert_docs_media, media, party, pdf_core, pdf_edit, transfer, vault};
 use crate::system::{self, AppState};
 
 /// Restricts non-loopback LAN clients (and requests without peer address) to stream/watch/party/asset routes.
@@ -44,8 +44,12 @@ async fn lan_privacy_guard(
 
             let allowed = path.starts_with("/watch/")
                 || path.starts_with("/party/")
+                || path.starts_with("/transfer/")
                 || path.starts_with("/api/watch/")
                 || (path.starts_with("/api/party/") && path != "/api/party/create")
+                || (path.starts_with("/api/transfer/")
+                    && path != "/api/transfer/create"
+                    && !path.ends_with("/stop"))
                 || path.starts_with("/uploads/")
                 || path.starts_with("/assets/")
                 || path.starts_with("/static/")
@@ -201,6 +205,20 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/party/{party_id}/state", get(party::party_state))
         .route("/api/party/{party_id}/control", post(party::party_control))
         .route("/api/party/{party_id}/events", get(party::party_events))
+        // Direct LAN Wi-Fi File Transfer (5-min QR / 6-digit PIN)
+        .route("/api/transfer/create", post(transfer::create_transfer))
+        .route("/api/transfer/{session_id}/info", get(transfer::transfer_info))
+        .route("/api/transfer/{session_id}/join", post(transfer::join_transfer))
+        .route("/api/transfer/{session_id}/files", get(transfer::list_files))
+        .route(
+            "/api/transfer/{session_id}/upload",
+            post(transfer::upload_files).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/transfer/{session_id}/download/{file_id}",
+            get(transfer::download_file),
+        )
+        .route("/api/transfer/{session_id}/stop", post(transfer::stop_transfer))
         // Task 4: Knowledge Vault, Backup & Cloud routes
         .route("/api/backup/export", get(system::export_backup))
         .route("/api/vault/list", get(vault::list_vault))

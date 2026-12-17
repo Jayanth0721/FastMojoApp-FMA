@@ -15,7 +15,7 @@ from backend.config import (
     ensure_directories,
     safe_resolve,
 )
-from backend.routers import cloud, convert, media, pdf, system, vault
+from backend.routers import cloud, convert, media, pdf, system, transfer, vault
 from backend.services.storage_db import get_settings
 
 ensure_directories()
@@ -54,14 +54,24 @@ async def desktop_lan_stream_guard(request: Request, call_next):
             allowed_prefixes = (
                 "/watch/",
                 "/party/",
+                "/transfer/",
                 "/api/watch/",
                 "/api/party/",
+                "/api/transfer/",
                 "/uploads/",
                 "/assets/",
                 "/static/",
                 "/wasm/",
             )
             allowed_exact = ("/sw.js", "/favicon.ico")
+            if (
+                path == "/api/transfer/create"
+                or (path.startswith("/api/transfer/") and path.endswith("/stop"))
+            ):
+                return JSONResponse(
+                    {"detail": "Host-only transfer route"},
+                    status_code=403,
+                )
             if not (path in allowed_exact or any(path.startswith(pfx) for pfx in allowed_prefixes)):
                 if path.startswith("/api/"):
                     return JSONResponse(
@@ -83,6 +93,7 @@ app.include_router(convert.router)
 app.include_router(pdf.router)
 app.include_router(vault.router)
 app.include_router(cloud.router)
+app.include_router(transfer.router)
 
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

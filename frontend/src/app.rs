@@ -9,8 +9,8 @@ use crate::components::update_modal::{
     UPDATE_SKIPPED_VERSION_KEY,
 };
 use crate::pages::{
-    Convert, Home, LostAtSeaView, Media, MoviePartyView, NotFound, Settings, Tutorial, Vault,
-    WatchStream,
+    Convert, Home, LostAtSeaView, Media, MoviePartyView, NotFound, Settings, TransferView,
+    Tutorial, Vault, WatchStream,
 };
 
 const APP_CSS: Asset = asset!("/assets/app.css");
@@ -79,6 +79,8 @@ pub enum Route {
     WatchStream { filename: String },
     #[route("/party/:party_id")]
     MoviePartyView { party_id: String },
+    #[route("/transfer/:session_id")]
+    TransferView { session_id: String },
     #[route("/:..segments")]
     NotFound { segments: Vec<String> },
 }

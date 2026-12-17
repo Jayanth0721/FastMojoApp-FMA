@@ -2,10 +2,10 @@ use dioxus::prelude::*;
 
 use crate::api::types::{
     LocalFolderItem, LocalMediaFolder, MediaAudioTrack, NormalStreamEnableResponse,
-    PartyCreateResponse,
+    PartyCreateResponse, TransferCreateResponse, TransferFileEntry,
 };
 use crate::api::{use_api_client, ApiClient, MediaFile, MediaListResponse};
-use crate::app::{HandoffState, Route};
+use crate::app::{HandoffState, Route, ThemeState};
 use crate::components::blueprint::{BlueprintGraphic, BlueprintKind};
 use crate::components::icons::{Icon, IconKind};
 use crate::components::music_player::{parse_music_meta, use_music_player, MusicTrack};
@@ -131,6 +131,8 @@ pub fn Media() -> Element {
     let api = use_api_client();
     let mut toast = use_toast();
     let mut music_player = use_music_player();
+    let mut theme_state = use_context::<ThemeState>();
+    let nav = use_navigator();
 
     let mut media_list = use_signal(|| MediaListResponse {
         video: vec![],
@@ -163,13 +165,55 @@ pub fn Media() -> Element {
     let mut local_folder_items = use_signal(Vec::<LocalFolderItem>::new);
     let mut local_items_loading = use_signal(|| false);
     let mut local_browser_query = use_signal(String::new);
-    let mut local_browser_grid = use_signal(|| false);
+    let initial_lf_prefs = load_lf_prefs();
+    let mut local_browser_grid = use_signal(|| initial_lf_prefs.grid);
+    let mut lf_prefs = use_signal(move || initial_lf_prefs.clone());
+    let mut lf_view_open = use_signal(|| false);
+    let mut lf_draft = use_signal(load_lf_prefs);
+    let mut lf_fields_open = use_signal(|| false);
+    let mut lf_adv_open = use_signal(|| false);
+    let mut lf_all_files = use_signal(Vec::<LocalFolderItem>::new);
+    let mut lf_all_files_loading = use_signal(|| false);
+    let mut media_manager_open = use_signal(|| false);
+    let mut media_manager_tab = use_signal(|| "haven_t_played".to_string()); // "recent", "large", "added", "haven_t_played"
+    let mut hub_menu_open = use_signal(|| false);
+    let mut transfer_modal_open = use_signal(|| false);
+    let mut transfer_session = use_signal(|| None::<TransferCreateResponse>);
+    let mut transfer_files = use_signal(Vec::<TransferFileEntry>::new);
+    let mut transfer_busy = use_signal(|| false);
+    let mut networks_modal_open = use_signal(|| false);
+    let mut recently_played = use_signal(load_recently_played);
     let mut error = use_signal(|| None::<String>);
 
     // Modals
     let mut rename_target = use_signal(|| None::<(String, bool)>); // (name, is_local)
     let mut rename_input = use_signal(String::new);
     let mut delete_target = use_signal(|| None::<(String, bool)>); // (name, is_local)
+
+    // Poll active Wi-Fi File Transfer session every 3s while the host modal is open
+    {
+        let api_tx = api.clone();
+        use_effect(move || {
+            if !transfer_modal_open() {
+                return;
+            }
+            let api_tx = api_tx.clone();
+            spawn(async move {
+                loop {
+                    let _ = document::eval("new Promise(r => setTimeout(r, 3000))").await;
+                    if !transfer_modal_open() {
+                        break;
+                    }
+                    let sess_opt = transfer_session.peek().clone();
+                    if let Some(sess) = sess_opt {
+                        if let Ok(res) = api_tx.list_transfer_files(&sess.session_id, &sess.session_token).await {
+                            transfer_files.set(res.files);
+                        }
+                    }
+                }
+            });
+        });
+    }
 
     // Hand off any audio item opened from library, local picker, folders, or handoff to the
     // persistent global MusicPlayer (frosted card + Dynamic Island mini-player + MediaSession).
@@ -179,6 +223,13 @@ pub fn Media() -> Element {
             let Some(item) = active_player_item.read().clone() else {
                 return;
             };
+            {
+                let mut rec = recently_played.write();
+                rec.retain(|n| n != &item.name);
+                rec.insert(0, item.name.clone());
+                rec.truncate(100);
+                save_recently_played(&rec);
+            }
             let ext = item.name.rsplit('.').next().unwrap_or("").to_lowercase();
             let is_audio = ["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac", "wma"]
                 .contains(&ext.as_str());
@@ -568,6 +619,23 @@ pub fn Media() -> Element {
                         },
                         Icon { kind: IconKind::Server, size: 16 }
                         span { "NAS / CasaOS" }
+                    }
+                    button {
+                        class: "btn-secondary",
+                        r#type: "button",
+                        title: "Open Media Manager (storage breakdown, cleanup, recent & unplayed)",
+                        onclick: move |_| media_manager_open.set(true),
+                        Icon { kind: IconKind::Layers, size: 16 }
+                        span { "Manager" }
+                    }
+                    button {
+                        class: "btn-secondary",
+                        r#type: "button",
+                        title: "Open FastMojo Hub menu",
+                        aria_label: "Open FastMojo Hub menu",
+                        onclick: move |_| hub_menu_open.set(true),
+                        Icon { kind: IconKind::Grid, size: 16 }
+                        span { "Hub" }
                     }
                     input {
                         class: "sr-only",
@@ -1304,22 +1372,36 @@ pub fn Media() -> Element {
                 {
                     let q_loc = local_browser_query.read().trim().to_lowercase();
                     let active_f = local_active_folder.read().clone();
-                    let filtered_folders: Vec<LocalMediaFolder> = local_folders
+                    let prefs = lf_prefs.read().clone();
+                    let mut filtered_folders: Vec<LocalMediaFolder> = local_folders
                         .read()
                         .iter()
-                        .filter(|f| q_loc.is_empty() || f.name.to_lowercase().contains(&q_loc))
+                        .filter(|f| {
+                            (prefs.show_hidden || !f.name.starts_with('.'))
+                                && (q_loc.is_empty() || f.name.to_lowercase().contains(&q_loc))
+                        })
                         .cloned()
                         .collect();
-                    let filtered_items: Vec<LocalFolderItem> = local_folder_items
-                        .read()
-                        .iter()
-                        .filter(|it| q_loc.is_empty() || it.name.to_lowercase().contains(&q_loc))
-                        .cloned()
+                    sort_local_folders(&mut filtered_folders, &prefs.sort_by, prefs.ascending);
+                    let source_items = if active_f.is_none() && prefs.view_mode == "files" {
+                        lf_all_files.read().clone()
+                    } else {
+                        local_folder_items.read().clone()
+                    };
+                    let mut filtered_items: Vec<LocalFolderItem> = source_items
+                        .into_iter()
+                        .filter(|it| {
+                            (prefs.show_hidden || !it.name.starts_with('.'))
+                                && (q_loc.is_empty() || it.name.to_lowercase().contains(&q_loc))
+                        })
                         .collect();
+                    sort_local_items(&mut filtered_items, &prefs.sort_by, prefs.ascending);
+                    let show_flat_files = active_f.is_some() || prefs.view_mode == "files";
                     let api_refresh = api.clone();
                     let api_perm = api.clone();
                     let api_add = api.clone();
                     let api_folder = api.clone();
+                    let api_view_done = api.clone();
 
                     rsx! {
                         div {
@@ -1357,9 +1439,29 @@ pub fn Media() -> Element {
                                         button {
                                             class: "mx-icon-btn",
                                             r#type: "button",
+                                            title: "View & Sort options",
+                                            aria_label: "View and sort options",
+                                            onclick: move |_| {
+                                                let mut draft = lf_prefs.read().clone();
+                                                draft.grid = local_browser_grid();
+                                                lf_draft.set(draft);
+                                                lf_view_open.set(true);
+                                            },
+                                            Icon { kind: IconKind::Sliders, size: 19 }
+                                        }
+                                        button {
+                                            class: "mx-icon-btn",
+                                            r#type: "button",
                                             title: if local_browser_grid() { "List view" } else { "Grid view" },
                                             aria_label: if local_browser_grid() { "Switch to list view" } else { "Switch to grid view" },
-                                            onclick: move |_| local_browser_grid.set(!local_browser_grid()),
+                                            onclick: move |_| {
+                                                let next = !local_browser_grid();
+                                                local_browser_grid.set(next);
+                                                let mut p = lf_prefs.read().clone();
+                                                p.grid = next;
+                                                save_lf_prefs(&p);
+                                                lf_prefs.set(p);
+                                            },
                                             if local_browser_grid() {
                                                 Icon { kind: IconKind::List, size: 19 }
                                             } else {
@@ -1422,7 +1524,7 @@ pub fn Media() -> Element {
                                 }
 
                                 div { class: "lf-body",
-                                    if active_f.is_none() {
+                                    if !show_flat_files {
                                         if local_folders_loading() {
                                             div { class: "lf-empty",
                                                 p { "Scanning device folders…" }
@@ -1559,14 +1661,18 @@ pub fn Media() -> Element {
                                                                         local_items_loading.set(false);
                                                                     });
                                                                 },
-                                                                div { class: "lf-folder-icon",
-                                                                    Icon { kind: IconKind::Folder, size: 32 }
+                                                                if prefs.show_thumb {
+                                                                    div { class: "lf-folder-icon",
+                                                                        Icon { kind: IconKind::Folder, size: 32 }
+                                                                    }
                                                                 }
                                                                 div { class: "lf-folder-meta",
                                                                     span { class: "lf-folder-name", "{folder.name}" }
                                                                     div { class: "lf-folder-sub",
                                                                         span { "{folder.count} {kind_label}" }
-                                                                        span { class: "lf-size-pill", "{fsize}" }
+                                                                        if prefs.show_size {
+                                                                            span { class: "lf-size-pill", "{fsize}" }
+                                                                        }
                                                                     }
                                                                 }
                                                             }
@@ -1575,7 +1681,7 @@ pub fn Media() -> Element {
                                                 }
                                             }
                                         }
-                                    } else if local_items_loading() {
+                                    } else if (active_f.is_some() && local_items_loading()) || (active_f.is_none() && lf_all_files_loading()) {
                                         div { class: "lf-empty",
                                             p { "Loading files…" }
                                         }
@@ -1589,6 +1695,11 @@ pub fn Media() -> Element {
                                             for item in filtered_items {
                                                 {
                                                     let item_name = item.name.clone();
+                                                    let display_name = if prefs.show_ext {
+                                                        item.name.clone()
+                                                    } else {
+                                                        strip_file_ext(&item.name).to_string()
+                                                    };
                                                     let stream_url = api.local_stream_url(&item.url);
                                                     let item_size = item.size;
                                                     let item_mod = item.modified;
@@ -1596,6 +1707,11 @@ pub fn Media() -> Element {
                                                     let item_h = item.height;
                                                     let size_txt = format_file_size(item.size);
                                                     let dur_txt = item.duration.map(format_duration);
+                                                    let res_txt = match (item.width, item.height) {
+                                                        (Some(w), Some(h)) if w > 0 && h > 0 => Some(format!("{w}×{h}")),
+                                                        _ => None,
+                                                    };
+                                                    let date_txt = item.modified.map(format_epoch_date);
                                                     let is_aud = item.category == "audio";
                                                     rsx! {
                                                         button {
@@ -1617,20 +1733,41 @@ pub fn Media() -> Element {
                                                                 }));
                                                                 local_browser_open.set(false);
                                                             },
-                                                            div { class: "lf-folder-icon lf-file-icon",
-                                                                if is_aud {
-                                                                    Icon { kind: IconKind::Music, size: 26 }
-                                                                } else {
-                                                                    Icon { kind: IconKind::Video, size: 26 }
+                                                            if prefs.show_thumb {
+                                                                div { class: "lf-folder-icon lf-file-icon",
+                                                                    if is_aud {
+                                                                        Icon { kind: IconKind::Music, size: 26 }
+                                                                    } else {
+                                                                        Icon { kind: IconKind::Video, size: 26 }
+                                                                    }
+                                                                    if prefs.length_on_thumb {
+                                                                        if let Some(ref d) = dur_txt {
+                                                                            span { class: "lf-dur-overlay", "{d}" }
+                                                                        }
+                                                                    }
                                                                 }
                                                             }
                                                             div { class: "lf-folder-meta",
-                                                                span { class: "lf-folder-name", "{item.name}" }
+                                                                span { class: "lf-folder-name", "{display_name}" }
                                                                 div { class: "lf-folder-sub",
-                                                                    if let Some(d) = dur_txt {
-                                                                        span { "{d}" }
+                                                                    if prefs.show_length && !prefs.length_on_thumb {
+                                                                        if let Some(d) = dur_txt {
+                                                                            span { "{d}" }
+                                                                        }
                                                                     }
-                                                                    span { class: "lf-size-pill", "{size_txt}" }
+                                                                    if prefs.show_resolution {
+                                                                        if let Some(r) = res_txt {
+                                                                            span { "{r}" }
+                                                                        }
+                                                                    }
+                                                                    if prefs.show_size {
+                                                                        span { class: "lf-size-pill", "{size_txt}" }
+                                                                    }
+                                                                    if prefs.show_date {
+                                                                        if let Some(dt) = date_txt {
+                                                                            span { "{dt}" }
+                                                                        }
+                                                                    }
                                                                 }
                                                             }
                                                         }
@@ -1638,6 +1775,1081 @@ pub fn Media() -> Element {
                                                 }
                                             }
                                         }
+                                    }
+                                }
+
+                                // View / Sort / Fields / Advanced sheet (MX Player reference)
+                                if lf_view_open() {
+                                    {
+                                        let d = lf_draft.read().clone();
+                                        let folders_snap = local_folders.read().clone();
+                                        let is_at_root = active_f.is_none();
+                                        rsx! {
+                                            div {
+                                                class: "lf-view-backdrop",
+                                                role: "dialog",
+                                                aria_modal: "true",
+                                                aria_label: "View and sort options",
+                                                onclick: move |_| lf_view_open.set(false),
+                                                div {
+                                                    class: "lf-view-modal",
+                                                    onclick: move |e| e.stop_propagation(),
+                                                    div { class: "lf-view-head-row",
+                                                        span { "View Mode" }
+                                                        span { "Layout" }
+                                                    }
+                                                    div { class: "lf-view-mode-bar",
+                                                        div { class: "lf-view-group",
+                                                            for (vid, label, icon) in [
+                                                                ("all", "All folders", IconKind::Folder),
+                                                                ("files", "Files", IconKind::File),
+                                                                ("folders", "Folders", IconKind::Layers),
+                                                            ] {
+                                                                button {
+                                                                    key: "vm-{vid}",
+                                                                    class: if d.view_mode == vid { "lf-mode-tile active" } else { "lf-mode-tile" },
+                                                                    r#type: "button",
+                                                                    onclick: move |_| {
+                                                                        let mut next = lf_draft.read().clone();
+                                                                        next.view_mode = vid.to_string();
+                                                                        lf_draft.set(next);
+                                                                    },
+                                                                    Icon { kind: icon, size: 20 }
+                                                                    span { "{label}" }
+                                                                }
+                                                            }
+                                                        }
+                                                        div { class: "lf-view-divider" }
+                                                        div { class: "lf-view-group",
+                                                            button {
+                                                                class: if !d.grid { "lf-mode-tile active" } else { "lf-mode-tile" },
+                                                                r#type: "button",
+                                                                onclick: move |_| {
+                                                                    let mut next = lf_draft.read().clone();
+                                                                    next.grid = false;
+                                                                    lf_draft.set(next);
+                                                                },
+                                                                Icon { kind: IconKind::List, size: 20 }
+                                                                span { "List" }
+                                                            }
+                                                            button {
+                                                                class: if d.grid { "lf-mode-tile active" } else { "lf-mode-tile" },
+                                                                r#type: "button",
+                                                                onclick: move |_| {
+                                                                    let mut next = lf_draft.read().clone();
+                                                                    next.grid = true;
+                                                                    lf_draft.set(next);
+                                                                },
+                                                                Icon { kind: IconKind::Grid, size: 20 }
+                                                                span { "Grid" }
+                                                            }
+                                                        }
+                                                    }
+
+                                                    div { class: "lf-view-section-title", "Sort" }
+                                                    div { class: "lf-sort-grid",
+                                                        for (sid, label, icon) in [
+                                                            ("title", "Title", IconKind::Edit),
+                                                            ("date", "Date", IconKind::Refresh),
+                                                            ("length", "Length", IconKind::Video),
+                                                            ("size", "Size", IconKind::Archive),
+                                                            ("resolution", "Resolution", IconKind::AspectRatio),
+                                                            ("type", "Type", IconKind::File),
+                                                        ] {
+                                                            button {
+                                                                key: "sort-{sid}",
+                                                                class: if d.sort_by == sid { "lf-sort-tile active" } else { "lf-sort-tile" },
+                                                                r#type: "button",
+                                                                onclick: move |_| {
+                                                                    let mut next = lf_draft.read().clone();
+                                                                    next.sort_by = sid.to_string();
+                                                                    lf_draft.set(next);
+                                                                },
+                                                                Icon { kind: icon, size: 19 }
+                                                                span { "{label}" }
+                                                            }
+                                                        }
+                                                    }
+
+                                                    div { class: "lf-dir-toggle",
+                                                        button {
+                                                            class: if d.ascending { "lf-dir-btn active" } else { "lf-dir-btn" },
+                                                            r#type: "button",
+                                                            onclick: move |_| {
+                                                                let mut next = lf_draft.read().clone();
+                                                                next.ascending = true;
+                                                                lf_draft.set(next);
+                                                            },
+                                                            Icon { kind: IconKind::ArrowUp, size: 14 }
+                                                            span { "Ascending" }
+                                                        }
+                                                        button {
+                                                            class: if !d.ascending { "lf-dir-btn active" } else { "lf-dir-btn" },
+                                                            r#type: "button",
+                                                            onclick: move |_| {
+                                                                let mut next = lf_draft.read().clone();
+                                                                next.ascending = false;
+                                                                lf_draft.set(next);
+                                                            },
+                                                            Icon { kind: IconKind::ArrowDown, size: 14 }
+                                                            span { "Descending" }
+                                                        }
+                                                    }
+
+                                                    button {
+                                                        class: "lf-accordion-head",
+                                                        r#type: "button",
+                                                        onclick: move |_| lf_fields_open.set(!lf_fields_open()),
+                                                        span { "Fields" }
+                                                        Icon { kind: if lf_fields_open() { IconKind::ChevronUp } else { IconKind::ChevronDown }, size: 17 }
+                                                    }
+                                                    if lf_fields_open() {
+                                                        div { class: "lf-fields-grid",
+                                                            label { class: "lf-check-item",
+                                                                input {
+                                                                    r#type: "checkbox",
+                                                                    checked: d.show_thumb,
+                                                                    onchange: move |e| {
+                                                                        let mut next = lf_draft.read().clone();
+                                                                        next.show_thumb = e.checked();
+                                                                        lf_draft.set(next);
+                                                                    },
+                                                                }
+                                                                span { "Thumbnail" }
+                                                            }
+                                                            label { class: "lf-check-item",
+                                                                input {
+                                                                    r#type: "checkbox",
+                                                                    checked: d.show_length,
+                                                                    onchange: move |e| {
+                                                                        let mut next = lf_draft.read().clone();
+                                                                        next.show_length = e.checked();
+                                                                        lf_draft.set(next);
+                                                                    },
+                                                                }
+                                                                span { "Length" }
+                                                            }
+                                                            label { class: "lf-check-item",
+                                                                input {
+                                                                    r#type: "checkbox",
+                                                                    checked: d.show_ext,
+                                                                    onchange: move |e| {
+                                                                        let mut next = lf_draft.read().clone();
+                                                                        next.show_ext = e.checked();
+                                                                        lf_draft.set(next);
+                                                                    },
+                                                                }
+                                                                span { "File extension" }
+                                                            }
+                                                            label { class: "lf-check-item",
+                                                                input {
+                                                                    r#type: "checkbox",
+                                                                    checked: d.show_resolution,
+                                                                    onchange: move |e| {
+                                                                        let mut next = lf_draft.read().clone();
+                                                                        next.show_resolution = e.checked();
+                                                                        lf_draft.set(next);
+                                                                    },
+                                                                }
+                                                                span { "Resolution" }
+                                                            }
+                                                            label { class: "lf-check-item",
+                                                                input {
+                                                                    r#type: "checkbox",
+                                                                    checked: d.show_size,
+                                                                    onchange: move |e| {
+                                                                        let mut next = lf_draft.read().clone();
+                                                                        next.show_size = e.checked();
+                                                                        lf_draft.set(next);
+                                                                    },
+                                                                }
+                                                                span { "Size" }
+                                                            }
+                                                            label { class: "lf-check-item",
+                                                                input {
+                                                                    r#type: "checkbox",
+                                                                    checked: d.show_date,
+                                                                    onchange: move |e| {
+                                                                        let mut next = lf_draft.read().clone();
+                                                                        next.show_date = e.checked();
+                                                                        lf_draft.set(next);
+                                                                    },
+                                                                }
+                                                                span { "Date" }
+                                                            }
+                                                        }
+                                                    }
+
+                                                    button {
+                                                        class: "lf-accordion-head",
+                                                        r#type: "button",
+                                                        onclick: move |_| lf_adv_open.set(!lf_adv_open()),
+                                                        span { "Advanced" }
+                                                        Icon { kind: if lf_adv_open() { IconKind::ChevronUp } else { IconKind::ChevronDown }, size: 17 }
+                                                    }
+                                                    if lf_adv_open() {
+                                                        div { class: "lf-adv-list",
+                                                            label { class: "lf-switch-row",
+                                                                span { "Display length over thumbnail" }
+                                                                input {
+                                                                    class: "lf-switch-input",
+                                                                    r#type: "checkbox",
+                                                                    checked: d.length_on_thumb,
+                                                                    onchange: move |e| {
+                                                                        let mut next = lf_draft.read().clone();
+                                                                        next.length_on_thumb = e.checked();
+                                                                        lf_draft.set(next);
+                                                                    },
+                                                                }
+                                                            }
+                                                            label { class: "lf-switch-row",
+                                                                span { "Show hidden files and folders" }
+                                                                input {
+                                                                    class: "lf-switch-input",
+                                                                    r#type: "checkbox",
+                                                                    checked: d.show_hidden,
+                                                                    onchange: move |e| {
+                                                                        let mut next = lf_draft.read().clone();
+                                                                        next.show_hidden = e.checked();
+                                                                        lf_draft.set(next);
+                                                                    },
+                                                                }
+                                                            }
+                                                            label { class: "lf-switch-row",
+                                                                span { "Recognize .nomedia" }
+                                                                input {
+                                                                    class: "lf-switch-input",
+                                                                    r#type: "checkbox",
+                                                                    checked: d.recognize_nomedia,
+                                                                    onchange: move |e| {
+                                                                        let mut next = lf_draft.read().clone();
+                                                                        next.recognize_nomedia = e.checked();
+                                                                        lf_draft.set(next);
+                                                                    },
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+
+                                                    div { class: "lf-view-footer",
+                                                        button {
+                                                            class: "lf-footer-btn cancel",
+                                                            r#type: "button",
+                                                            onclick: move |_| lf_view_open.set(false),
+                                                            "Cancel"
+                                                        }
+                                                        button {
+                                                            class: "lf-footer-btn done",
+                                                            r#type: "button",
+                                                            onclick: move |_| {
+                                                                let next = lf_draft.read().clone();
+                                                                let needs_files = next.view_mode == "files" && is_at_root;
+                                                                local_browser_grid.set(next.grid);
+                                                                save_lf_prefs(&next);
+                                                                lf_prefs.set(next);
+                                                                lf_view_open.set(false);
+                                                                if needs_files {
+                                                                    let api_f = api_view_done.clone();
+                                                                    let fids: Vec<String> = folders_snap.iter().take(12).map(|f| f.id.clone()).collect();
+                                                                    lf_all_files_loading.set(true);
+                                                                    spawn(async move {
+                                                                        let mut merged: Vec<LocalFolderItem> = Vec::new();
+                                                                        for fid in fids {
+                                                                            if let Ok(res) = api_f.list_local_folder_items(&fid).await {
+                                                                                merged.extend(res.items);
+                                                                            }
+                                                                        }
+                                                                        lf_all_files.set(merged);
+                                                                        lf_all_files_loading.set(false);
+                                                                    });
+                                                                }
+                                                            },
+                                                            "Done"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Phase 10B: Media Manager Modal (MX Player reference)
+            if media_manager_open() {
+                {
+                    let srv = media_list.read().clone();
+                    let loc = local_library.read().clone();
+                    let mut video_bytes: u64 = srv.video.iter().map(|f| f.size).sum();
+                    let mut audio_bytes: u64 = srv.audio.iter().map(|f| f.size).sum();
+                    let mut image_bytes: u64 = srv.image.iter().map(|f| f.size).sum();
+                    for item in &loc {
+                        match item.category {
+                            MediaCategory::Video => video_bytes += item.size,
+                            MediaCategory::Audio => audio_bytes += item.size,
+                            MediaCategory::Image => image_bytes += item.size,
+                            MediaCategory::All => {}
+                        }
+                    }
+                    let total_bytes = video_bytes + audio_bytes + image_bytes;
+                    let safe_total = total_bytes.max(1) as f64;
+                    let vid_pct = (video_bytes as f64 / safe_total * 100.0).clamp(0.0, 100.0);
+                    let aud_pct = (audio_bytes as f64 / safe_total * 100.0).clamp(0.0, 100.0);
+                    let img_pct = (image_bytes as f64 / safe_total * 100.0).clamp(0.0, 100.0);
+
+                    let mut pool: Vec<DisplayItem> = Vec::new();
+                    for f in &srv.video {
+                        pool.push(DisplayItem {
+                            name: f.name.clone(),
+                            size: f.size,
+                            category: MediaCategory::Video,
+                            url: api.media_url(&f.name),
+                            is_local: false,
+                            meta: format_meta(f),
+                            modified: f.modified,
+                            duration: f.duration,
+                            width: f.width,
+                            height: f.height,
+                            codec: f.codec.clone(),
+                            dpi: f.dpi,
+                            bit_depth: f.bit_depth,
+                            path: f.path.clone(),
+                        });
+                    }
+                    for f in &srv.audio {
+                        pool.push(DisplayItem {
+                            name: f.name.clone(),
+                            size: f.size,
+                            category: MediaCategory::Audio,
+                            url: api.media_url(&f.name),
+                            is_local: false,
+                            meta: format_meta(f),
+                            modified: f.modified,
+                            duration: f.duration,
+                            width: None,
+                            height: None,
+                            codec: None,
+                            dpi: None,
+                            bit_depth: None,
+                            path: f.path.clone(),
+                        });
+                    }
+                    for f in &srv.image {
+                        pool.push(DisplayItem {
+                            name: f.name.clone(),
+                            size: f.size,
+                            category: MediaCategory::Image,
+                            url: api.media_url(&f.name),
+                            is_local: false,
+                            meta: format_meta(f),
+                            modified: f.modified,
+                            duration: None,
+                            width: f.width,
+                            height: f.height,
+                            codec: None,
+                            dpi: f.dpi,
+                            bit_depth: f.bit_depth,
+                            path: f.path.clone(),
+                        });
+                    }
+                    for f in &loc {
+                        pool.push(DisplayItem {
+                            name: f.name.clone(),
+                            size: f.size,
+                            category: f.category,
+                            url: f.url.clone(),
+                            is_local: true,
+                            meta: "Local".to_string(),
+                            modified: f.modified,
+                            duration: None,
+                            width: None,
+                            height: None,
+                            codec: None,
+                            dpi: None,
+                            bit_depth: None,
+                            path: None,
+                        });
+                    }
+
+                    const LARGE_BYTES: u64 = 50 * 1024 * 1024;
+                    let large_bytes: u64 = pool.iter().filter(|i| i.size >= LARGE_BYTES).map(|i| i.size).sum();
+                    let large_count = pool.iter().filter(|i| i.size >= LARGE_BYTES).count();
+                    let rec = recently_played.read().clone();
+                    let tab = media_manager_tab.read().clone();
+                    let mut shown: Vec<DisplayItem> = match tab.as_str() {
+                        "recent" => {
+                            let mut out = Vec::new();
+                            for name in &rec {
+                                if let Some(found) = pool.iter().find(|i| &i.name == name) {
+                                    out.push(found.clone());
+                                }
+                            }
+                            out
+                        }
+                        "large" => {
+                            let mut out = pool.clone();
+                            out.sort_by(|a, b| b.size.cmp(&a.size));
+                            out.truncate(30);
+                            out
+                        }
+                        "added" => {
+                            let mut out = pool.clone();
+                            out.sort_by(|a, b| {
+                                b.modified
+                                    .unwrap_or(0.0)
+                                    .partial_cmp(&a.modified.unwrap_or(0.0))
+                                    .unwrap_or(std::cmp::Ordering::Equal)
+                            });
+                            out.truncate(30);
+                            out
+                        }
+                        _ => pool
+                            .iter()
+                            .filter(|i| !rec.contains(&i.name) && i.category != MediaCategory::Image)
+                            .cloned()
+                            .collect(),
+                    };
+                    shown.truncate(40);
+                    let section_heading = match tab.as_str() {
+                        "recent" => "Recently Played",
+                        "large" => "Large Files (Cleanup Candidates)",
+                        "added" => "Recently Added",
+                        _ => "Haven't Played",
+                    };
+
+                    rsx! {
+                        div {
+                            class: "modal-backdrop mm-backdrop",
+                            role: "dialog",
+                            aria_modal: "true",
+                            aria_label: "Media Manager",
+                            onclick: move |_| media_manager_open.set(false),
+                            div {
+                                class: "mm-shell",
+                                onclick: move |e| e.stop_propagation(),
+                                div { class: "lf-topbar",
+                                    div { class: "lf-topbar-left",
+                                        button {
+                                            class: "mx-icon-btn",
+                                            r#type: "button",
+                                            aria_label: "Close Media Manager",
+                                            onclick: move |_| media_manager_open.set(false),
+                                            Icon { kind: IconKind::ChevronLeft, size: 22 }
+                                        }
+                                        h2 { class: "lf-title", "Media Manager" }
+                                    }
+                                }
+
+                                div { class: "mm-body",
+                                    div { class: "mm-storage-card",
+                                        div { class: "mm-storage-top",
+                                            span { "Library storage" }
+                                            span { class: "mm-storage-total", "{format_file_size(total_bytes)}" }
+                                        }
+                                        div { class: "mm-storage-bar",
+                                            div { class: "mm-seg video", style: "width: {vid_pct:.2}%;" }
+                                            div { class: "mm-seg audio", style: "width: {aud_pct:.2}%;" }
+                                            div { class: "mm-seg image", style: "width: {img_pct:.2}%;" }
+                                        }
+                                        div { class: "mm-storage-breakdown",
+                                            div { class: "mm-break-item",
+                                                span { class: "mm-dot video" }
+                                                div {
+                                                    strong { "Video" }
+                                                    span { "{format_file_size(video_bytes)}" }
+                                                }
+                                            }
+                                            div { class: "mm-break-item",
+                                                span { class: "mm-dot audio" }
+                                                div {
+                                                    strong { "Music" }
+                                                    span { "{format_file_size(audio_bytes)}" }
+                                                }
+                                            }
+                                            div { class: "mm-break-item",
+                                                span { class: "mm-dot image" }
+                                                div {
+                                                    strong { "Image" }
+                                                    span { "{format_file_size(image_bytes)}" }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    div { class: "mm-cleanup-banner",
+                                        div { class: "mm-cleanup-text",
+                                            strong { "Clean up for more space" }
+                                            span {
+                                                if large_count > 0 {
+                                                    "{format_file_size(large_bytes)} in {large_count} large files (≥50 MB)"
+                                                } else {
+                                                    "No files ≥50 MB in current library"
+                                                }
+                                            }
+                                        }
+                                        button {
+                                            class: "mm-clean-btn",
+                                            r#type: "button",
+                                            onclick: move |_| media_manager_tab.set("large".to_string()),
+                                            "Clean"
+                                        }
+                                    }
+
+                                    div { class: "mm-quick-tiles",
+                                        button {
+                                            class: if tab == "recent" { "mm-tile active" } else { "mm-tile" },
+                                            r#type: "button",
+                                            onclick: move |_| media_manager_tab.set("recent".to_string()),
+                                            Icon { kind: IconKind::Play, size: 22 }
+                                            span { "Recently Played" }
+                                        }
+                                        button {
+                                            class: if tab == "large" { "mm-tile active" } else { "mm-tile" },
+                                            r#type: "button",
+                                            onclick: move |_| media_manager_tab.set("large".to_string()),
+                                            Icon { kind: IconKind::Archive, size: 22 }
+                                            span { "Large Files" }
+                                        }
+                                        button {
+                                            class: if tab == "added" { "mm-tile active" } else { "mm-tile" },
+                                            r#type: "button",
+                                            onclick: move |_| media_manager_tab.set("added".to_string()),
+                                            Icon { kind: IconKind::Plus, size: 22 }
+                                            span { "Recently Added" }
+                                        }
+                                    }
+
+                                    div { class: "mm-section-head",
+                                        h3 { "{section_heading}" }
+                                        if tab != "haven_t_played" {
+                                            button {
+                                                class: "lf-footer-btn cancel",
+                                                r#type: "button",
+                                                onclick: move |_| media_manager_tab.set("haven_t_played".to_string()),
+                                                "Unplayed"
+                                            }
+                                        }
+                                    }
+
+                                    if shown.is_empty() {
+                                        div { class: "lf-empty",
+                                            Icon { kind: IconKind::Media, size: 32 }
+                                            p { "Nothing to show in {section_heading}." }
+                                        }
+                                    } else {
+                                        div { class: "mm-grid",
+                                            for entry in shown {
+                                                {
+                                                    let play_item = play_item_from_display(&entry);
+                                                    let del_name = entry.name.clone();
+                                                    let del_local = entry.is_local;
+                                                    let dur_label = entry.duration.map(format_duration);
+                                                    let sz_label = format_file_size(entry.size);
+                                                    let is_vid = entry.category == MediaCategory::Video;
+                                                    let is_aud = entry.category == MediaCategory::Audio;
+                                                    let is_img = entry.category == MediaCategory::Image;
+                                                    let thumb_url = entry.url.clone();
+                                                    rsx! {
+                                                        div { key: "mm-{entry.name}-{entry.is_local}", class: "mm-card",
+                                                            button {
+                                                                class: "mm-card-thumb",
+                                                                r#type: "button",
+                                                                onclick: move |_| {
+                                                                    active_player_item.set(Some(play_item.clone()));
+                                                                    media_manager_open.set(false);
+                                                                },
+                                                                if is_img {
+                                                                    img { src: "{thumb_url}", alt: "{entry.name}" }
+                                                                } else if is_aud {
+                                                                    Icon { kind: IconKind::Music, size: 28 }
+                                                                } else if is_vid {
+                                                                    Icon { kind: IconKind::Play, size: 28 }
+                                                                }
+                                                                if let Some(d) = dur_label {
+                                                                    span { class: "mm-dur-badge", "{d}" }
+                                                                }
+                                                            }
+                                                            div { class: "mm-card-foot",
+                                                                div { class: "mm-card-info",
+                                                                    span { class: "mm-card-title", title: "{entry.name}", "{entry.name}" }
+                                                                    span { class: "mm-card-size", "{sz_label}" }
+                                                                }
+                                                                button {
+                                                                    class: "mx-icon-btn sm",
+                                                                    r#type: "button",
+                                                                    title: if del_local { "Remove from list" } else { "Delete file" },
+                                                                    aria_label: if del_local { "Remove from local list" } else { "Delete file" },
+                                                                    onclick: move |_| {
+                                                                        delete_target.set(Some((del_name.clone(), del_local)));
+                                                                    },
+                                                                    Icon { kind: IconKind::Trash, size: 15 }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Phase 10B: Utility Hub Menu Modal (MX Player reference, 100% offline-honest)
+            if hub_menu_open() {
+                {
+                    let api_hub_nas = api.clone();
+                    let api_hub_folders = api.clone();
+                    let nav_vault = nav.clone();
+                    let nav_settings = nav.clone();
+                    let nav_convert = nav.clone();
+                    rsx! {
+                        div {
+                            class: "modal-backdrop mm-backdrop",
+                            role: "dialog",
+                            aria_modal: "true",
+                            aria_label: "FastMojo Hub",
+                            onclick: move |_| hub_menu_open.set(false),
+                            div {
+                                class: "hub-shell",
+                                onclick: move |e| e.stop_propagation(),
+                                div { class: "lf-topbar",
+                                    div { class: "lf-topbar-left",
+                                        button {
+                                            class: "mx-icon-btn",
+                                            r#type: "button",
+                                            aria_label: "Close Hub",
+                                            onclick: move |_| hub_menu_open.set(false),
+                                            Icon { kind: IconKind::ChevronLeft, size: 22 }
+                                        }
+                                        h2 { class: "lf-title", "FastMojo Hub" }
+                                    }
+                                }
+
+                                div { class: "hub-body",
+                                    div { class: "hub-tile-grid",
+                                        button {
+                                            class: "hub-tile",
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                hub_menu_open.set(false);
+                                                nav_convert.push(Route::Convert {});
+                                            },
+                                            Icon { kind: IconKind::Download, size: 22 }
+                                            span { "Downloads" }
+                                        }
+                                        button {
+                                            class: "hub-tile",
+                                            r#type: "button",
+                                            onclick: {
+                                                let api_tx = api.clone();
+                                                move |_| {
+                                                    hub_menu_open.set(false);
+                                                    transfer_modal_open.set(true);
+                                                    if transfer_session.peek().is_none() {
+                                                        transfer_busy.set(true);
+                                                        let api_c = api_tx.clone();
+                                                        spawn(async move {
+                                                            match api_c.create_transfer(&[]).await {
+                                                                Ok(sess) => {
+                                                                    transfer_files.set(sess.files.clone());
+                                                                    transfer_session.set(Some(sess));
+                                                                }
+                                                                Err(e) => toast.error(format!("Transfer start failed: {e}")),
+                                                            }
+                                                            transfer_busy.set(false);
+                                                        });
+                                                    }
+                                                }
+                                            },
+                                            Icon { kind: IconKind::Share, size: 22 }
+                                            span { "File Transfer" }
+                                        }
+                                        button {
+                                            class: "hub-tile",
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                hub_menu_open.set(false);
+                                                nav_vault.push(Route::Vault {});
+                                            },
+                                            Icon { kind: IconKind::Lock, size: 22 }
+                                            span { "Vault" }
+                                        }
+                                        button {
+                                            class: "hub-tile",
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                hub_menu_open.set(false);
+                                                filter.set(MediaCategory::Video);
+                                            },
+                                            Icon { kind: IconKind::Playlist, size: 22 }
+                                            span { "Videos" }
+                                        }
+                                        button {
+                                            class: "hub-tile",
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                hub_menu_open.set(false);
+                                                media_manager_open.set(true);
+                                            },
+                                            Icon { kind: IconKind::Layers, size: 22 }
+                                            span { "Media Manager" }
+                                        }
+                                        button {
+                                            class: "hub-tile",
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                hub_menu_open.set(false);
+                                                networks_modal_open.set(true);
+                                            },
+                                            Icon { kind: IconKind::Server, size: 22 }
+                                            span { "Local Network" }
+                                        }
+                                        button {
+                                            class: "hub-tile",
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                hub_menu_open.set(false);
+                                                if music_player.current.peek().is_some() {
+                                                    music_player.expanded.set(true);
+                                                } else {
+                                                    filter.set(MediaCategory::Audio);
+                                                }
+                                            },
+                                            Icon { kind: IconKind::Music, size: 22 }
+                                            span { "Music Player" }
+                                        }
+                                        button {
+                                            class: "hub-tile",
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                hub_menu_open.set(false);
+                                                local_browser_open.set(true);
+                                                local_folders_loading.set(true);
+                                                let api_f = api_hub_folders.clone();
+                                                spawn(async move {
+                                                    match api_f.list_local_folders().await {
+                                                        Ok(res) => {
+                                                            local_folders_supported.set(res.supported);
+                                                            local_folders_perm_req.set(res.permission_required);
+                                                            local_folders.set(res.folders);
+                                                        }
+                                                        Err(e) => local_folders_error.set(Some(e)),
+                                                    }
+                                                    local_folders_loading.set(false);
+                                                });
+                                            },
+                                            Icon { kind: IconKind::Folder, size: 22 }
+                                            span { "Folders" }
+                                        }
+                                        button {
+                                            class: "hub-tile",
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                hub_menu_open.set(false);
+                                                server_sync_info_open.set(true);
+                                            },
+                                            Icon { kind: IconKind::Cloud, size: 22 }
+                                            span { "Server Sync" }
+                                        }
+                                    }
+
+                                    div { class: "hub-list-card",
+                                        button {
+                                            class: "hub-row-btn",
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                let next = match theme_state.mode.read().as_str() {
+                                                    "light" => "dark",
+                                                    "dark" => "flux",
+                                                    _ => "light",
+                                                };
+                                                theme_state.mode.set(next.to_string());
+                                                toast.info(format!("Theme: {next}"));
+                                            },
+                                            div { class: "hub-row-left",
+                                                Icon { kind: IconKind::Sun, size: 18 }
+                                                span { "App Theme" }
+                                            }
+                                            Icon { kind: IconKind::ChevronRight, size: 16 }
+                                        }
+                                        button {
+                                            class: "hub-row-btn",
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                hub_menu_open.set(false);
+                                                nav_settings.push(Route::Settings {});
+                                            },
+                                            div { class: "hub-row-left",
+                                                Icon { kind: IconKind::Settings, size: 18 }
+                                                span { "Settings" }
+                                            }
+                                            Icon { kind: IconKind::ChevronRight, size: 16 }
+                                        }
+                                        a {
+                                            class: "hub-row-btn",
+                                            href: "https://github.com/Jayanth0721/FastMojoApp-FMA/blob/main/LICENSE",
+                                            target: "_blank",
+                                            rel: "noopener noreferrer",
+                                            div { class: "hub-row-left",
+                                                Icon { kind: IconKind::InfoCircle, size: 18 }
+                                                span { "Legal (AGPL-3.0)" }
+                                            }
+                                            Icon { kind: IconKind::ChevronRight, size: 16 }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Phase 10C: Host Wi-Fi File Transfer Modal (5-min QR / 6-digit PIN)
+            if transfer_modal_open() {
+                {
+                    let api_tx_stop = api.clone();
+                    let api_tx_new = api.clone();
+                    let api_tx_up = api.clone();
+                    let sess_opt = transfer_session.read().clone();
+                    let files_snap = transfer_files.read().clone();
+                    rsx! {
+                        div {
+                            class: "modal-backdrop mm-backdrop",
+                            role: "dialog",
+                            aria_modal: "true",
+                            aria_label: "Wi-Fi File Transfer",
+                            onclick: move |_| transfer_modal_open.set(false),
+                            div {
+                                class: "mm-shell",
+                                onclick: move |e| e.stop_propagation(),
+                                div { class: "lf-topbar",
+                                    div { class: "lf-topbar-left",
+                                        button {
+                                            class: "mx-icon-btn",
+                                            r#type: "button",
+                                            aria_label: "Close File Transfer",
+                                            onclick: move |_| transfer_modal_open.set(false),
+                                            Icon { kind: IconKind::ChevronLeft, size: 22 }
+                                        }
+                                        h2 { class: "lf-title", "Wi-Fi File Transfer" }
+                                    }
+                                    button {
+                                        class: "mx-icon-btn",
+                                        r#type: "button",
+                                        title: "New QR / PIN session",
+                                        aria_label: "Start new transfer session",
+                                        onclick: move |_| {
+                                            let api_c = api_tx_new.clone();
+                                            transfer_busy.set(true);
+                                            spawn(async move {
+                                                match api_c.create_transfer(&[]).await {
+                                                    Ok(sess) => {
+                                                        transfer_files.set(sess.files.clone());
+                                                        transfer_session.set(Some(sess));
+                                                    }
+                                                    Err(e) => toast.error(e),
+                                                }
+                                                transfer_busy.set(false);
+                                            });
+                                        },
+                                        Icon { kind: IconKind::Refresh, size: 18 }
+                                    }
+                                }
+                                div { class: "mm-body",
+                                    if let Some(sess) = sess_opt {
+                                        div { class: "transfer-host-qr",
+                                            div { class: "party-qr-box", dangerous_inner_html: "{sess.qr_svg}" }
+                                            div { class: "transfer-host-meta",
+                                                span { class: "transfer-pin-label", "6-Digit PIN (5 min)" }
+                                                strong { class: "transfer-pin-code", "{sess.pin}" }
+                                                span { class: "transfer-sub", "Same Wi-Fi • 0 GB internet data" }
+                                                button {
+                                                    class: "button secondary sm",
+                                                    r#type: "button",
+                                                    onclick: {
+                                                        let u = sess.join_url.clone();
+                                                        move |_| {
+                                                            let js = format!("navigator.clipboard && navigator.clipboard.writeText({}).catch(()=>{{}});", serde_json::to_string(&u).unwrap_or_default());
+                                                            let _ = document::eval(&js);
+                                                            toast.success("Transfer link copied");
+                                                        }
+                                                    },
+                                                    "Copy Link"
+                                                }
+                                            }
+                                        }
+
+                                        div { class: "transfer-host-actions",
+                                            label {
+                                                class: "button primary sm",
+                                                r#for: "host-transfer-upload",
+                                                Icon { kind: IconKind::Upload, size: 15 }
+                                                span { "Share Files" }
+                                            }
+                                            input {
+                                                id: "host-transfer-upload",
+                                                class: "sr-only",
+                                                r#type: "file",
+                                                multiple: true,
+                                                onchange: {
+                                                    let sid = sess.session_id.clone();
+                                                    let tk = sess.session_token.clone();
+                                                    move |ev| {
+                                                        let picked = ev.files();
+                                                        if picked.is_empty() { return; }
+                                                        let api_c = api_tx_up.clone();
+                                                        let sid_c = sid.clone();
+                                                        let tk_c = tk.clone();
+                                                        transfer_busy.set(true);
+                                                        spawn(async move {
+                                                            let mut payload = Vec::new();
+                                                            for f in picked {
+                                                                if let Ok(b) = f.read_bytes().await {
+                                                                    payload.push((f.name(), b.to_vec()));
+                                                                }
+                                                            }
+                                                            if let Err(e) = api_c.upload_transfer_files(&sid_c, &tk_c, payload).await {
+                                                                toast.error(e);
+                                                            } else if let Ok(res) = api_c.list_transfer_files(&sid_c, &tk_c).await {
+                                                                transfer_files.set(res.files);
+                                                                toast.success("Shared in transfer session");
+                                                            }
+                                                            transfer_busy.set(false);
+                                                        });
+                                                    }
+                                                },
+                                            }
+                                            button {
+                                                class: "button danger sm",
+                                                r#type: "button",
+                                                onclick: {
+                                                    let sid = sess.session_id.clone();
+                                                    move |_| {
+                                                        let api_c = api_tx_stop.clone();
+                                                        let sid_c = sid.clone();
+                                                        spawn(async move {
+                                                            let _ = api_c.stop_transfer(&sid_c).await;
+                                                            if let Ok(list) = api_c.list_media().await {
+                                                                media_list.set(list);
+                                                            }
+                                                        });
+                                                        transfer_session.set(None);
+                                                        transfer_files.set(Vec::new());
+                                                        transfer_modal_open.set(false);
+                                                        toast.info("Transfer session stopped");
+                                                    }
+                                                },
+                                                "Stop Transfer"
+                                            }
+                                        }
+
+                                        div { class: "transfer-file-list",
+                                            if files_snap.is_empty() {
+                                                p { class: "muted", "Scan the QR code from any phone or PC browser on the same Wi-Fi to send or receive files directly." }
+                                            } else {
+                                                for f in files_snap {
+                                                    {
+                                                        let dl_url = api.transfer_download_url(&sess.session_id, &f.id, &sess.session_token);
+                                                        let sz = format_file_size(f.size);
+                                                        rsx! {
+                                                            div { key: "htf-{f.id}", class: "transfer-file-row",
+                                                                div { class: "transfer-file-meta",
+                                                                    strong { "{f.name}" }
+                                                                    span { "{sz} • {f.source}" }
+                                                                }
+                                                                a {
+                                                                    class: "button secondary sm",
+                                                                    href: "{dl_url}",
+                                                                    download: "{f.name}",
+                                                                    "Save"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else if transfer_busy() {
+                                        div { class: "lf-empty", p { "Starting local Wi-Fi transfer…" } }
+                                    } else {
+                                        div { class: "lf-empty", p { "Could not start transfer session." } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Phase 10C: Networks Screen (MX Player reference + honest protocol status)
+            if networks_modal_open() {
+                {
+                    let api_net_nas = api.clone();
+                    rsx! {
+                        div {
+                            class: "modal-backdrop mm-backdrop",
+                            role: "dialog",
+                            aria_modal: "true",
+                            aria_label: "Networks",
+                            onclick: move |_| networks_modal_open.set(false),
+                            div {
+                                class: "mm-shell",
+                                onclick: move |e| e.stop_propagation(),
+                                div { class: "lf-topbar",
+                                    div { class: "lf-topbar-left",
+                                        button {
+                                            class: "mx-icon-btn",
+                                            r#type: "button",
+                                            aria_label: "Close Networks",
+                                            onclick: move |_| networks_modal_open.set(false),
+                                            Icon { kind: IconKind::ChevronLeft, size: 22 }
+                                        }
+                                        h2 { class: "lf-title", "Networks" }
+                                    }
+                                }
+                                div { class: "networks-banner",
+                                    div { class: "networks-icons",
+                                        Icon { kind: IconKind::Server, size: 30 }
+                                        Icon { kind: IconKind::Link, size: 18 }
+                                        Icon { kind: IconKind::Folder, size: 30 }
+                                    }
+                                    span { class: "networks-label", "SUPPORTED PROTOCOLS" }
+                                    div { class: "networks-protos", "WEBDAV  |  SMB  |  FTP  |  FTPS  |  SFTP" }
+                                }
+                                div { class: "mm-body",
+                                    div { class: "networks-howto",
+                                        h3 { "How to use?" }
+                                        p { "1. Connect to CasaOS, TrueNAS, or any home NAS via WebDAV right now." }
+                                        p { "2. For direct phone ↔ PC transfers with no NAS, open Hub → File Transfer (QR / 6-digit PIN)." }
+                                    }
+                                    button {
+                                        class: "button primary",
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            networks_modal_open.set(false);
+                                            remote_browser_open.set(true);
+                                            remote_loading.set(true);
+                                            let api_c = api_net_nas.clone();
+                                            let path = remote_path().clone();
+                                            spawn(async move {
+                                                if let Ok(res) = api_c.browse_cloud("casaos_nas", &path).await {
+                                                    remote_files.set(res.files);
+                                                }
+                                                remote_loading.set(false);
+                                            });
+                                        },
+                                        Icon { kind: IconKind::Plus, size: 16 }
+                                        span { "Open WebDAV / Home NAS" }
+                                    }
+                                    div { class: "transfer-alert info",
+                                        "Protocol status: WebDAV is live today. Native SMB, FTP, FTPS, and SFTP clients require extra platform libraries and OS-encrypted credential storage (Keystore / Windows Vault) and are not enabled yet."
                                     }
                                 }
                             }
@@ -6485,4 +7697,159 @@ fn format_file_size(bytes: u64) -> String {
     } else {
         format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
     }
+}
+
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+struct LfViewPrefs {
+    view_mode: String, // "all", "files", "folders"
+    grid: bool,
+    sort_by: String, // "title", "date", "length", "size", "resolution", "type"
+    ascending: bool,
+    show_thumb: bool,
+    show_length: bool,
+    show_ext: bool,
+    show_resolution: bool,
+    show_size: bool,
+    show_date: bool,
+    length_on_thumb: bool,
+    show_hidden: bool,
+    recognize_nomedia: bool,
+}
+
+impl Default for LfViewPrefs {
+    fn default() -> Self {
+        Self {
+            view_mode: "all".to_string(),
+            grid: false,
+            sort_by: "title".to_string(),
+            ascending: true,
+            show_thumb: true,
+            show_length: true,
+            show_ext: true,
+            show_resolution: true,
+            show_size: true,
+            show_date: false,
+            length_on_thumb: true,
+            show_hidden: false,
+            recognize_nomedia: true,
+        }
+    }
+}
+
+const LF_PREFS_STORAGE_KEY: &str = "fma_lf_view_prefs";
+#[cfg(target_arch = "wasm32")]
+const RECENTLY_PLAYED_KEY: &str = "fma_recently_played";
+
+fn load_recently_played() -> Vec<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            if let Ok(Some(raw)) = storage.get_item(RECENTLY_PLAYED_KEY) {
+                if let Ok(parsed) = serde_json::from_str::<Vec<String>>(&raw) {
+                    return parsed;
+                }
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn save_recently_played(items: &[String]) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            if let Ok(raw) = serde_json::to_string(items) {
+                let _ = storage.set_item(RECENTLY_PLAYED_KEY, &raw);
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = items;
+    }
+}
+
+fn load_lf_prefs() -> LfViewPrefs {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            if let Ok(Some(raw)) = storage.get_item(LF_PREFS_STORAGE_KEY) {
+                if let Ok(parsed) = serde_json::from_str::<LfViewPrefs>(&raw) {
+                    return parsed;
+                }
+            }
+        }
+    }
+    LfViewPrefs::default()
+}
+
+fn save_lf_prefs(prefs: &LfViewPrefs) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            if let Ok(raw) = serde_json::to_string(prefs) {
+                let _ = storage.set_item(LF_PREFS_STORAGE_KEY, &raw);
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = prefs;
+    }
+}
+
+fn strip_file_ext(name: &str) -> &str {
+    name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(name)
+}
+
+fn format_epoch_date(epoch_sec: f64) -> String {
+    if !epoch_sec.is_finite() || epoch_sec <= 0.0 {
+        return String::new();
+    }
+    let days = (epoch_sec / 86400.0).floor() as i64;
+    // Howard Hinnant's civil_from_days algorithm (UTC YYYY-MM-DD, zero extra deps).
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{year:04}-{m:02}-{d:02}")
+}
+
+fn sort_local_folders(folders: &mut [LocalMediaFolder], key: &str, asc: bool) {
+    folders.sort_by(|a, b| {
+        let ord = match key {
+            "size" => a.total_size.cmp(&b.total_size),
+            "type" => a.kind.cmp(&b.kind).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+        };
+        if asc { ord } else { ord.reverse() }
+    });
+}
+
+fn sort_local_items(items: &mut [LocalFolderItem], key: &str, asc: bool) {
+    items.sort_by(|a, b| {
+        let ord = match key {
+            "date" => a.modified.unwrap_or(0.0).partial_cmp(&b.modified.unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal),
+            "length" => a.duration.unwrap_or(0.0).partial_cmp(&b.duration.unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal),
+            "size" => a.size.cmp(&b.size),
+            "resolution" => {
+                let pa = u64::from(a.width.unwrap_or(0)) * u64::from(a.height.unwrap_or(0));
+                let pb = u64::from(b.width.unwrap_or(0)) * u64::from(b.height.unwrap_or(0));
+                pa.cmp(&pb)
+            }
+            "type" => {
+                let ea = a.name.rsplit('.').next().unwrap_or("").to_lowercase();
+                let eb = b.name.rsplit('.').next().unwrap_or("").to_lowercase();
+                a.category.cmp(&b.category).then_with(|| ea.cmp(&eb))
+            }
+            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+        };
+        if asc { ord } else { ord.reverse() }
+    });
 }

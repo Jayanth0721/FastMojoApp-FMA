@@ -955,3 +955,71 @@ pub struct LocalFolderItemsResponse {
     #[serde(default)]
     pub items: Vec<LocalFolderItem>,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransferFileEntry {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransferCreateResponse {
+    pub session_id: String,
+    pub pin: String,
+    pub session_token: String,
+    #[serde(default)]
+    pub lan_ip: String,
+    #[serde(default)]
+    pub expires_at: i64,
+    #[serde(default)]
+    pub expires_in_sec: i64,
+    pub join_url: String,
+    #[serde(default)]
+    pub qr_svg: String,
+    #[serde(default)]
+    pub files: Vec<TransferFileEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransferInfoResponse {
+    pub session_id: String,
+    #[serde(default)]
+    pub stopped: bool,
+    #[serde(default)]
+    pub expired: bool,
+    #[serde(default)]
+    pub expires_in_sec: i64,
+    #[serde(default)]
+    pub file_count: usize,
+    #[serde(default)]
+    pub authorized: bool,
+    #[serde(default)]
+    pub files: Vec<TransferFileEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransferJoinResponse {
+    #[serde(default)]
+    pub authorized: bool,
+    pub session_id: String,
+    pub session_token: String,
+    #[serde(default)]
+    pub expires_in_sec: i64,
+    #[serde(default)]
+    pub files: Vec<TransferFileEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransferFilesResponse {
+    pub session_id: String,
+    #[serde(default)]
+    pub stopped: bool,
+    #[serde(default)]
+    pub expires_in_sec: i64,
+    #[serde(default)]
+    pub files: Vec<TransferFileEntry>,
+}

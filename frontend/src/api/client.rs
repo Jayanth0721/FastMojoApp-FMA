@@ -1934,6 +1934,148 @@ impl ApiClient {
             self.url(item_url)
         }
     }
+
+    pub async fn create_transfer(
+        &self,
+        files: &[String],
+    ) -> Result<TransferCreateResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/transfer/create"))
+            .json(&serde_json::json!({ "files": files }))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn get_transfer_info(
+        &self,
+        session_id: &str,
+        token: &str,
+    ) -> Result<TransferInfoResponse, String> {
+        let path = format!(
+            "/api/transfer/{}/info?tk={}",
+            encode_uri_component(session_id),
+            encode_uri_component(token)
+        );
+        let resp = self
+            .client
+            .get(self.url(&path))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn join_transfer(
+        &self,
+        session_id: &str,
+        pin: &str,
+        token: &str,
+    ) -> Result<TransferJoinResponse, String> {
+        let path = format!("/api/transfer/{}/join", encode_uri_component(session_id));
+        let resp = self
+            .client
+            .post(self.url(&path))
+            .json(&serde_json::json!({ "pin": pin, "token": token }))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn list_transfer_files(
+        &self,
+        session_id: &str,
+        token: &str,
+    ) -> Result<TransferFilesResponse, String> {
+        let path = format!(
+            "/api/transfer/{}/files?tk={}",
+            encode_uri_component(session_id),
+            encode_uri_component(token)
+        );
+        let resp = self
+            .client
+            .get(self.url(&path))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn upload_transfer_files(
+        &self,
+        session_id: &str,
+        token: &str,
+        files: Vec<(String, Vec<u8>)>,
+    ) -> Result<(), String> {
+        let path = format!(
+            "/api/transfer/{}/upload?tk={}",
+            encode_uri_component(session_id),
+            encode_uri_component(token)
+        );
+        let mut form = reqwest::multipart::Form::new();
+        for (name, bytes) in files {
+            let part = reqwest::multipart::Part::bytes(bytes).file_name(name);
+            form = form.part("files", part);
+        }
+        let resp = self
+            .client
+            .post(self.url(&path))
+            .multipart(form)
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        Ok(())
+    }
+
+    pub fn transfer_download_url(&self, session_id: &str, file_id: &str, token: &str) -> String {
+        let path = format!(
+            "/api/transfer/{}/download/{}?tk={}",
+            encode_uri_component(session_id),
+            encode_uri_component(file_id),
+            encode_uri_component(token)
+        );
+        self.url(&path)
+    }
+
+    pub async fn stop_transfer(&self, session_id: &str) -> Result<(), String> {
+        let path = format!("/api/transfer/{}/stop", encode_uri_component(session_id));
+        let resp = self
+            .client
+            .post(self.url(&path))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        Ok(())
+    }
 }
 
 /// Percent-encode a URI path segment or query value (RFC 3986 unreserved set).
