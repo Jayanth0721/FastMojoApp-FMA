@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Report (Private)
+    url: https://github.com/Jayanth0721/FastMojoApp-FMA/security/advisories/new
+    about: Report security issues privately instead of opening a public issue.

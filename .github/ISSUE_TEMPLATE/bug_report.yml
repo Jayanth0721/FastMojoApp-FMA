@@ -1,0 +1,40 @@
+name: Bug Report
+description: Report a bug on Windows, Rust Core Beta, Android, or Web
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows Installer / ZIP (FastAPI + PyWebView)
+        - Windows Rust Core Beta (core-rs + wry)
+        - Android APK (arm64-v8a)
+        - Web / Home LAN Server
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App Version
+      placeholder: "e.g. v3.2.4.53"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue clearly and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open...
+        2. Click...
+        3. Observe...
+    validations:
+      required: true

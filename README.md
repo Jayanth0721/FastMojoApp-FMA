@@ -246,11 +246,23 @@ If you find FastMojoApp useful:
 
 ---
 
-## 🔒 Privacy & Offline Pledge
+## 🔒 Privacy, Verification & Security
 
 FastMojoApp (FMA) runs **100% locally on your machine**:
 - No account, cloud sign-in, or external telemetry required.
 - All document, image, audio/video, PDF signing, and OCR workflows execute on-device or on your explicitly configured home LAN server.
+- Verify any release asset using **`SHA256SUMS.txt`** or GitHub Artifact Attestations:
+  ```bash
+  gh attestation verify FastMojoApp-Setup.exe -R Jayanth0721/FastMojoApp-FMA
+  ```
+- Report security issues privately per [SECURITY.md](SECURITY.md).
+
+---
+
+## 🤝 Contributing & Changelog
+
+- Contributions welcome! Read [CONTRIBUTING.md](CONTRIBUTING.md) for local build/test setup and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for community guidelines.
+- Full release history lives in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
