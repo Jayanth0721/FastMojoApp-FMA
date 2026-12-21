@@ -606,6 +606,72 @@ pub async fn pick_folder() -> Json<Value> {
     }))
 }
 
+/// Native OS media file picker (`POST /api/system/pick-file`) registering the picked file cleanly.
+pub async fn pick_file(State(state): State<AppState>) -> Json<Value> {
+    #[cfg(target_os = "windows")]
+    {
+        let chosen = tokio::task::spawn_blocking(|| {
+            rfd::FileDialog::new()
+                .set_title("Open Media File in FastMojoApp")
+                .add_filter(
+                    "Media Files",
+                    &[
+                        "mp4", "mkv", "avi", "mov", "webm", "flv", "wmv", "m4v", "mp3", "wav",
+                        "flac", "ogg", "m4a", "mp4a", "aac", "wma", "jpg", "jpeg", "png", "webp",
+                    ],
+                )
+                .pick_file()
+        })
+        .await
+        .ok()
+        .flatten();
+        let Some(p) = chosen else {
+            return Json(json!({ "success": true, "cancelled": true, "item": Value::Null }));
+        };
+        let path_str = p.to_string_lossy().to_string();
+        if let Some((item_id, name)) =
+            crate::media::register_direct_local_file_in_state(&state, &path_str)
+        {
+            let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+            let modified = std::fs::metadata(&p)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs_f64());
+            let mime = crate::media::media_mime_type(&p);
+            return Json(json!({
+                "success": true,
+                "cancelled": false,
+                "item": {
+                    "id": item_id,
+                    "name": name,
+                    "size": size,
+                    "category": if mime.starts_with("audio/") { "audio" } else if mime.starts_with("image/") { "image" } else { "video" },
+                    "mime": mime,
+                    "modified": modified,
+                    "url": format!("/api/media/local-stream/{item_id}"),
+                }
+            }));
+        }
+        return Json(json!({
+            "success": false,
+            "cancelled": false,
+            "item": Value::Null,
+            "error": "Unsupported media file"
+        }));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = state;
+        Json(json!({
+            "success": false,
+            "cancelled": true,
+            "item": Value::Null,
+            "error": "Unsupported on this OS"
+        }))
+    }
+}
+
 /// Reads persisted settings (`GET /api/settings`).
 pub async fn get_settings(State(state): State<AppState>) -> Result<Json<AppSettings>, StatusCode> {
     let s = state

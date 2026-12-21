@@ -380,7 +380,7 @@ fn probe_audio_tracks_sync(file_path: &Path) -> Vec<Value> {
         "-select_streams",
         "a",
         "-show_entries",
-        "stream=index,codec_name,channels:stream_tags=language,title",
+        "stream=index,codec_name,channels,bit_rate:stream_tags=language,title",
         "-of",
         "json",
     ])
@@ -424,6 +424,9 @@ fn probe_audio_tracks_sync(file_path: &Path) -> Vec<Value> {
                 .get("index")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(audio_idx as u64);
+            let bit_rate = st
+                .get("bit_rate")
+                .and_then(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| v.as_u64()));
 
             json!({
                 "audio_index": audio_idx,
@@ -432,9 +435,103 @@ fn probe_audio_tracks_sync(file_path: &Path) -> Vec<Value> {
                 "title": title,
                 "codec": codec,
                 "channels": channels,
+                "bit_rate": bit_rate,
             })
         })
         .collect()
+}
+
+fn probe_subtitle_tracks_sync(file_path: &Path) -> Vec<Value> {
+    let Some(ffprobe_bin) = locate_binary("ffprobe") else {
+        return Vec::new();
+    };
+    let mut cmd = Command::new(ffprobe_bin);
+    cmd.args([
+        "-v",
+        "error",
+        "-select_streams",
+        "s",
+        "-show_entries",
+        "stream=index,codec_name:stream_tags=language,title",
+        "-of",
+        "json",
+    ])
+    .arg(file_path);
+    let Some(output) = run_command_with_timeout(&mut cmd, FFPROBE_TIMEOUT) else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let Ok(parsed) = serde_json::from_slice::<Value>(&output.stdout) else {
+        return Vec::new();
+    };
+    let Some(streams) = parsed.get("streams").and_then(|s| s.as_array()) else {
+        return Vec::new();
+    };
+    streams
+        .iter()
+        .enumerate()
+        .map(|(sub_idx, st)| {
+            let tags = st.get("tags");
+            let lang = tags
+                .and_then(|t| t.get("language").or_else(|| t.get("LANGUAGE")))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("und");
+            let title = tags
+                .and_then(|t| t.get("title").or_else(|| t.get("TITLE")))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            let codec = st
+                .get("codec_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_ascii_uppercase();
+            let stream_index = st
+                .get("index")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(sub_idx as u64);
+            json!({
+                "sub_index": sub_idx,
+                "stream_index": stream_index,
+                "language": lang,
+                "title": title,
+                "codec": codec,
+            })
+        })
+        .collect()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SubtitleTrackQuery {
+    pub track: Option<usize>,
+}
+
+fn extract_subtitle_webvtt_sync(file_path: &Path, sub_track: usize) -> Result<String, (StatusCode, &'static str)> {
+    let Some(ffmpeg_bin) = locate_binary("ffmpeg") else {
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "ffmpeg is required to extract embedded subtitles"));
+    };
+    let mut cmd = Command::new(ffmpeg_bin);
+    cmd.arg("-y")
+        .arg("-i")
+        .arg(file_path)
+        .args(["-map"])
+        .arg(format!("0:s:{sub_track}"))
+        .args(["-f", "webvtt", "pipe:1"]);
+    let Some(out) = run_command_with_timeout(&mut cmd, Duration::from_secs(45)) else {
+        return Err((StatusCode::BAD_REQUEST, "Subtitle extraction failed"));
+    };
+    let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() || !txt.starts_with("WEBVTT") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Subtitle track unavailable or image-based (PGS/VOBSUB cannot render as text)",
+        ));
+    }
+    Ok(format!("{txt}\n"))
 }
 
 fn track_cache_filename(
@@ -1381,10 +1478,39 @@ pub async fn get_local_media_tracks(
     let Some((file_path, _)) = entry.filter(|(p, _)| p.is_file()) else {
         return json_error(StatusCode::NOT_FOUND, "Local media item not indexed");
     };
-    let tracks = tokio::task::spawn_blocking(move || probe_audio_tracks_sync(&file_path))
-        .await
-        .unwrap_or_default();
-    Json(json!({ "item_id": item_id, "tracks": tracks })).into_response()
+    let fp_sub = file_path.clone();
+    let (tracks, subtitles) = tokio::task::spawn_blocking(move || {
+        (probe_audio_tracks_sync(&file_path), probe_subtitle_tracks_sync(&fp_sub))
+    })
+    .await
+    .unwrap_or_default();
+    Json(json!({ "item_id": item_id, "tracks": tracks, "subtitles": subtitles })).into_response()
+}
+
+/// Extracts an embedded subtitle stream as WebVTT (`GET /api/media/local-subtitles/{item_id}?track=0`).
+pub async fn get_local_media_subtitles(
+    State(state): State<AppState>,
+    AxumPath(item_id): AxumPath<String>,
+    Query(query): Query<SubtitleTrackQuery>,
+) -> Response {
+    if !is_valid_local_item_id(&item_id) {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid media item id");
+    }
+    let entry = state
+        .inner
+        .local_fs_items
+        .read()
+        .ok()
+        .and_then(|g| g.get(&item_id).cloned());
+    let Some((file_path, _)) = entry.filter(|(p, _)| p.is_file()) else {
+        return json_error(StatusCode::NOT_FOUND, "Local media item not indexed");
+    };
+    let sub_idx = query.track.unwrap_or(0);
+    match tokio::task::spawn_blocking(move || extract_subtitle_webvtt_sync(&file_path, sub_idx)).await {
+        Ok(Ok(vtt)) => ([(header::CONTENT_TYPE, "text/vtt; charset=utf-8")], vtt).into_response(),
+        Ok(Err((st, msg))) => json_error(st, msg),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Subtitle extraction failed"),
+    }
 }
 
 async fn serve_path_with_ranges(
@@ -1684,15 +1810,48 @@ pub async fn get_media_tracks(
         return json_error(StatusCode::NOT_FOUND, "File not found");
     }
 
-    let tracks = tokio::task::spawn_blocking(move || probe_audio_tracks_sync(&file_path))
-        .await
-        .unwrap_or_default();
+    let fp_sub = file_path.clone();
+    let (tracks, subtitles) = tokio::task::spawn_blocking(move || {
+        (probe_audio_tracks_sync(&file_path), probe_subtitle_tracks_sync(&fp_sub))
+    })
+    .await
+    .unwrap_or_default();
 
     Json(json!({
         "filename": clean_name,
         "tracks": tracks,
+        "subtitles": subtitles,
     }))
     .into_response()
+}
+
+/// Extracts an embedded subtitle stream as WebVTT (`GET /api/media/subtitles/{filename}?track=0`).
+pub async fn get_media_subtitles(
+    State(state): State<AppState>,
+    AxumPath(filename): AxumPath<String>,
+    Query(query): Query<SubtitleTrackQuery>,
+) -> Response {
+    let clean_name = match safe_filename(&filename) {
+        Ok(n) => n,
+        Err(status) => return json_error(status, "Invalid filename"),
+    };
+    let uploads_dir = match state.inner.dirs.read() {
+        Ok(d) => d.uploads.clone(),
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Workspace lock poisoned"),
+    };
+    let file_path = match safe_resolve(&uploads_dir, &clean_name) {
+        Ok(p) => p,
+        Err(status) => return json_error(status, "Invalid media path"),
+    };
+    if !tokio::fs::metadata(&file_path).await.map(|m| m.is_file()).unwrap_or(false) {
+        return json_error(StatusCode::NOT_FOUND, "File not found");
+    }
+    let sub_idx = query.track.unwrap_or(0);
+    match tokio::task::spawn_blocking(move || extract_subtitle_webvtt_sync(&file_path, sub_idx)).await {
+        Ok(Ok(vtt)) => ([(header::CONTENT_TYPE, "text/vtt; charset=utf-8")], vtt).into_response(),
+        Ok(Err((st, msg))) => json_error(st, msg),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Subtitle extraction failed"),
+    }
 }
 
 /// Trims a media clip into `converted` via `ffmpeg` (`POST /api/media/trim`), accepting both form and multipart.

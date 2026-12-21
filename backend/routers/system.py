@@ -222,6 +222,42 @@ def pick_system_folder() -> dict:
         return {"success": False, "path": "", "cancelled": True, "error": str(exc)}
 
 
+@router.post("/api/system/pick-file")
+def pick_system_file() -> dict:
+    """Open native OS media file picker dialog and register the file for local streaming."""
+    from backend.services.media import register_direct_local_file
+
+    if sys.platform == "win32":
+        ps_script = (
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "$d = New-Object System.Windows.Forms.OpenFileDialog; "
+            "$d.Title = 'Open Media File in FastMojoApp'; "
+            "$d.Filter = 'Media Files|*.mp4;*.mkv;*.avi;*.mov;*.webm;*.flv;*.wmv;*.m4v;*.mp3;*.wav;*.flac;*.ogg;*.m4a;*.mp4a;*.aac;*.wma;*.jpg;*.jpeg;*.png;*.webp|All Files|*.*'; "
+            "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.FileName }"
+        )
+        cmd = ["powershell", "-NoProfile", "-STA", "-Command", ps_script]
+    else:
+        return {"success": False, "cancelled": True, "item": None, "error": "Unsupported on this OS"}
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+            **cfg.hidden_subprocess_kwargs(),
+        )
+        chosen = proc.stdout.strip()
+        if not chosen:
+            return {"success": True, "cancelled": True, "item": None}
+        item = register_direct_local_file(chosen)
+        if not item:
+            return {"success": False, "cancelled": False, "item": None, "error": "Unsupported media file"}
+        return {"success": True, "cancelled": False, "item": item}
+    except Exception as exc:
+        return {"success": False, "cancelled": True, "item": None, "error": str(exc)}
+
+
 @router.get("/api/settings")
 def get_app_settings() -> dict[str, Any]:
     return get_settings()

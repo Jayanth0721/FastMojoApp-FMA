@@ -135,6 +135,17 @@ pub struct PickFolderResponse {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct PickFileResponse {
+    pub success: bool,
+    #[serde(default)]
+    pub cancelled: bool,
+    #[serde(default)]
+    pub item: Option<LocalFolderItem>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HealthResponse {
     pub status: String,
@@ -806,13 +817,32 @@ pub struct MediaAudioTrack {
     pub codec: String,
     #[serde(default)]
     pub channels: usize,
+    #[serde(default)]
+    pub bit_rate: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MediaSubtitleTrack {
+    pub sub_index: usize,
+    pub stream_index: usize,
+    #[serde(default)]
+    pub language: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub codec: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MediaTracksResponse {
+    #[serde(default)]
     pub filename: String,
     #[serde(default)]
+    pub item_id: String,
+    #[serde(default)]
     pub tracks: Vec<MediaAudioTrack>,
+    #[serde(default)]
+    pub subtitles: Vec<MediaSubtitleTrack>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

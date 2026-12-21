@@ -2,7 +2,7 @@ use dioxus::html::{FileData, HasFileData};
 use dioxus::prelude::*;
 
 use crate::api::use_api_client;
-use crate::app::Route;
+use crate::app::{HandoffState, Route};
 use crate::components::icons::{Icon, IconKind};
 use crate::components::logo::Logo;
 use crate::components::toast::use_toast;
@@ -79,6 +79,7 @@ fn format_bytes(bytes: u64) -> String {
 pub fn Home() -> Element {
     let api = use_api_client();
     let mut toast = use_toast();
+    let mut handoff = use_context::<HandoffState>();
     let mut recent_files = use_signal(Vec::<RecentEntry>::new);
     let mut media_total = use_signal(|| 0usize);
     let mut note_total = use_signal(|| 0usize);
@@ -176,7 +177,12 @@ pub fn Home() -> Element {
                         strong { "Open Vault" }
                         span { "{note_total()} Markdown notes" }
                     }
-                    Link { class: "quick-action-card", to: Route::Media {},
+                    Link {
+                        class: "quick-action-card",
+                        to: Route::Media {},
+                        onclick: move |_| {
+                            handoff.pending.write().open_media_manager = true;
+                        },
                         div { class: "qa-icon-circle",
                             Icon { kind: IconKind::Folder, size: 18 }
                         }

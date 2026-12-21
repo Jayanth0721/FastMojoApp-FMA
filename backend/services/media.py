@@ -300,7 +300,7 @@ def _probe_audio_tracks_for_path(file_path: Path) -> list[dict[str, Any]]:
                 "-select_streams",
                 "a",
                 "-show_entries",
-                "stream=index,codec_name,channels:stream_tags=language,title",
+                "stream=index,codec_name,channels,bit_rate:stream_tags=language,title",
                 "-of",
                 "json",
                 str(file_path),
@@ -319,6 +319,11 @@ def _probe_audio_tracks_for_path(file_path: Path) -> list[dict[str, Any]]:
             title = str(tags.get("title") or tags.get("TITLE") or "").strip()
             codec = str(st.get("codec_name") or "").upper()
             channels = int(st.get("channels") or 0)
+            br_raw = st.get("bit_rate") or tags.get("BPS") or tags.get("BPS-eng")
+            try:
+                bit_rate = int(br_raw) if br_raw else None
+            except (TypeError, ValueError):
+                bit_rate = None
             tracks.append({
                 "audio_index": audio_idx,
                 "stream_index": int(st.get("index") or audio_idx),
@@ -326,10 +331,107 @@ def _probe_audio_tracks_for_path(file_path: Path) -> list[dict[str, Any]]:
                 "title": title,
                 "codec": codec,
                 "channels": channels,
+                "bit_rate": bit_rate,
             })
         return tracks
     except Exception:
         return []
+
+
+def _probe_subtitle_tracks_for_path(file_path: Path) -> list[dict[str, Any]]:
+    """Return embedded subtitle stream metadata (sub_index, language, title, codec) via ffprobe."""
+    ffprobe_bin = find_bundled_binary("ffprobe")
+    if not ffprobe_bin:
+        return []
+    try:
+        import json
+
+        probe = subprocess.run(
+            [
+                ffprobe_bin,
+                "-v",
+                "error",
+                "-select_streams",
+                "s",
+                "-show_entries",
+                "stream=index,codec_name:stream_tags=language,title",
+                "-of",
+                "json",
+                str(file_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            check=False,
+            **hidden_subprocess_kwargs(),
+        )
+        data = json.loads(probe.stdout or "{}")
+        subs: list[dict[str, Any]] = []
+        for sub_idx, st in enumerate(data.get("streams") or []):
+            tags = st.get("tags") or {}
+            lang = str(tags.get("language") or tags.get("LANGUAGE") or "").strip()
+            title = str(tags.get("title") or tags.get("TITLE") or "").strip()
+            codec = str(st.get("codec_name") or "").upper()
+            subs.append({
+                "sub_index": sub_idx,
+                "stream_index": int(st.get("index") or sub_idx),
+                "language": lang or "und",
+                "title": title,
+                "codec": codec,
+            })
+        return subs
+    except Exception:
+        return []
+
+
+def probe_subtitle_tracks(filename: str) -> list[dict[str, Any]]:
+    """Return embedded subtitle tracks for an uploaded media file."""
+    clean_name = safe_filename(filename)
+    file_path = safe_resolve(UPLOAD_DIR, clean_name)
+    if not file_path.exists() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    return _probe_subtitle_tracks_for_path(file_path)
+
+
+def _extract_subtitle_webvtt_for_path(file_path: Path, sub_track: int) -> str:
+    """Extract an embedded text subtitle stream to WebVTT via ffmpeg."""
+    if sub_track < 0:
+        raise HTTPException(status_code=400, detail="Invalid subtitle track index")
+    ffmpeg_bin = find_bundled_binary("ffmpeg")
+    if not ffmpeg_bin:
+        raise HTTPException(status_code=503, detail="ffmpeg is required to extract embedded subtitles")
+    proc = subprocess.run(
+        [
+            ffmpeg_bin,
+            "-y",
+            "-i",
+            str(file_path),
+            "-map",
+            f"0:s:{sub_track}",
+            "-f",
+            "webvtt",
+            "pipe:1",
+        ],
+        capture_output=True,
+        timeout=45,
+        check=False,
+        **hidden_subprocess_kwargs(),
+    )
+    out = proc.stdout.decode("utf-8", errors="replace").strip()
+    if proc.returncode != 0 or not out.startswith("WEBVTT"):
+        raise HTTPException(
+            status_code=400,
+            detail="Subtitle track unavailable or image-based (PGS/VOBSUB cannot render as text)",
+        )
+    return out + "\n"
+
+
+def extract_subtitle_webvtt(filename: str, sub_track: int = 0) -> str:
+    clean_name = safe_filename(filename)
+    file_path = safe_resolve(UPLOAD_DIR, clean_name)
+    if not file_path.exists() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    return _extract_subtitle_webvtt_for_path(file_path, sub_track)
 
 
 def probe_audio_tracks(filename: str) -> list[dict[str, Any]]:
@@ -786,6 +888,34 @@ def probe_local_audio_tracks(item_id: str) -> list[dict[str, Any]]:
     if not file_path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
     return _probe_audio_tracks_for_path(file_path)
+
+
+def probe_local_subtitle_tracks(item_id: str) -> list[dict[str, Any]]:
+    """Probe embedded subtitle tracks for one indexed local media item via ffprobe."""
+    if not re.match(r"^f_[0-9a-f]{16}$", item_id):
+        raise HTTPException(status_code=400, detail="Invalid media item id")
+    with _LOCAL_INDEX_LOCK:
+        entry = _LOCAL_ITEM_MAP.get(item_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Local media item not indexed")
+    file_path, _media_type = entry
+    if not file_path.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    return _probe_subtitle_tracks_for_path(file_path)
+
+
+def extract_local_subtitle_webvtt(item_id: str, sub_track: int = 0) -> str:
+    """Extract embedded subtitle stream as WebVTT for one indexed local media item."""
+    if not re.match(r"^f_[0-9a-f]{16}$", item_id):
+        raise HTTPException(status_code=400, detail="Invalid media item id")
+    with _LOCAL_INDEX_LOCK:
+        entry = _LOCAL_ITEM_MAP.get(item_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Local media item not indexed")
+    file_path, _media_type = entry
+    if not file_path.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    return _extract_subtitle_webvtt_for_path(file_path, sub_track)
 
 
 def stream_local_media_item(

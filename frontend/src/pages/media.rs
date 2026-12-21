@@ -1,8 +1,8 @@
 use dioxus::prelude::*;
 
 use crate::api::types::{
-    LocalFolderItem, LocalMediaFolder, MediaAudioTrack, NormalStreamEnableResponse,
-    PartyCreateResponse, TransferCreateResponse, TransferFileEntry,
+    LocalFolderItem, LocalMediaFolder, MediaAudioTrack, MediaSubtitleTrack,
+    NormalStreamEnableResponse, PartyCreateResponse, TransferCreateResponse, TransferFileEntry,
 };
 use crate::api::{use_api_client, ApiClient, MediaFile, MediaListResponse};
 use crate::app::{HandoffState, Route, ThemeState, UpdateState};
@@ -345,6 +345,10 @@ pub fn Media() -> Element {
     let api_handoff = api.clone();
     let mut toast_handoff = toast.clone();
     use_effect(move || {
+        if handoff.pending.read().open_media_manager {
+            handoff.pending.write().open_media_manager = false;
+            media_manager_open.set(true);
+        }
         let target_opt = handoff.pending.read().media_filename.clone();
         if let Some(fname) = target_opt {
             handoff.pending.write().media_filename = None;
@@ -1591,10 +1595,43 @@ pub fn Media() -> Element {
                                         },
                                         "+ Add Folder"
                                     }
-                                    label {
+                                    button {
                                         class: "lf-browse-chip",
-                                        r#for: "local-video-player-input",
-                                        onclick: move |_| local_browser_open.set(false),
+                                        r#type: "button",
+                                        title: "Browse any drive or file with full track & subtitle support",
+                                        onclick: {
+                                            let api = api.clone();
+                                            move |_| {
+                                                let api = api.clone();
+                                                spawn(async move {
+                                                    match api.pick_file().await {
+                                                        Ok(resp) if resp.success => {
+                                                            if let Some(it) = resp.item {
+                                                                let stream_url = api.local_stream_url(&it.url);
+                                                                active_player_item.set(Some(ActivePlayItem {
+                                                                    name: it.name,
+                                                                    url: stream_url,
+                                                                    is_local: true,
+                                                                    size: Some(it.size),
+                                                                    modified: it.modified,
+                                                                    width: it.width,
+                                                                    height: it.height,
+                                                                    dpi: None,
+                                                                    bit_depth: None,
+                                                                    path: None,
+                                                                }));
+                                                                local_browser_open.set(false);
+                                                            }
+                                                            return;
+                                                        }
+                                                        _ => {
+                                                            local_browser_open.set(false);
+                                                            let _ = document::eval("var el = document.getElementById('local-video-player-input'); if (el) el.click();");
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                        },
                                         "Browse file…"
                                     }
                                 }
@@ -3222,6 +3259,13 @@ fn extract_local_stream_id(url: &str) -> Option<String> {
     }
 }
 
+fn is_web_playable_audio_codec(codec: &str) -> bool {
+    matches!(
+        codec.trim().to_ascii_uppercase().as_str(),
+        "AAC" | "MP3" | "OPUS" | "VORBIS" | "FLAC" | "PCM_S16LE" | "PCM_F32LE"
+    )
+}
+
 fn match_preferred_audio_track(tracks: &[MediaAudioTrack], pref: &str) -> Option<usize> {
     let p = pref.trim().to_lowercase();
     if p.is_empty() || tracks.is_empty() {
@@ -3242,17 +3286,18 @@ fn match_preferred_audio_track(tracks: &[MediaAudioTrack], pref: &str) -> Option
         "zh" | "zho" | "chi" | "chinese" => &["zh", "zho", "chi", "chinese"],
         _ => &[],
     };
-    for tr in tracks {
+    let matches_lang = |tr: &MediaAudioTrack| -> bool {
         let lang = tr.language.trim().to_lowercase();
         let title = tr.title.trim().to_lowercase();
-        if lang == p || title.contains(&p) {
-            return Some(tr.audio_index);
-        }
-        if !aliases.is_empty() && aliases.iter().any(|a| lang == *a || title.contains(a)) {
-            return Some(tr.audio_index);
-        }
+        lang == p
+            || title.contains(&p)
+            || (!aliases.is_empty() && aliases.iter().any(|a| lang == *a || title.contains(a)))
+    };
+    // Prefer directly playable AAC/MP3/Opus track if both Atmos (E-AC3) and AAC exist for same language.
+    if let Some(tr) = tracks.iter().find(|t| matches_lang(t) && is_web_playable_audio_codec(&t.codec)) {
+        return Some(tr.audio_index);
     }
-    None
+    tracks.iter().find(|t| matches_lang(t)).map(|t| t.audio_index)
 }
 
 #[component]
@@ -3324,9 +3369,11 @@ fn MediaPlayerModal(
     let mut trim_busy = use_signal(|| false);
     let mut trim_result = use_signal(|| None::<String>);
 
-    // Multi-Audio Language Track State
+    // Multi-Audio & Built-In Subtitle Track State
     let mut audio_tracks = use_signal(Vec::<MediaAudioTrack>::new);
+    let mut embedded_subtitles = use_signal(Vec::<MediaSubtitleTrack>::new);
     let mut selected_audio_track = use_signal(|| None::<usize>);
+    let mut selected_sub_track = use_signal(|| None::<usize>);
     let mut preferred_language = use_signal(String::new);
     let mut resume_time_after_switch = use_signal(|| None::<f64>);
 
@@ -3420,7 +3467,9 @@ fn MediaPlayerModal(
             active_party.set(None);
             projector_mode.set(false);
             audio_tracks.set(Vec::new());
+            embedded_subtitles.set(Vec::new());
             selected_audio_track.set(None);
+            selected_sub_track.set(None);
             let local_stream_id = if is_local {
                 extract_local_stream_id(&cur_url)
             } else {
@@ -3438,18 +3487,19 @@ fn MediaPlayerModal(
                         Err(_) => preferred_language.read().clone(),
                     };
                     let tracks_res = if let Some(lid) = local_stream_id {
-                        api.get_local_media_tracks(&lid).await
+                        api.get_local_media_tracks_and_subs(&lid).await
                     } else {
-                        api.get_media_tracks(&track_file).await
+                        api.get_media_tracks_and_subs(&track_file).await
                     };
-                    if let Ok(tracks) = tracks_res {
-                        let matched = match_preferred_audio_track(&tracks, &pref);
+                    if let Ok(bundle) = tracks_res {
+                        let matched = match_preferred_audio_track(&bundle.tracks, &pref);
                         if let Some(idx) = matched {
                             selected_audio_track.set(Some(idx));
-                        } else if !tracks.is_empty() {
+                        } else if !bundle.tracks.is_empty() {
                             selected_audio_track.set(Some(0));
                         }
-                        audio_tracks.set(tracks);
+                        audio_tracks.set(bundle.tracks);
+                        embedded_subtitles.set(bundle.subtitles);
                     }
                 });
             }
@@ -5742,6 +5792,80 @@ fn MediaPlayerModal(
                                     },
                                 }
 
+                            if !embedded_subtitles.read().is_empty() {
+                                div { class: "stack-gap-sm", style: "margin-bottom: 10px;",
+                                    span { class: "muted", style: "font-size: 0.78rem; padding: 0 4px;", "Built-in Video Subtitles" }
+                                    for sub in embedded_subtitles.read().iter() {
+                                        {
+                                            let s_idx = sub.sub_index;
+                                            let is_active = selected_sub_track() == Some(s_idx) && sub_visible();
+                                            let title_lbl = if !sub.title.is_empty() {
+                                                format!("{} ({})", sub.title, sub.language.to_uppercase())
+                                            } else {
+                                                format!("Subtitle {} — {} ({})", s_idx + 1, sub.language.to_uppercase(), sub.codec)
+                                            };
+                                            let vtt_url = if let Some(lid) = extract_local_stream_id(&url) {
+                                                api.local_subtitle_vtt_url(&lid, s_idx)
+                                            } else {
+                                                api.media_subtitle_vtt_url(&filename, s_idx)
+                                            };
+                                            let lbl_for_track = title_lbl.clone();
+                                            let srclang = if sub.language.is_empty() { "en".to_string() } else { sub.language.clone() };
+                                            rsx! {
+                                                label {
+                                                    key: "emb-sub-{s_idx}",
+                                                    class: "mx-sub-active-card",
+                                                    input {
+                                                        r#type: "checkbox",
+                                                        checked: is_active,
+                                                        onchange: move |e| {
+                                                            let enable = e.checked();
+                                                            if !enable {
+                                                                selected_sub_track.set(None);
+                                                                sub_visible.set(false);
+                                                                spawn(async move {
+                                                                    let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.querySelectorAll('track').forEach(t => { if (t.track) t.track.mode = 'disabled'; });");
+                                                                });
+                                                            } else {
+                                                                selected_sub_track.set(Some(s_idx));
+                                                                sub_filename.set(Some(lbl_for_track.clone()));
+                                                                sub_visible.set(true);
+                                                                let vurl_json = serde_json::to_string(&vtt_url).unwrap_or_else(|_| "\"\"".to_string());
+                                                                let lbl_json = serde_json::to_string(&lbl_for_track).unwrap_or_else(|_| "\"Subtitles\"".to_string());
+                                                                let lang_json = serde_json::to_string(&srclang).unwrap_or_else(|_| "\"en\"".to_string());
+                                                                let sz = sub_size();
+                                                                let col = sub_color();
+                                                                let bg_op = sub_bg_opacity();
+                                                                let outl = sub_outline();
+                                                                let wt = sub_weight();
+                                                                spawn(async move {
+                                                                    let _ = document::eval(&format!(
+                                                                        "(function(){{ \
+                                                                            const v = document.querySelector('.player-video'); \
+                                                                            if (!v) return; \
+                                                                            v.querySelectorAll('track').forEach(t => t.remove()); \
+                                                                            const t = document.createElement('track'); \
+                                                                            t.kind = 'subtitles'; \
+                                                                            t.label = {lbl_json}; \
+                                                                            t.srclang = {lang_json}; \
+                                                                            t.src = {vurl_json}; \
+                                                                            t.default = true; \
+                                                                            v.appendChild(t); \
+                                                                            if (t.track) t.track.mode = 'showing'; \
+                                                                        }})();"
+                                                                    ));
+                                                                    apply_sub_style(sz, col, bg_op, outl, wt);
+                                                                });
+                                                            }
+                                                        },
+                                                    }
+                                                    span { class: "mx-sub-filename", "{title_lbl}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             if let Some(sub_name) = sub_filename.read().clone() {
                                 label { class: "mx-sub-active-card",
                                     input {
@@ -6250,33 +6374,58 @@ fn MediaPlayerModal(
                             div { class: "stack-gap-sm",
                                 label { class: "label", "Audio Language & Default Preference" }
                                 if !audio_tracks.read().is_empty() {
-                                    div { class: "setting-row",
-                                        span { class: "muted", "Current Video Track" }
-                                        select {
-                                            class: "field-input",
-                                            value: "{selected_audio_track().unwrap_or(0)}",
-                                            onchange: move |e| {
-                                                if let Ok(idx) = e.value().parse::<usize>() {
-                                                    spawn(async move {
-                                                        let mut ev = document::eval("let v = document.querySelector('.player-video'); dioxus.send(v ? v.currentTime : 0);");
-                                                        if let Ok(t) = ev.recv::<f64>().await {
-                                                            resume_time_after_switch.set(Some(t));
-                                                        }
-                                                        selected_audio_track.set(Some(idx));
-                                                    });
-                                                }
-                                            },
+                                    div { class: "stack-gap-sm",
+                                        span { class: "muted", "Built-in Audio Tracks ({audio_tracks.read().len()})" }
+                                        div { class: "stack-gap-sm", style: "max-height: 220px; overflow-y: auto;",
                                             for tr in audio_tracks.read().iter() {
                                                 {
+                                                    let idx = tr.audio_index;
+                                                    let is_sel = selected_audio_track() == Some(idx) && !is_muted();
+                                                    let kbps = tr.bit_rate.map(|b| format!(" · {}kbps", b / 1000)).unwrap_or_default();
+                                                    let ch_lbl = if tr.channels > 0 { format!(" {}ch", tr.channels) } else { String::new() };
                                                     let label = if tr.title.is_empty() {
-                                                        format!("Track {} — {} ({})", tr.audio_index + 1, tr.language.to_uppercase(), tr.codec)
+                                                        format!("[{}{ch_lbl}{kbps}] — {}", tr.codec, tr.language.to_uppercase())
                                                     } else {
-                                                        format!("Track {} — {} • {}", tr.audio_index + 1, tr.language.to_uppercase(), tr.title)
+                                                        format!("{} [{}{ch_lbl}{kbps}] — {}", tr.title, tr.codec, tr.language.to_uppercase())
                                                     };
                                                     rsx! {
-                                                        option { key: "eq-aud-{tr.audio_index}", value: "{tr.audio_index}", "{label}" }
+                                                        label {
+                                                            key: "eq-aud-{idx}",
+                                                            class: if is_sel { "mx-sub-active-card active" } else { "mx-sub-active-card" },
+                                                            input {
+                                                                r#type: "radio",
+                                                                name: "mx-audio-track-radio",
+                                                                checked: is_sel,
+                                                                onchange: move |_| {
+                                                                    is_muted.set(false);
+                                                                    spawn(async move {
+                                                                        let mut ev = document::eval("let v = document.querySelector('.player-video'); if (v) v.muted = false; dioxus.send(v ? v.currentTime : 0);");
+                                                                        if let Ok(t) = ev.recv::<f64>().await {
+                                                                            resume_time_after_switch.set(Some(t));
+                                                                        }
+                                                                        selected_audio_track.set(Some(idx));
+                                                                    });
+                                                                },
+                                                            }
+                                                            span { class: "mx-sub-filename", "{label}" }
+                                                        }
                                                     }
                                                 }
+                                            }
+                                            label {
+                                                class: if is_muted() { "mx-sub-active-card active" } else { "mx-sub-active-card" },
+                                                input {
+                                                    r#type: "radio",
+                                                    name: "mx-audio-track-radio",
+                                                    checked: is_muted(),
+                                                    onchange: move |_| {
+                                                        is_muted.set(true);
+                                                        spawn(async move {
+                                                            let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.muted = true;");
+                                                        });
+                                                    },
+                                                }
+                                                span { class: "mx-sub-filename", "Disable (Mute Audio)" }
                                             }
                                         }
                                     }

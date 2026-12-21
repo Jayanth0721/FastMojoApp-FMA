@@ -11,12 +11,16 @@ from backend.services.media import (
     add_local_media_root,
     build_media_response,
     delete_media_file,
+    extract_local_subtitle_webvtt,
+    extract_subtitle_webvtt,
     get_local_media_item,
     list_local_media_folder_items,
     list_local_media_folders,
     list_media_files,
     probe_audio_tracks,
     probe_local_audio_tracks,
+    probe_local_subtitle_tracks,
+    probe_subtitle_tracks,
     rename_media_file,
     save_uploaded_media,
     stream_local_media_item,
@@ -129,7 +133,19 @@ def api_get_local_media_item(item_id: str, request: Request) -> dict[str, Any]:
 def api_get_local_media_tracks(item_id: str, request: Request) -> dict[str, Any]:
     if _is_remote_locked(request):
         raise HTTPException(status_code=403, detail="Local media tracks are only accessible on this device.")
-    return {"item_id": item_id, "tracks": probe_local_audio_tracks(item_id)}
+    return {
+        "item_id": item_id,
+        "tracks": probe_local_audio_tracks(item_id),
+        "subtitles": probe_local_subtitle_tracks(item_id),
+    }
+
+
+@router.get("/api/media/local-subtitles/{item_id}")
+def api_get_local_media_subtitles(item_id: str, request: Request, track: int = 0) -> Response:
+    if _is_remote_locked(request):
+        raise HTTPException(status_code=403, detail="Local media subtitles are only accessible on this device.")
+    vtt = extract_local_subtitle_webvtt(item_id, track)
+    return Response(content=vtt, media_type="text/vtt; charset=utf-8")
 
 
 @router.get("/api/media/local-stream/{item_id}")
@@ -147,7 +163,17 @@ def api_stream_local_media_item(
 
 @router.get("/api/media/tracks/{filename}")
 def get_media_tracks(filename: str) -> dict:
-    return {"filename": filename, "tracks": probe_audio_tracks(filename)}
+    return {
+        "filename": filename,
+        "tracks": probe_audio_tracks(filename),
+        "subtitles": probe_subtitle_tracks(filename),
+    }
+
+
+@router.get("/api/media/subtitles/{filename}")
+def get_media_subtitles(filename: str, track: int = 0) -> Response:
+    vtt = extract_subtitle_webvtt(filename, track)
+    return Response(content=vtt, media_type="text/vtt; charset=utf-8")
 
 
 @router.get("/uploads/{filename}")

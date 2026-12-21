@@ -49,6 +49,7 @@ pub struct UpdateState {
 #[derive(Clone, Default, PartialEq)]
 pub struct PendingHandoff {
     pub media_filename: Option<String>,
+    pub open_media_manager: bool,
     pub vault_note_title: Option<String>,
     pub vault_note_body: Option<String>,
     pub vault_open_path: Option<String>,

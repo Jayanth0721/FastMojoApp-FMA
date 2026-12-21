@@ -60,7 +60,10 @@ impl ApiClient {
         }
     }
 
-    pub async fn get_media_tracks(&self, filename: &str) -> Result<Vec<MediaAudioTrack>, String> {
+    pub async fn get_media_tracks_and_subs(
+        &self,
+        filename: &str,
+    ) -> Result<MediaTracksResponse, String> {
         let url = self.url(&format!(
             "/api/media/tracks/{}",
             encode_uri_component(filename)
@@ -74,11 +77,20 @@ impl ApiClient {
         if !resp.status().is_success() {
             return Err(format!("HTTP error: {}", resp.status()));
         }
-        let parsed: MediaTracksResponse = resp
-            .json()
+        resp.json::<MediaTracksResponse>()
             .await
-            .map_err(|e| format!("JSON parse error: {e}"))?;
-        Ok(parsed.tracks)
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn get_media_tracks(&self, filename: &str) -> Result<Vec<MediaAudioTrack>, String> {
+        Ok(self.get_media_tracks_and_subs(filename).await?.tracks)
+    }
+
+    pub fn media_subtitle_vtt_url(&self, filename: &str, sub_idx: usize) -> String {
+        self.url(&format!(
+            "/api/media/subtitles/{}?track={sub_idx}",
+            encode_uri_component(filename)
+        ))
     }
 
     pub fn convert_download_url(&self, filename: &str) -> String {
@@ -1969,10 +1981,25 @@ impl ApiClient {
             .map_err(|e| format!("JSON parse error: {e}"))
     }
 
-    pub async fn get_local_media_tracks(
+    pub async fn pick_file(&self) -> Result<PickFileResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/system/pick-file"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json::<PickFileResponse>()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn get_local_media_tracks_and_subs(
         &self,
         item_id: &str,
-    ) -> Result<Vec<MediaAudioTrack>, String> {
+    ) -> Result<MediaTracksResponse, String> {
         let url = self.url(&format!(
             "/api/media/local-tracks/{}",
             encode_uri_component(item_id)
@@ -1986,11 +2013,23 @@ impl ApiClient {
         if !resp.status().is_success() {
             return Err(format!("HTTP error: {}", resp.status()));
         }
-        let parsed: MediaTracksResponse = resp
-            .json()
+        resp.json::<MediaTracksResponse>()
             .await
-            .map_err(|e| format!("JSON parse error: {e}"))?;
-        Ok(parsed.tracks)
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub fn local_subtitle_vtt_url(&self, item_id: &str, sub_idx: usize) -> String {
+        self.url(&format!(
+            "/api/media/local-subtitles/{}?track={sub_idx}",
+            encode_uri_component(item_id)
+        ))
+    }
+
+    pub async fn get_local_media_tracks(
+        &self,
+        item_id: &str,
+    ) -> Result<Vec<MediaAudioTrack>, String> {
+        Ok(self.get_local_media_tracks_and_subs(item_id).await?.tracks)
     }
 
     pub async fn create_transfer(

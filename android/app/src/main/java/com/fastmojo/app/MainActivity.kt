@@ -229,6 +229,7 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
             setBackgroundColor(Color.BLACK)
             useController = true
+            setShowSubtitleButton(true)
         }
         rootLayout.addView(
             exoPlayerView,
