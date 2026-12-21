@@ -4926,7 +4926,26 @@ fn MediaPlayerModal(
                                                 "4:3" => "21:9",
                                                 _ => "contain",
                                             };
+                                            let label = match next_ar {
+                                                "contain" => "Fit (Original)",
+                                                "cover" => "Fill (Crop)",
+                                                "1.43" => "1.43:1 IMAX",
+                                                other => other,
+                                            };
                                             aspect_ratio.set(next_ar.to_string());
+                                            spawn(async move {
+                                                let _ = document::eval(&format!(
+                                                    "try {{ \
+                                                        const h = document.getElementById('theatre-gesture-hud'); \
+                                                        if (h) {{ \
+                                                            h.textContent = 'Aspect: {label}'; \
+                                                            h.classList.add('is-visible'); \
+                                                            clearTimeout(window.__fma_ar_hud_t); \
+                                                            window.__fma_ar_hud_t = setTimeout(() => h.classList.remove('is-visible'), 1200); \
+                                                        }} \
+                                                    }} catch (_) {{}}"
+                                                ));
+                                            });
                                         },
                                         Icon { kind: IconKind::AspectRatio, size: 20 }
                                     }

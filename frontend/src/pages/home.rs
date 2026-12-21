@@ -176,6 +176,13 @@ pub fn Home() -> Element {
                         strong { "Open Vault" }
                         span { "{note_total()} Markdown notes" }
                     }
+                    Link { class: "quick-action-card", to: Route::Media {},
+                        div { class: "qa-icon-circle",
+                            Icon { kind: IconKind::Folder, size: 18 }
+                        }
+                        strong { "File Manager" }
+                        span { "Browse folders, drives & clean up" }
+                    }
                     Link { class: "quick-action-card", to: Route::Settings {},
                         div { class: "qa-icon-circle",
                             Icon { kind: IconKind::Server, size: 18 }
