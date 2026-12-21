@@ -148,6 +148,14 @@ pub fn AppShell() -> Element {
             is_refresh: false,
         },
         CmdEntry {
+            label: "File Manager",
+            hint: "Workspace Files, Drives & Wi-Fi Transfer",
+            icon: IconKind::Folder,
+            route: Some(Route::Files {}),
+            is_theme: false,
+            is_refresh: false,
+        },
+        CmdEntry {
             label: "Convert & PDF Studio",
             hint: "Convert, Scan, Merge, Sign & OCR",
             icon: IconKind::Convert,
@@ -284,6 +292,13 @@ pub fn AppShell() -> Element {
                         onclick: move |_| mobile_open.set(false),
                         Icon { kind: IconKind::Media, size: 17 }
                         span { "Media" }
+                    }
+                    Link {
+                        class: if matches!(current_route, Route::Files {}) { "sidebar-link active" } else { "sidebar-link" },
+                        to: Route::Files {},
+                        onclick: move |_| mobile_open.set(false),
+                        Icon { kind: IconKind::Folder, size: 17 }
+                        span { "Files" }
                     }
                     Link {
                         class: if matches!(current_route, Route::Convert {}) { "sidebar-link ws-convert active" } else { "sidebar-link ws-convert" },

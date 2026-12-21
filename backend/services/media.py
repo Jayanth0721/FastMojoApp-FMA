@@ -443,6 +443,65 @@ def probe_audio_tracks(filename: str) -> list[dict[str, Any]]:
     return _probe_audio_tracks_for_path(file_path)
 
 
+def _ensure_audio_only_m4a(file_path: Path, audio_track: int) -> Path:
+    """Extract only one audio stream into a cached fast-start `.m4a` (<1-3s even on 10GB MKV)."""
+    if audio_track < 0:
+        raise HTTPException(status_code=400, detail="Invalid audio track index")
+    cache_dir = UPLOAD_DIR / ".track_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    st = file_path.stat()
+    key = hashlib.sha256(
+        f"{file_path.resolve()}|{st.st_size}|{st.st_mtime_ns}|aud|{audio_track}".encode("utf-8", errors="ignore")
+    ).hexdigest()[:16]
+    cached = cache_dir / f"{key}.aud{audio_track}.m4a"
+    if cached.exists() and cached.stat().st_size > 0:
+        return cached
+
+    ffmpeg_bin = find_bundled_binary("ffmpeg")
+    if not ffmpeg_bin:
+        raise HTTPException(status_code=503, detail="ffmpeg is required to switch audio tracks")
+
+    tmp_path = cache_dir / f".{key}.aud{audio_track}.tmp.m4a"
+    cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-i",
+        str(file_path),
+        "-vn",
+        "-sn",
+        "-dn",
+        "-map",
+        f"0:a:{audio_track}",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        "-movflags",
+        "+faststart",
+        str(tmp_path),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False, **hidden_subprocess_kwargs())
+    if proc.returncode != 0 or not tmp_path.exists() or tmp_path.stat().st_size == 0:
+        tmp_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=f"Unable to select audio track {audio_track}")
+    tmp_path.replace(cached)
+    return cached
+
+
+def build_audio_stream_response(
+    filename: str, request: Request, audio_track: int = 0
+) -> StreamingResponse | FileResponse:
+    """Serve an extracted single audio stream (`audio/mp4`) with byte-range seeking."""
+    clean_name = safe_filename(filename)
+    file_path = safe_resolve(UPLOAD_DIR, clean_name)
+    if not file_path.exists() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    cached = _ensure_audio_only_m4a(file_path, audio_track)
+    resp = _serve_file_with_ranges(cached, "audio/mp4", request)
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp
+
+
 def _ensure_audio_track_mp4(file_path: Path, audio_track: int) -> Path:
     """Remux a specific audio stream index into a cached fast-start MP4 for browser playback."""
     cache_dir = UPLOAD_DIR / ".track_cache"
@@ -916,6 +975,25 @@ def extract_local_subtitle_webvtt(item_id: str, sub_track: int = 0) -> str:
     if not file_path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
     return _extract_subtitle_webvtt_for_path(file_path, sub_track)
+
+
+def stream_local_audio_only(
+    item_id: str, request: Request, audio_track: int = 0
+) -> StreamingResponse | FileResponse:
+    """Extract and stream one embedded audio track from a local media item (`.m4a`)."""
+    if not re.match(r"^f_[0-9a-f]{16}$", item_id):
+        raise HTTPException(status_code=400, detail="Invalid media item id")
+    with _LOCAL_INDEX_LOCK:
+        entry = _LOCAL_ITEM_MAP.get(item_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Local media item not indexed")
+    file_path, _media_type = entry
+    if not file_path.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    cached = _ensure_audio_only_m4a(file_path, audio_track)
+    resp = _serve_file_with_ranges(cached, "audio/mp4", request)
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp
 
 
 def stream_local_media_item(

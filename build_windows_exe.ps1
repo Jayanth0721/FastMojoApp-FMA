@@ -37,11 +37,15 @@ foreach ($tool in @("ffmpeg.exe", "ffprobe.exe")) {
     }
 }
 
-# 4. Bundle license and third-party notices alongside FastMojoApp.exe
-foreach ($doc in @("LICENSE", "THIRD_PARTY_NOTICES.md")) {
+# 4. Bundle license, logo asset, and third-party notices alongside FastMojoApp.exe
+foreach ($doc in @("LICENSE", "THIRD_PARTY_NOTICES.md", "FastMojoApp logo.jpeg")) {
     if (Test-Path $doc) {
         Copy-Item -Force $doc "dist\FastMojoApp\$doc"
     }
+}
+if (Test-Path "frontend\assets\logo.jpeg") {
+    New-Item -ItemType Directory -Force -Path "dist\FastMojoApp\frontend\dist\public\assets" | Out-Null
+    Copy-Item -Force "frontend\assets\logo.jpeg" "dist\FastMojoApp\frontend\dist\public\assets\logo.jpeg"
 }
 
 Write-Host "Standalone Windows app built at: dist\FastMojoApp\FastMojoApp.exe"

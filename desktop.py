@@ -93,10 +93,10 @@ def resolve_initial_launch(port: int, argv: list[str] | None = None) -> tuple[st
 
 def main() -> None:
     os.environ.setdefault("FASTMOJO_DESKTOP_LAN_LOCK", "1")
-    # Allow the soft synthesized startup chime to play on cold boot in WebView2.
+    # Allow the soft synthesized startup chime and multi-track WebView audio in WebView2.
     os.environ.setdefault(
         "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-        "--autoplay-policy=no-user-gesture-required",
+        "--autoplay-policy=no-user-gesture-required --enable-blink-features=AudioVideoTracks",
     )
     port = get_preferred_port(8000)
     server_thread = threading.Thread(target=start_server, args=(port,), daemon=True)

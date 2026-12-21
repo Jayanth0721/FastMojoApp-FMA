@@ -349,6 +349,28 @@ pub fn Media() -> Element {
             handoff.pending.write().open_media_manager = false;
             media_manager_open.set(true);
         }
+        let local_id_opt = handoff.pending.read().open_local_item_id.clone();
+        if let Some(lid) = local_id_opt {
+            handoff.pending.write().open_local_item_id = None;
+            let api_c = api_handoff.clone();
+            spawn(async move {
+                if let Ok(item) = api_c.get_local_media_item(&lid).await {
+                    let stream_url = api_c.local_stream_url(&item.url);
+                    active_player_item.set(Some(ActivePlayItem {
+                        name: item.name,
+                        url: stream_url,
+                        is_local: true,
+                        size: Some(item.size),
+                        modified: item.modified,
+                        width: item.width,
+                        height: item.height,
+                        dpi: None,
+                        bit_depth: None,
+                        path: None,
+                    }));
+                }
+            });
+        }
         let target_opt = handoff.pending.read().media_filename.clone();
         if let Some(fname) = target_opt {
             handoff.pending.write().media_filename = None;
@@ -2517,7 +2539,6 @@ pub fn Media() -> Element {
             // Phase 10B: Utility Hub Menu Modal (MX Player reference, 100% offline-honest)
             if hub_menu_open() {
                 {
-                    let api_hub_nas = api.clone();
                     let api_hub_folders = api.clone();
                     let nav_vault = nav.clone();
                     let nav_settings = nav.clone();
@@ -3607,11 +3628,36 @@ fn MediaPlayerModal(
                         let clamped = Math.max(0, Math.min(200, Math.round(percent)));
                         window.__fma_volume = clamped;
                         let gainVal = clamped / 100.0;
-                        if (this.gainNode) {
+                        let alt = document.getElementById('theatre-alt-audio');
+                        if (alt && alt.getAttribute('src')) {
+                            alt.volume = Math.min(1.0, gainVal);
+                            if (this.gainNode) this.gainNode.gain.value = 0;
+                        } else if (this.gainNode) {
                             this.gainNode.gain.value = gainVal;
                         } else {
                             let v = document.querySelector('.player-video');
                             if (v) v.volume = Math.min(1.0, gainVal);
+                        }
+                    },
+                    syncAltAudio: function(hasAlt, uiMuted, volPct) {
+                        let v = document.querySelector('.player-video');
+                        let alt = document.getElementById('theatre-alt-audio');
+                        if (!v) return;
+                        if (hasAlt && alt && alt.getAttribute('src')) {
+                            v.muted = true;
+                            alt.muted = !!uiMuted;
+                            alt.playbackRate = v.playbackRate || 1.0;
+                            alt.volume = Math.min(1.0, Math.max(0, Math.min(200, volPct || 100)) / 100.0);
+                            if (alt.readyState >= 1 && isFinite(v.currentTime)) {
+                                if (Math.abs((alt.currentTime || 0) - v.currentTime) > 0.15) {
+                                    try { alt.currentTime = v.currentTime; } catch (_) {}
+                                }
+                            }
+                            if (!v.paused) alt.play().catch(function(){});
+                            else alt.pause();
+                        } else {
+                            v.muted = !!uiMuted;
+                            this.setVolume(volPct || 100);
                         }
                     },
                     gestureHudTimer: null,
@@ -3935,18 +3981,40 @@ fn MediaPlayerModal(
                         v.ontimeupdate = function() {
                             self.syncScrubberUi(v.currentTime || 0, v.duration || 0);
                             if (v.videoWidth && v.videoHeight) updateMeta();
+                            let alt = document.getElementById('theatre-alt-audio');
+                            if (alt && alt.getAttribute('src') && !alt.paused && Math.abs((alt.currentTime || 0) - (v.currentTime || 0)) > 0.25) {
+                                try { alt.currentTime = v.currentTime; } catch (_) {}
+                            }
                         };
                         v.onplay = function() {
                             let btn = document.getElementById('theatre-play-btn');
                             if (btn) btn.classList.add('is-playing');
                             let r = document.getElementById('fastmojo-theatre-root');
                             if (r) r.classList.remove('hud-hidden');
+                            let alt = document.getElementById('theatre-alt-audio');
+                            if (alt && alt.getAttribute('src')) {
+                                if (isFinite(v.currentTime)) { try { alt.currentTime = v.currentTime; } catch (_) {} }
+                                alt.playbackRate = v.playbackRate || 1.0;
+                                alt.play().catch(function(){});
+                            }
                         };
                         v.onpause = function() {
                             let btn = document.getElementById('theatre-play-btn');
                             if (btn) btn.classList.remove('is-playing');
                             let r = document.getElementById('fastmojo-theatre-root');
                             if (r) r.classList.remove('hud-hidden');
+                            let alt = document.getElementById('theatre-alt-audio');
+                            if (alt) alt.pause();
+                        };
+                        v.onseeked = function() {
+                            let alt = document.getElementById('theatre-alt-audio');
+                            if (alt && alt.getAttribute('src') && isFinite(v.currentTime)) {
+                                try { alt.currentTime = v.currentTime; } catch (_) {}
+                            }
+                        };
+                        v.onratechange = function() {
+                            let alt = document.getElementById('theatre-alt-audio');
+                            if (alt) alt.playbackRate = v.playbackRate || 1.0;
                         };
                         if (v.readyState >= 1) updateMeta();
                         this.bindScrubber();
@@ -4021,6 +4089,10 @@ fn MediaPlayerModal(
         "1.43" => (
             "fill",
             "aspect-ratio: 1.43 / 1; max-width: 100%; max-height: 100%; width: auto; height: auto;",
+        ),
+        "1.90" => (
+            "cover",
+            "aspect-ratio: 1.9 / 1; max-width: 100%; max-height: 100%; width: auto; height: auto;",
         ),
         "16:9" => (
             "fill",
@@ -4393,30 +4465,42 @@ fn MediaPlayerModal(
                         }
 
                         {
-                            let stream_url = if is_video && !is_local {
-                                api.media_url_with_track(&filename, selected_audio_track())
-                            } else if is_video && extract_local_stream_id(&url).is_some() {
-                                api.local_media_url_with_track(&url, selected_audio_track())
-                            } else {
-                                url.clone()
+                            let tracks_snap = audio_tracks.read();
+                            let cur_idx = selected_audio_track();
+                            let selected_meta = cur_idx.and_then(|idx| tracks_snap.iter().find(|t| t.audio_index == idx));
+                            let needs_alt_audio = match (cur_idx, selected_meta) {
+                                (Some(idx), Some(meta)) => idx > 0 || !is_web_playable_audio_codec(&meta.codec),
+                                (Some(idx), None) => idx > 0,
+                                (None, _) => false,
                             };
+                            let alt_audio_url: Option<String> = if is_video && needs_alt_audio {
+                                let t_idx = cur_idx.unwrap_or(0);
+                                if !is_local {
+                                    Some(api.media_audio_stream_url(&filename, t_idx))
+                                } else if let Some(lid) = extract_local_stream_id(&url) {
+                                    Some(api.local_audio_stream_url(&lid, t_idx))
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            };
+                            let has_alt_flag = alt_audio_url.is_some();
+                            let muted_flag = is_muted();
+                            let vol_pct = volume();
                             rsx! {
                                 video {
-                                    key: "{stream_url}",
-                                    src: "{stream_url}",
+                                    key: "{url}",
+                                    src: "{url}",
                                     autoplay: true,
+                                    muted: has_alt_flag || muted_flag,
                                     loop: loop_mode() || repeat_mode() == "one",
                                     class: "player-video",
                                     style: "object-fit: {video_object_fit}; {video_aspect_style} filter: {filter_style}; transform: {transform_style}; transition: transform 200ms ease, aspect-ratio 200ms ease;",
                                     onerror: move |_| {
-                                        if selected_audio_track().unwrap_or(0) > 0 {
-                                            selected_audio_track.set(Some(0));
-                                            toast.info("Selected audio track unavailable — playing default video audio");
-                                        } else {
-                                            media_error.set(Some(
-                                                "Unable to play or stream this media file right now. Check connection or format compatibility.".to_string()
-                                            ));
-                                        }
+                                        media_error.set(Some(
+                                            "Unable to play or stream this media file right now. Check connection or try the Native player button.".to_string()
+                                        ));
                                     },
                                     onloadedmetadata: move |_| {
                                         let seek_back = resume_time_after_switch();
@@ -4430,39 +4514,66 @@ fn MediaPlayerModal(
                                                 ));
                                             }
                                             let _ = document::eval("if (window.__fastmojo_player && window.__fastmojo_player.bindVideo) window.__fastmojo_player.bindVideo();");
+                                            let _ = document::eval(&format!(
+                                                "if (window.__fastmojo_player && window.__fastmojo_player.syncAltAudio) window.__fastmojo_player.syncAltAudio({has_alt_flag}, {muted_flag}, {vol_pct});"
+                                            ));
                                         });
                                     },
-                            oncanplay: move |_| {
-                                spawn(async move {
-                                    let _ = document::eval("if (window.__fastmojo_player && window.__fastmojo_player.bindScrubber) window.__fastmojo_player.bindScrubber();");
-                                });
-                            },
-                            onended: {
-                                let next_track = next_name.clone();
-                                let on_select = on_select.clone();
-                                let queue = queue.clone();
-                                let fn_current = filename.clone();
-                                move |_| {
-                                    if repeat_mode() == "one" {
-                                        // Loop handled
-                                    } else if is_shuffle() {
-                                        let q = queue.read().clone();
-                                        if q.len() > 1 {
-                                            let others: Vec<_> = q.into_iter().filter(|n| n != &fn_current).collect();
-                                            if let Some(pick) = others.first() {
-                                                on_select.call(pick.clone());
+                                    oncanplay: move |_| {
+                                        spawn(async move {
+                                            let _ = document::eval("if (window.__fastmojo_player && window.__fastmojo_player.bindScrubber) window.__fastmojo_player.bindScrubber();");
+                                            let _ = document::eval(&format!(
+                                                "if (window.__fastmojo_player && window.__fastmojo_player.syncAltAudio) window.__fastmojo_player.syncAltAudio({has_alt_flag}, {muted_flag}, {vol_pct});"
+                                            ));
+                                        });
+                                    },
+                                    onended: {
+                                        let next_track = next_name.clone();
+                                        let on_select = on_select.clone();
+                                        let queue = queue.clone();
+                                        let fn_current = filename.clone();
+                                        move |_| {
+                                            if repeat_mode() == "one" {
+                                                // Loop handled
+                                            } else if is_shuffle() {
+                                                let q = queue.read().clone();
+                                                if q.len() > 1 {
+                                                    let others: Vec<_> = q.into_iter().filter(|n| n != &fn_current).collect();
+                                                    if let Some(pick) = others.first() {
+                                                        on_select.call(pick.clone());
+                                                    }
+                                                }
+                                            } else if let Some(nxt) = next_track.as_ref() {
+                                                on_select.call(nxt.clone());
+                                            } else if repeat_mode() == "all" {
+                                                if let Some(first) = queue.read().first() {
+                                                    on_select.call(first.clone());
+                                                }
                                             }
                                         }
-                                    } else if let Some(nxt) = next_track.as_ref() {
-                                        on_select.call(nxt.clone());
-                                    } else if repeat_mode() == "all" {
-                                        if let Some(first) = queue.read().first() {
-                                            on_select.call(first.clone());
-                                        }
+                                    },
+                                }
+                                if let Some(ref aurl) = alt_audio_url {
+                                    audio {
+                                        id: "theatre-alt-audio",
+                                        key: "{aurl}",
+                                        src: "{aurl}",
+                                        preload: "auto",
+                                        muted: muted_flag,
+                                        loop: loop_mode() || repeat_mode() == "one",
+                                        style: "display: none;",
+                                        oncanplay: move |_| {
+                                            spawn(async move {
+                                                let _ = document::eval(&format!(
+                                                    "if (window.__fastmojo_player && window.__fastmojo_player.syncAltAudio) window.__fastmojo_player.syncAltAudio(true, {muted_flag}, {vol_pct});"
+                                                ));
+                                            });
+                                        },
+                                        onerror: move |_| {
+                                            toast.info("Audio track decode unavailable in browser — try Native player or AAC track");
+                                        },
                                     }
                                 }
-                            },
-                        }
                             }
                         }
 
@@ -4741,6 +4852,16 @@ fn MediaPlayerModal(
                                 onclick: move |_| rotation.set((rotation() + 90) % 360),
                                 Icon { kind: IconKind::Rotate, size: 19 }
                             }
+                            button {
+                                class: if drawer() == Some("aspect") { "mx-quick-btn active" } else { "mx-quick-btn" },
+                                r#type: "button",
+                                title: "Aspect Ratio Preview (Fit, Fill, 1.43:1, 1.90:1, 16:9, 4:3, 21:9)",
+                                aria_label: "Open aspect ratio preview",
+                                onclick: move |_| {
+                                    if drawer() == Some("aspect") { drawer.set(None); } else { drawer.set(Some("aspect")); }
+                                },
+                                Icon { kind: IconKind::AspectRatio, size: 19 }
+                            }
                             if quick_strip_open() {
                                 button {
                                     class: "mx-quick-btn",
@@ -4885,9 +5006,18 @@ fn MediaPlayerModal(
                                         aria_label: if is_muted() { "Unmute audio" } else { "Mute audio" },
                                         aria_pressed: is_muted(),
                                         onclick: move |_| {
-                                            is_muted.set(!is_muted());
+                                            let next_m = !is_muted();
+                                            is_muted.set(next_m);
+                                            let vol_pct = volume();
                                             spawn(async move {
-                                                let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.muted = !v.muted;");
+                                                let _ = document::eval(&format!(
+                                                    "let a = document.getElementById('theatre-alt-audio'); \
+                                                     if (window.__fastmojo_player && window.__fastmojo_player.syncAltAudio) {{ \
+                                                         window.__fastmojo_player.syncAltAudio(!!(a && a.getAttribute('src')), {next_m}, {vol_pct}); \
+                                                     }} else {{ \
+                                                         let v = document.querySelector('.player-video'); if (v) v.muted = {next_m}; \
+                                                     }}"
+                                                ));
                                             });
                                         },
                                         if is_muted() {
@@ -4962,42 +5092,61 @@ fn MediaPlayerModal(
                                 }
 
                                 div { class: "mx-transport-right",
-                                    button {
-                                        class: "mx-icon-btn mx-aspect-btn",
-                                        r#type: "button",
-                                        title: "Cycle Aspect Ratio (Fit, Fill, 1.43:1 IMAX, 16:9, 4:3, 21:9)",
-                                        aria_label: "Cycle aspect ratio, currently {aspect_ratio()}",
-                                        onclick: move |_| {
-                                            let next_ar = match aspect_ratio().as_str() {
-                                                "contain" => "cover",
-                                                "cover" => "1.43",
-                                                "1.43" => "16:9",
-                                                "16:9" => "4:3",
-                                                "4:3" => "21:9",
-                                                _ => "contain",
-                                            };
-                                            let label = match next_ar {
-                                                "contain" => "Fit (Original)",
-                                                "cover" => "Fill (Crop)",
-                                                "1.43" => "1.43:1 IMAX",
-                                                other => other,
-                                            };
-                                            aspect_ratio.set(next_ar.to_string());
-                                            spawn(async move {
-                                                let _ = document::eval(&format!(
-                                                    "try {{ \
-                                                        const h = document.getElementById('theatre-gesture-hud'); \
-                                                        if (h) {{ \
-                                                            h.textContent = 'Aspect: {label}'; \
-                                                            h.classList.add('is-visible'); \
-                                                            clearTimeout(window.__fma_ar_hud_t); \
-                                                            window.__fma_ar_hud_t = setTimeout(() => h.classList.remove('is-visible'), 1200); \
-                                                        }} \
-                                                    }} catch (_) {{}}"
-                                                ));
-                                            });
-                                        },
-                                        Icon { kind: IconKind::AspectRatio, size: 20 }
+                                    {
+                                        let ar_cur = aspect_ratio();
+                                        let ar_short: &str = match ar_cur.as_str() {
+                                            "contain" => "Fit",
+                                            "cover" => "Fill",
+                                            "1.43" => "1.43",
+                                            "1.90" => "1.90",
+                                            "16:9" => "16:9",
+                                            "4:3" => "4:3",
+                                            "21:9" => "21:9",
+                                            _ => "Fit",
+                                        };
+                                        rsx! {
+                                            button {
+                                                class: "mx-decoder-chip mx-aspect-btn",
+                                                r#type: "button",
+                                                style: "display: inline-flex; align-items: center; gap: 5px; width: auto; padding: 0 9px;",
+                                                title: "Cycle Aspect Ratio (Fit, Fill, 1.43:1 IMAX, 1.90:1 IMAX, 16:9, 4:3, 21:9)",
+                                                aria_label: "Cycle aspect ratio, currently {aspect_ratio()}",
+                                                onclick: move |_| {
+                                                    let next_ar = match aspect_ratio().as_str() {
+                                                        "contain" => "cover",
+                                                        "cover" => "1.43",
+                                                        "1.43" => "1.90",
+                                                        "1.90" => "16:9",
+                                                        "16:9" => "4:3",
+                                                        "4:3" => "21:9",
+                                                        _ => "contain",
+                                                    };
+                                                    let label = match next_ar {
+                                                        "contain" => "Fit (Original)",
+                                                        "cover" => "Fill (Crop)",
+                                                        "1.43" => "1.43:1 IMAX",
+                                                        "1.90" => "1.90:1 IMAX",
+                                                        other => other,
+                                                    };
+                                                    aspect_ratio.set(next_ar.to_string());
+                                                    spawn(async move {
+                                                        let _ = document::eval(&format!(
+                                                            "try {{ \
+                                                                const h = document.getElementById('theatre-gesture-hud'); \
+                                                                if (h) {{ \
+                                                                    h.textContent = 'Aspect: {label}'; \
+                                                                    h.classList.add('is-visible'); \
+                                                                    clearTimeout(window.__fma_ar_hud_t); \
+                                                                    window.__fma_ar_hud_t = setTimeout(() => h.classList.remove('is-visible'), 1200); \
+                                                                }} \
+                                                            }} catch (_) {{}}"
+                                                        ));
+                                                    });
+                                                },
+                                                Icon { kind: IconKind::AspectRatio, size: 17 }
+                                                span { "{ar_short}" }
+                                            }
+                                        }
                                     }
                                     button {
                                         id: "theatre-fullscreen-btn",
@@ -5477,12 +5626,13 @@ fn MediaPlayerModal(
                             }
                         }
                         div { class: "player-drawer-body",
-                            p { class: "muted", "Compare your current video frame across all 6 aspect ratios and click any card to apply:" }
+                            p { class: "muted", "Compare your current video frame across all 7 aspect ratios and click any card to apply:" }
                             div { class: "aspect-compare-grid",
                                 for (mode_id, title, coverage, box_style, img_fit) in [
                                     ("contain", "Fit (Original)", "100% Frame • 0 Crop", "width: 86%; height: 86%;", "contain"),
                                     ("cover", "Fill (Crop)", "100% Screen • Crop", "width: 100%; height: 100%;", "cover"),
                                     ("1.43", "1.43:1 IMAX", "~80% W × 100% H", "width: 80%; height: 100%;", "cover"),
+                                    ("1.90", "1.90:1 IMAX", "100% W × ~92% H", "width: 100%; height: 92%;", "cover"),
                                     ("16:9", "16:9 Wide", "100% W × 100% H", "width: 100%; height: 100%;", "fill"),
                                     ("4:3", "4:3 Classic", "75% W × 100% H", "width: 75%; height: 100%;", "fill"),
                                     ("21:9", "21:9 Ultra", "100% W × ~76% H", "width: 100%; height: 76%;", "cover"),
@@ -6396,15 +6546,19 @@ fn MediaPlayerModal(
                                                                 r#type: "radio",
                                                                 name: "mx-audio-track-radio",
                                                                 checked: is_sel,
-                                                                onchange: move |_| {
-                                                                    is_muted.set(false);
-                                                                    spawn(async move {
-                                                                        let mut ev = document::eval("let v = document.querySelector('.player-video'); if (v) v.muted = false; dioxus.send(v ? v.currentTime : 0);");
-                                                                        if let Ok(t) = ev.recv::<f64>().await {
-                                                                            resume_time_after_switch.set(Some(t));
-                                                                        }
+                                                                onchange: {
+                                                                    let vol_pct = volume();
+                                                                    let is_codec_ok = is_web_playable_audio_codec(&tr.codec);
+                                                                    move |_| {
+                                                                        is_muted.set(false);
                                                                         selected_audio_track.set(Some(idx));
-                                                                    });
+                                                                        let need_alt = idx > 0 || !is_codec_ok;
+                                                                        spawn(async move {
+                                                                            let _ = document::eval(&format!(
+                                                                                "if (window.__fastmojo_player && window.__fastmojo_player.syncAltAudio) window.__fastmojo_player.syncAltAudio({need_alt}, false, {vol_pct});"
+                                                                            ));
+                                                                        });
+                                                                    }
                                                                 },
                                                             }
                                                             span { class: "mx-sub-filename", "{label}" }
@@ -6418,15 +6572,56 @@ fn MediaPlayerModal(
                                                     r#type: "radio",
                                                     name: "mx-audio-track-radio",
                                                     checked: is_muted(),
-                                                    onchange: move |_| {
-                                                        is_muted.set(true);
-                                                        spawn(async move {
-                                                            let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.muted = true;");
-                                                        });
+                                                    onchange: {
+                                                        let vol_pct = volume();
+                                                        move |_| {
+                                                            is_muted.set(true);
+                                                            spawn(async move {
+                                                                let _ = document::eval(&format!(
+                                                                    "let a = document.getElementById('theatre-alt-audio'); \
+                                                                     if (window.__fastmojo_player && window.__fastmojo_player.syncAltAudio) {{ \
+                                                                         window.__fastmojo_player.syncAltAudio(!!(a && a.getAttribute('src')), true, {vol_pct}); \
+                                                                     }} else {{ \
+                                                                         let v = document.querySelector('.player-video'); if (v) v.muted = true; \
+                                                                     }}"
+                                                                ));
+                                                            });
+                                                        }
                                                     },
                                                 }
                                                 span { class: "mx-sub-filename", "Disable (Mute Audio)" }
                                             }
+                                        }
+                                    }
+                                } else {
+                                    div { class: "transfer-alert info",
+                                        span { "No ffprobe tracks found for this browser stream (common on Android APK or temporary blob URLs). " }
+                                        button {
+                                            class: "button primary sm",
+                                            r#type: "button",
+                                            style: "margin-top: 6px;",
+                                            onclick: move |_| {
+                                                drawer.set(None);
+                                                spawn(async move {
+                                                    let mut ev = document::eval(
+                                                        "try { \
+                                                            const v = document.querySelector('.player-video'); \
+                                                            const rawSrc = v ? (v.currentSrc || v.src || '') : ''; \
+                                                            const pos = v ? (v.currentTime || 0) : 0; \
+                                                            const msg = JSON.stringify({ type: 'native_player_open', url: rawSrc, positionSec: pos }); \
+                                                            if (window.FastMojoNative && rawSrc) { if (v) v.pause(); window.FastMojoNative.postMessage(msg); dioxus.send('OK'); return; } \
+                                                            if (window.ipc && window.ipc.postMessage && rawSrc) { if (v) v.pause(); window.ipc.postMessage(msg); dioxus.send('OK'); return; } \
+                                                            dioxus.send('WEB'); \
+                                                        } catch (_) { dioxus.send('ERR'); }"
+                                                    );
+                                                    if let Ok("OK") = ev.recv::<String>().await.as_deref() {
+                                                        toast.success("Launched Native Player");
+                                                    } else {
+                                                        toast.info("Open video via Play Local / Folders in the app or use the Native button");
+                                                    }
+                                                });
+                                            },
+                                            "Open in Native Player (ExoPlayer / libmpv)"
                                         }
                                     }
                                 }
@@ -6448,10 +6643,7 @@ fn MediaPlayerModal(
                                                     match api.patch_settings(&patch).await {
                                                         Ok(_) => {
                                                             if let Some(idx) = matched {
-                                                                let mut ev = document::eval("let v = document.querySelector('.player-video'); dioxus.send(v ? v.currentTime : 0);");
-                                                                if let Ok(t) = ev.recv::<f64>().await {
-                                                                    resume_time_after_switch.set(Some(t));
-                                                                }
+                                                                is_muted.set(false);
                                                                 selected_audio_track.set(Some(idx));
                                                             }
                                                             let msg = if lang_val.is_empty() {

@@ -1,4 +1,5 @@
 mod convert;
+mod files;
 mod home;
 mod media;
 mod not_found;
@@ -11,6 +12,7 @@ mod vault;
 mod watch_party;
 
 pub use convert::Convert;
+pub use files::Files;
 pub use home::Home;
 pub use media::Media;
 pub use not_found::{LostAtSeaView, NotFound};

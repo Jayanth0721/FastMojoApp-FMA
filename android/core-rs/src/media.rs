@@ -684,6 +684,102 @@ where
     Ok(cached)
 }
 
+#[derive(Debug, Deserialize)]
+pub struct AudioStreamQuery {
+    pub track: Option<usize>,
+}
+
+fn run_ffmpeg_audio_only_m4a(
+    file_path: &Path,
+    tmp_out: &Path,
+    audio_track: usize,
+) -> Result<(), (StatusCode, &'static str)> {
+    let Some(ffmpeg_bin) = locate_binary("ffmpeg") else {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "ffmpeg is required to switch audio tracks",
+        ));
+    };
+
+    let mut cmd = Command::new(ffmpeg_bin);
+    hide_console_window(&mut cmd);
+    let output = cmd
+        .arg("-y")
+        .arg("-i")
+        .arg(file_path)
+        .args(["-vn", "-sn", "-dn", "-map"])
+        .arg(format!("0:a:{audio_track}"))
+        .args([
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-movflags",
+            "+faststart",
+            "-f",
+            "mp4",
+        ])
+        .arg(tmp_out)
+        .output();
+
+    if !output.map(|o| o.status.success()).unwrap_or(false) {
+        return Err((StatusCode::BAD_REQUEST, "Unable to select requested audio track"));
+    }
+    Ok(())
+}
+
+fn ensure_audio_only_m4a_sync(
+    uploads_dir: &Path,
+    file_path: &Path,
+    audio_track: usize,
+) -> Result<PathBuf, (StatusCode, &'static str)> {
+    let src_meta = std::fs::metadata(file_path)
+        .map_err(|_| (StatusCode::NOT_FOUND, "Media file not found"))?;
+    let cache_dir = uploads_dir.join(".track_cache");
+    std::fs::create_dir_all(&cache_dir)
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Failed creating track cache"))?;
+    let cache_name = format!(
+        "aud.{}",
+        track_cache_filename(file_path, &src_meta, audio_track).replace(".mp4", ".m4a")
+    );
+    let cached = cache_dir.join(&cache_name);
+    if is_valid_cached_track(&cached) {
+        return Ok(cached);
+    }
+
+    let lock_key = cached.to_string_lossy().into_owned();
+    let per_key_mutex = acquire_track_remux_lock(&lock_key)?;
+    let _remux_guard = per_key_mutex
+        .lock()
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Track lock poisoned"))?;
+    if is_valid_cached_track(&cached) {
+        return Ok(cached);
+    }
+
+    let seq = TRACK_CACHE_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = cache_dir.join(format!(
+        ".{cache_name}.{}.{}.tmp.m4a",
+        std::process::id(),
+        seq
+    ));
+    if let Err(err) = run_ffmpeg_audio_only_m4a(file_path, &tmp_path, audio_track) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if !is_valid_cached_track(&tmp_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err((StatusCode::BAD_REQUEST, "Unable to select requested audio track"));
+    }
+    if std::fs::rename(&tmp_path, &cached).is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed finalizing audio cache",
+        ));
+    }
+    Ok(cached)
+}
+
 fn ensure_audio_track_mp4_sync(
     uploads_dir: &Path,
     file_path: &Path,
@@ -862,6 +958,99 @@ pub async fn list_media(State(state): State<AppState>) -> Response {
     .unwrap_or_else(|_| json!({ "video": [], "audio": [], "image": [] }));
 
     Json(payload).into_response()
+}
+
+/// Extracts and streams only one embedded audio track (`.m4a`) from an uploaded file
+/// (`GET /api/media/audio-stream/{filename}?track=N`). Fast even on 10GB MKVs.
+pub async fn stream_media_audio_only(
+    State(state): State<AppState>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    AxumPath(filename): AxumPath<String>,
+    Query(query): Query<ServeMediaQuery>,
+    Query(audio_q): Query<AudioStreamQuery>,
+) -> Response {
+    if !state.is_lan_full_access() {
+        let is_loopback =
+            matches!(connect_info, Some(Extension(ConnectInfo(addr))) if addr.ip().is_loopback());
+        if !is_loopback {
+            let vtok = extract_viewer_token_with_query(&headers, query.ptk.as_deref());
+            if !state.inner.parties.is_file_authorized_for_remote(
+                &filename,
+                vtok.as_deref(),
+                query.party.as_deref(),
+            ) {
+                return json_error(StatusCode::FORBIDDEN, "Unauthorized stream access");
+            }
+        }
+    }
+    let clean_name = match safe_filename(&filename) {
+        Ok(n) => n,
+        Err(status) => return json_error(status, "Invalid filename"),
+    };
+    let uploads_dir = match state.inner.dirs.read() {
+        Ok(d) => d.uploads.clone(),
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Workspace lock poisoned"),
+    };
+    let file_path = match safe_resolve(&uploads_dir, &clean_name) {
+        Ok(p) => p,
+        Err(status) => return json_error(status, "Invalid media path"),
+    };
+    if !tokio::fs::metadata(&file_path)
+        .await
+        .map(|m| m.is_file())
+        .unwrap_or(false)
+    {
+        return json_error(StatusCode::NOT_FOUND, "File not found");
+    }
+    let track_idx = audio_q.track.unwrap_or(0);
+    let m4a = match tokio::task::spawn_blocking(move || {
+        ensure_audio_only_m4a_sync(&uploads_dir, &file_path, track_idx)
+    })
+    .await
+    {
+        Ok(Ok(p)) => p,
+        Ok(Err((st, msg))) => return json_error(st, msg),
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Audio track worker failed"),
+    };
+    serve_path_with_ranges(&m4a, "audio/mp4", &headers).await
+}
+
+/// Extracts and streams only one embedded audio track (`.m4a`) from an indexed local item
+/// (`GET /api/media/local-audio-stream/{item_id}?track=N`).
+pub async fn stream_local_audio_only(
+    State(state): State<AppState>,
+    AxumPath(item_id): AxumPath<String>,
+    Query(query): Query<AudioStreamQuery>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_valid_local_item_id(&item_id) {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid media item id");
+    }
+    let entry = state
+        .inner
+        .local_fs_items
+        .read()
+        .ok()
+        .and_then(|g| g.get(&item_id).cloned());
+    let Some((file_path, _)) = entry.filter(|(p, _)| p.is_file()) else {
+        return json_error(StatusCode::NOT_FOUND, "Local media item not indexed");
+    };
+    let uploads_dir = match state.inner.dirs.read() {
+        Ok(d) => d.uploads.clone(),
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Workspace lock poisoned"),
+    };
+    let track_idx = query.track.unwrap_or(0);
+    let m4a = match tokio::task::spawn_blocking(move || {
+        ensure_audio_only_m4a_sync(&uploads_dir, &file_path, track_idx)
+    })
+    .await
+    {
+        Ok(Ok(p)) => p,
+        Ok(Err((st, msg))) => return json_error(st, msg),
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Audio track worker failed"),
+    };
+    serve_path_with_ranges(&m4a, "audio/mp4", &headers).await
 }
 
 /// Streams a media file with HTTP `206` byte-range seek and LAN privacy enforcement (`GET /uploads/{filename}`).

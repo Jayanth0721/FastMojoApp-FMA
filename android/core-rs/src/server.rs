@@ -51,6 +51,7 @@ async fn lan_privacy_guard(
                     && path != "/api/transfer/create"
                     && !path.ends_with("/stop"))
                 || path.starts_with("/uploads/")
+                || path.starts_with("/api/media/audio-stream/")
                 || path.starts_with("/assets/")
                 || path.starts_with("/static/")
                 || path.starts_with("/wasm/")
@@ -108,6 +109,21 @@ async fn spa_or_404(State(state): State<AppState>, req: Request) -> Response {
             } else if is_static_path {
                 return (StatusCode::BAD_REQUEST, "Invalid asset path").into_response();
             }
+            if trimmed == "assets/logo.jpeg" || trimmed == "logo.jpeg" {
+                let assets_dir = dir.join("assets");
+                if let Ok(mut entries) = tokio::fs::read_dir(&assets_dir).await {
+                    while let Ok(Some(entry)) = entries.next_entry().await {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        if name.starts_with("logo") && name.ends_with(".jpeg") {
+                            if let Ok(file) = tokio::fs::File::open(entry.path()).await {
+                                let stream = ReaderStream::new(file);
+                                return ([(header::CONTENT_TYPE, "image/jpeg")], Body::from_stream(stream))
+                                    .into_response();
+                            }
+                        }
+                    }
+                }
+            }
             if is_static_path {
                 return (StatusCode::NOT_FOUND, "Asset not found").into_response();
             }
@@ -127,7 +143,7 @@ async fn spa_or_404(State(state): State<AppState>, req: Request) -> Response {
 }
 
 fn inject_boot_bg(html: String) -> String {
-    const BOOT_STYLE: &str = "<style id=\"fma-boot-bg\">html,body{background:#0B0F19;color:#F8FAFC;margin:0;height:100%}#fma-boot-splash{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#0B0F19;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}#fma-boot-splash .fma-boot-logo-wrap{position:relative;width:116px;height:116px;display:flex;align-items:center;justify-content:center}#fma-boot-splash .fma-boot-logo-wrap::before{content:'';position:absolute;inset:-14px;border-radius:36px;background:radial-gradient(circle,rgba(99,102,241,.38) 0%,rgba(99,102,241,0) 70%);animation:fmaLogoGlow 1.9s ease-in-out infinite}#fma-boot-splash img{position:relative;width:112px;height:112px;border-radius:26px;object-fit:cover;box-shadow:0 14px 40px rgba(0,0,0,.55)}#fma-boot-splash .fma-boot-title{font-size:20px;font-weight:700;letter-spacing:-.02em;color:#F8FAFC}#fma-boot-splash .fma-boot-sub{font-size:13px;color:#94A3B8}@keyframes fmaLogoGlow{0%,100%{transform:scale(.94);opacity:.55}50%{transform:scale(1.06);opacity:1}}@media (prefers-reduced-motion:reduce){#fma-boot-splash .fma-boot-logo-wrap::before{animation:none;opacity:.6}}</style>";
+    const BOOT_STYLE: &str = "<style id=\"fma-boot-bg\">html,body{background:#0B0F19;color:#F8FAFC;margin:0;height:100%}#fma-boot-splash{position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#0B0F19;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}#fma-boot-splash .fma-boot-logo-wrap{position:relative;width:116px;height:116px;display:flex;align-items:center;justify-content:center}#fma-boot-splash .fma-boot-logo-wrap::before{content:'';position:absolute;inset:-14px;border-radius:36px;background:radial-gradient(circle,rgba(99,102,241,.38) 0%,rgba(99,102,241,0) 70%);animation:fmaLogoGlow 1.9s ease-in-out infinite}#fma-boot-splash img{position:relative;width:112px;height:112px;border-radius:26px;object-fit:cover;box-shadow:0 14px 40px rgba(0,0,0,.55)}#fma-boot-splash .fma-boot-title{font-size:20px;font-weight:700;letter-spacing:-.02em;color:#F8FAFC}#fma-boot-splash .fma-boot-sub{font-size:13px;color:#94A3B8}@keyframes fmaLogoGlow{0%,100%{transform:scale(.94);opacity:.55}50%{transform:scale(1.06);opacity:1}}@media (prefers-reduced-motion:reduce){#fma-boot-splash .fma-boot-logo-wrap::before{animation:none;opacity:.6}}</style>";
     const BOOT_CHIME: &str = "<script id=\"fma-boot-chime\">(function(){try{if(localStorage.getItem('fma_boot_sound')==='0')return;if(sessionStorage.getItem('fma_boot_chime_played')==='1')return;var Ctx=window.AudioContext||window.webkitAudioContext;if(!Ctx)return;var ctx=new Ctx();var now=ctx.currentTime+0.02;[523.25,659.25,783.99].forEach(function(freq,i){var osc=ctx.createOscillator();var g=ctx.createGain();osc.type='sine';osc.frequency.setValueAtTime(freq,now+i*0.09);g.gain.setValueAtTime(0.0001,now+i*0.09);g.gain.exponentialRampToValueAtTime(0.045,now+i*0.09+0.035);g.gain.exponentialRampToValueAtTime(0.0001,now+i*0.09+0.55);osc.connect(g);g.connect(ctx.destination);osc.start(now+i*0.09);osc.stop(now+i*0.09+0.6)});if(ctx.state==='running'){sessionStorage.setItem('fma_boot_chime_played','1');}else if(ctx.resume){ctx.resume().then(function(){if(ctx.state==='running')sessionStorage.setItem('fma_boot_chime_played','1');}).catch(function(){});}}catch(_){}})();</script>";
     if html.contains("id=\"fma-boot-bg\"") {
         return html;
@@ -142,7 +158,7 @@ fn inject_boot_bg(html: String) -> String {
         html
     };
     if let Some(pos) = out.find("<div id=\"main\"></div>") {
-        const MARKUP: &str = "<div id=\"main\"><div id=\"fma-boot-splash\" role=\"img\" aria-label=\"FastMojoApp\"><div class=\"fma-boot-logo-wrap\"><img src=\"/assets/logo.jpeg\" alt=\"FastMojoApp\"></div><div class=\"fma-boot-title\">FastMojoApp</div><div class=\"fma-boot-sub\">Media &middot; Converter &middot; Vault</div></div></div>";
+        const MARKUP: &str = "<div id=\"main\"></div><div id=\"fma-boot-splash\" role=\"img\" aria-label=\"FastMojoApp\"><div class=\"fma-boot-logo-wrap\"><img src=\"/assets/logo.jpeg\" alt=\"FastMojoApp\"></div><div class=\"fma-boot-title\">FastMojoApp</div><div class=\"fma-boot-sub\">Media &middot; Converter &middot; Vault</div></div>";
         let mut s = String::with_capacity(out.len() + MARKUP.len() + BOOT_CHIME.len());
         s.push_str(&out[..pos]);
         s.push_str(MARKUP);
@@ -209,9 +225,11 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/media/local-item/{item_id}", get(media::get_local_media_item))
         .route("/api/media/local-tracks/{item_id}", get(media::get_local_media_tracks))
         .route("/api/media/local-subtitles/{item_id}", get(media::get_local_media_subtitles))
+        .route("/api/media/local-audio-stream/{item_id}", get(media::stream_local_audio_only))
         .route("/api/media/local-stream/{item_id}", get(media::stream_local_media))
         .route("/api/media/tracks/{filename}", get(media::get_media_tracks))
         .route("/api/media/subtitles/{filename}", get(media::get_media_subtitles))
+        .route("/api/media/audio-stream/{filename}", get(media::stream_media_audio_only))
         .route("/uploads/{filename}", get(media::serve_media))
         .route("/api/media/delete/{filename}", delete(media::delete_media))
         .route("/api/media/rename/{old_name}", post(media::rename_media))

@@ -9,7 +9,7 @@ on:
       tag:
         description: "Release tag (used when triggered manually)"
         required: true
-        default: "v3.2.4.51"
+        default: "v3.2.4.52"
 
 permissions:
   contents: write
@@ -59,6 +59,7 @@ jobs:
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "frontend\dist\public"
           New-Item -ItemType Directory -Force -Path "frontend\dist\public" | Out-Null
           Copy-Item -Recurse -Force "frontend\target\dx\fastmojo-ui\release\web\public\*" "frontend\dist\public\"
+          Copy-Item -Force "frontend\assets\logo.jpeg" "frontend\dist\public\assets\logo.jpeg"
           Copy-Item -Force "LICENSE", "THIRD_PARTY_NOTICES.md" "frontend\dist\public\"
 
       - name: Run Backend Unit Tests
@@ -152,8 +153,9 @@ jobs:
           Copy-Item -Force "target\release\FastMojoApp.exe" "dist\FastMojoApp\FastMojoApp.exe"
           Copy-Item -Force ".tools\pdfium\bin\pdfium.dll" "dist\FastMojoApp\pdfium.dll"
           Copy-Item -Recurse -Force "frontend\target\dx\fastmojo-ui\release\web\public\*" "dist\FastMojoApp\frontend\dist\public\"
+          Copy-Item -Force "frontend\assets\logo.jpeg" "dist\FastMojoApp\frontend\dist\public\assets\logo.jpeg"
           Copy-Item -Force "backend\services\_win_ocr.ps1" "dist\FastMojoApp\_win_ocr.ps1"
-          Copy-Item -Force "LICENSE", "THIRD_PARTY_NOTICES.md" "dist\FastMojoApp\"
+          Copy-Item -Force "LICENSE", "THIRD_PARTY_NOTICES.md", "FastMojoApp logo.jpeg" "dist\FastMojoApp\"
           foreach ($tool in @("ffmpeg.exe", "ffprobe.exe")) {
             $cmd = Get-Command $tool -ErrorAction SilentlyContinue
             if ($cmd -and (Test-Path $cmd.Source)) {
@@ -290,6 +292,7 @@ jobs:
           rm -rf android/app/src/main/assets/web
           mkdir -p android/app/src/main/assets/web
           cp -r frontend/target/dx/fastmojo-ui/release/web/public/* android/app/src/main/assets/web/
+          cp frontend/assets/logo.jpeg android/app/src/main/assets/web/assets/logo.jpeg
           cp LICENSE THIRD_PARTY_NOTICES.md android/app/src/main/assets/web/
           test -f android/app/src/main/assets/web/index.html
 

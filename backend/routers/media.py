@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from backend.services.media import (
     add_local_media_root,
+    build_audio_stream_response,
     build_media_response,
     delete_media_file,
     extract_local_subtitle_webvtt,
@@ -23,6 +24,7 @@ from backend.services.media import (
     probe_subtitle_tracks,
     rename_media_file,
     save_uploaded_media,
+    stream_local_audio_only,
     stream_local_media_item,
     trim_media_clip,
 )
@@ -148,6 +150,13 @@ def api_get_local_media_subtitles(item_id: str, request: Request, track: int = 0
     return Response(content=vtt, media_type="text/vtt; charset=utf-8")
 
 
+@router.get("/api/media/local-audio-stream/{item_id}")
+def api_stream_local_audio_only(item_id: str, request: Request, track: int = 0):
+    if _is_remote_locked(request):
+        raise HTTPException(status_code=403, detail="Local media audio is only accessible on this device.")
+    return stream_local_audio_only(item_id, request, audio_track=track)
+
+
 @router.get("/api/media/local-stream/{item_id}")
 def api_stream_local_media_item(
     item_id: str,
@@ -174,6 +183,20 @@ def get_media_tracks(filename: str) -> dict:
 def get_media_subtitles(filename: str, track: int = 0) -> Response:
     vtt = extract_subtitle_webvtt(filename, track)
     return Response(content=vtt, media_type="text/vtt; charset=utf-8")
+
+
+@router.get("/api/media/audio-stream/{filename}")
+def serve_media_audio_only(filename: str, request: Request, track: int = 0):
+    if _is_remote_locked(request):
+        vtok = (
+            request.cookies.get(PARTY_COOKIE_NAME)
+            or request.headers.get("x-party-token")
+            or request.query_params.get("ptk")
+        )
+        pid = request.query_params.get("party")
+        if not is_file_authorized_for_remote(filename, viewer_token=vtok, party_id=pid):
+            raise HTTPException(status_code=403, detail="Unauthorized stream access")
+    return build_audio_stream_response(filename, request, audio_track=track)
 
 
 @router.get("/uploads/{filename}")

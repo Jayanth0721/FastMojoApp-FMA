@@ -16,11 +16,12 @@ from backend.config import (
     safe_resolve,
 )
 from backend.routers import cloud, convert, media, pdf, system, transfer, vault
+from backend.routers.system import APP_VERSION
 from backend.services.storage_db import get_settings
 
 ensure_directories()
 
-app = FastAPI(title="FastMojoApp", version="3.2.3.1")
+app = FastAPI(title="FastMojoApp", version=APP_VERSION)
 
 app.add_middleware(
     CORSMiddleware,
@@ -45,7 +46,7 @@ async def desktop_lan_stream_guard(request: Request, call_next):
             if path in ("/health", "/api/health"):
                 return JSONResponse({
                     "status": "ok",
-                    "version": "3.2.3.1",
+                    "version": APP_VERSION,
                     "lan_locked": True,
                     "features": ["stream"],
                     "capabilities": {},
@@ -158,10 +159,13 @@ def serve_spa(full_path: str):
                     if hashed:
                         return FileResponse(hashed[0], media_type="text/css")
 
-            # Special case: resolve assets/logo.jpeg
+            # Special case: resolve assets/logo.jpeg (including hashed Dioxus web bundle builds)
             if full_path in ("assets/logo.jpeg", "logo.jpeg"):
+                assets_dir = DIOXUS_WEB_DIR / "assets"
+                hashed_logos = sorted(assets_dir.glob("logo*.jpeg")) if assets_dir.exists() else []
                 for logo_path in (
                     DIOXUS_WEB_DIR / "assets" / "logo.jpeg",
+                    *hashed_logos,
                     BASE_DIR / "FastMojoApp logo.jpeg",
                     BASE_DIR / "frontend" / "assets" / "logo.jpeg",
                 ):
@@ -189,7 +193,7 @@ def serve_spa(full_path: str):
 _BOOT_SPLASH_STYLE = (
     "<style id=\"fma-boot-bg\">"
     "html,body{background:#0B0F19;color:#F8FAFC;margin:0;height:100%}"
-    "#fma-boot-splash{position:fixed;inset:0;display:flex;flex-direction:column;"
+    "#fma-boot-splash{position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;"
     "align-items:center;justify-content:center;gap:14px;background:#0B0F19;"
     "font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}"
     "#fma-boot-splash .fma-boot-logo-wrap{position:relative;width:116px;height:116px;"
@@ -206,12 +210,12 @@ _BOOT_SPLASH_STYLE = (
     "</style>"
 )
 _BOOT_SPLASH_MARKUP = (
-    "<div id=\"main\">"
+    "<div id=\"main\"></div>"
     "<div id=\"fma-boot-splash\" role=\"img\" aria-label=\"FastMojoApp\">"
     "<div class=\"fma-boot-logo-wrap\"><img src=\"/assets/logo.jpeg\" alt=\"FastMojoApp\"></div>"
     "<div class=\"fma-boot-title\">FastMojoApp</div>"
     "<div class=\"fma-boot-sub\">Media &middot; Converter &middot; Vault</div>"
-    "</div></div>"
+    "</div>"
     "<script id=\"fma-boot-chime\">"
     "(function(){"
     "try{"

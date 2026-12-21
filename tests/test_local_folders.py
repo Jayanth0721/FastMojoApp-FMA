@@ -88,6 +88,16 @@ class TestLocalFolders(unittest.TestCase):
             self.assertEqual(r_tr.content, b"REMUXED_AUDIO_1")
             mocked_remux.assert_called_once()
 
+        aud_m4a = self.root / "aud_track0.m4a"
+        aud_m4a.write_bytes(b"M4A_TRACK_ZERO_ATMOS_CONVERTED")
+        with patch.object(media_service, "_ensure_audio_only_m4a", return_value=aud_m4a) as mocked_aud:
+            r_a0 = self.client.get(f"/api/media/local-audio-stream/{item_id}?track=0")
+            self.assertEqual(r_a0.status_code, 200)
+            self.assertEqual(r_a0.content, b"M4A_TRACK_ZERO_ATMOS_CONVERTED")
+            mocked_aud.assert_called_once()
+
+        self.assertEqual(self.client.get("/api/media/local-audio-stream/bad").status_code, 400)
+
         # No-arg launch stays on Home
         home_url, _home_title = desktop.resolve_initial_launch(8123, [])
         self.assertEqual(home_url, "http://127.0.0.1:8123/")

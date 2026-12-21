@@ -93,6 +93,13 @@ impl ApiClient {
         ))
     }
 
+    pub fn media_audio_stream_url(&self, filename: &str, track_idx: usize) -> String {
+        self.url(&format!(
+            "/api/media/audio-stream/{}?track={track_idx}",
+            encode_uri_component(filename)
+        ))
+    }
+
     pub fn convert_download_url(&self, filename: &str) -> String {
         self.url(&format!(
             "/api/convert/download/{}",
@@ -2021,6 +2028,13 @@ impl ApiClient {
     pub fn local_subtitle_vtt_url(&self, item_id: &str, sub_idx: usize) -> String {
         self.url(&format!(
             "/api/media/local-subtitles/{}?track={sub_idx}",
+            encode_uri_component(item_id)
+        ))
+    }
+
+    pub fn local_audio_stream_url(&self, item_id: &str, track_idx: usize) -> String {
+        self.url(&format!(
+            "/api/media/local-audio-stream/{}?track={track_idx}",
             encode_uri_component(item_id)
         ))
     }

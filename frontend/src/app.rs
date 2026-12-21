@@ -9,7 +9,7 @@ use crate::components::update_modal::{
     UPDATE_SKIPPED_VERSION_KEY,
 };
 use crate::pages::{
-    Convert, Home, LostAtSeaView, Media, MoviePartyView, NotFound, Settings, TransferView,
+    Convert, Files, Home, LostAtSeaView, Media, MoviePartyView, NotFound, Settings, TransferView,
     Tutorial, Vault, WatchStream,
 };
 
@@ -50,6 +50,7 @@ pub struct UpdateState {
 pub struct PendingHandoff {
     pub media_filename: Option<String>,
     pub open_media_manager: bool,
+    pub open_local_item_id: Option<String>,
     pub vault_note_title: Option<String>,
     pub vault_note_body: Option<String>,
     pub vault_open_path: Option<String>,
@@ -67,6 +68,8 @@ pub enum Route {
     Home {},
     #[route("/media")]
     Media {},
+    #[route("/files")]
+    Files {},
     #[route("/convert")]
     Convert {},
     #[route("/vault")]
@@ -242,6 +245,8 @@ pub fn App() -> Element {
                 "(function(){ \
                     var s = document.getElementById('fma-boot-splash'); \
                     if (s) s.remove(); \
+                    var bg = document.getElementById('fma-boot-bg'); \
+                    if (bg) bg.remove(); \
                     if (!window.FastMojoNative) return; \
                     if (window.__fmaReadySent) return; \
                     const notify = () => { \

@@ -32,11 +32,11 @@ fn resolve_web_dir(base_dir: &PathBuf) -> Option<PathBuf> {
 }
 
 fn main() {
-    // Allow the soft synthesized startup chime to play on cold boot in WebView2.
+    // Allow the soft synthesized startup chime and multi-track WebView audio in WebView2.
     if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
         std::env::set_var(
             "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-            "--autoplay-policy=no-user-gesture-required",
+            "--autoplay-policy=no-user-gesture-required --enable-blink-features=AudioVideoTracks",
         );
     }
 

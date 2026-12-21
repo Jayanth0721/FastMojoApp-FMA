@@ -304,8 +304,13 @@ pub fn MusicPlayerOverlay() -> Element {
                 "(async function(){{ \
                     try {{ \
                         const a = document.getElementById('fma-global-audio'); \
-                        if (a) {{ a.load(); a.play().catch(()=>{{}}); }} \
-                        const r = await fetch({u_json}, {{ headers: {{ Range: 'bytes=0-262143' }} }}); \
+                        const targetUrl = {u_json}; \
+                        if (a) {{ \
+                            if (a.getAttribute('src') !== targetUrl) a.setAttribute('src', targetUrl); \
+                            a.load(); \
+                            a.play().catch(()=>{{}}); \
+                        }} \
+                        const r = await fetch(targetUrl, {{ headers: {{ Range: 'bytes=0-1572863' }} }}); \
                         if (!r.ok) {{ dioxus.send(''); return; }} \
                         const buf = new Uint8Array(await r.arrayBuffer()); \
                         let imgBlob = null; \
@@ -403,8 +408,19 @@ pub fn MusicPlayerOverlay() -> Element {
                 }
             },
             onerror: move |_| {
-                state.playing.set(false);
-                toast.error("Unable to play audio track");
+                spawn(async move {
+                    let mut ev = document::eval(
+                        "const a = document.getElementById('fma-global-audio'); \
+                         if (!a || !a.error || a.error.code === 1 || !a.getAttribute('src')) { dioxus.send('IGNORE'); } \
+                         else { dioxus.send('ERR'); }"
+                    );
+                    if let Ok(kind) = ev.recv::<String>().await {
+                        if kind == "ERR" {
+                            state.playing.set(false);
+                            toast.error("Unable to play audio track");
+                        }
+                    }
+                });
             },
         }
 
