@@ -2,6 +2,11 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.0]
+
+### Versioning
+- **Reset to SemVer `0.x` (`v0.9.0`):** Standardized pre-1.0 semantic versioning ahead of `v1.0.0` (Windows SignPath signing & Android release keystore). Equivalent feature set to legacy `v3.2.4.55`; Android `versionCode` incremented to `32456` so existing APK installs can upgrade smoothly.
+
 ## [v3.2.4.55]
 
 ### Improved & Simplified
