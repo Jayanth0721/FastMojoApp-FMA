@@ -1558,6 +1558,39 @@ pub fn Media() -> Element {
                                         value: "{local_browser_query}",
                                         oninput: move |e| local_browser_query.set(e.value()),
                                     }
+                                    button {
+                                        class: "lf-browse-chip",
+                                        r#type: "button",
+                                        title: "Add any drive or folder to Folders",
+                                        onclick: {
+                                            let api = api.clone();
+                                            move |_| {
+                                                let api = api.clone();
+                                                local_folders_loading.set(true);
+                                                spawn(async move {
+                                                    match api.pick_folder().await {
+                                                        Ok(picked) if picked.success && !picked.cancelled && !picked.path.trim().is_empty() => {
+                                                            match api.add_local_media_root(picked.path.trim()).await {
+                                                                Ok(res) => {
+                                                                    local_folders.set(res.folders);
+                                                                    local_folders_supported.set(res.supported);
+                                                                    toast.success("Folder added to library");
+                                                                }
+                                                                Err(err) => toast.error(err),
+                                                            }
+                                                        }
+                                                        Ok(picked) if !picked.cancelled => {
+                                                            toast.error(picked.error.unwrap_or_else(|| "Folder picker unavailable".to_string()));
+                                                        }
+                                                        Ok(_) => {}
+                                                        Err(err) => toast.error(err),
+                                                    }
+                                                    local_folders_loading.set(false);
+                                                });
+                                            }
+                                        },
+                                        "+ Add Folder"
+                                    }
                                     label {
                                         class: "lf-browse-chip",
                                         r#for: "local-video-player-input",
