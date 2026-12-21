@@ -57,7 +57,7 @@ def _has_local_ocr() -> bool:
     return bool(shutil.which("tesseract") or (sys.platform == "win32" and WIN_OCR_SCRIPT.exists()))
 
 
-APP_VERSION = "3.2.4.52"
+APP_VERSION = "3.2.4.53"
 GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/Jayanth0721/FastMojoApp-FMA/releases/latest"
 GITHUB_LATEST_RELEASE_PAGE = "https://github.com/Jayanth0721/FastMojoApp-FMA/releases/latest"
 
@@ -256,6 +256,41 @@ def pick_system_file() -> dict:
         return {"success": True, "cancelled": False, "item": item}
     except Exception as exc:
         return {"success": False, "cancelled": True, "item": None, "error": str(exc)}
+
+
+@router.post("/api/system/pick-files")
+def pick_system_files() -> dict:
+    """Open native OS multi-select media file picker and register every file cleanly."""
+    from backend.services.media import register_direct_local_file
+
+    if sys.platform == "win32":
+        ps_script = (
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "$d = New-Object System.Windows.Forms.OpenFileDialog; "
+            "$d.Title = 'Add Media Files to Local Library (0 Upload)'; "
+            "$d.Multiselect = $true; "
+            "$d.Filter = 'Media Files|*.mp4;*.mkv;*.avi;*.mov;*.webm;*.flv;*.wmv;*.m4v;*.mp3;*.wav;*.flac;*.ogg;*.m4a;*.mp4a;*.aac;*.wma;*.jpg;*.jpeg;*.png;*.webp|All Files|*.*'; "
+            "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $d.FileNames | ForEach-Object { Write-Output $_ } }"
+        )
+        cmd = ["powershell", "-NoProfile", "-STA", "-Command", ps_script]
+    else:
+        return {"success": False, "cancelled": True, "items": [], "error": "Unsupported on this OS"}
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+            **cfg.hidden_subprocess_kwargs(),
+        )
+        paths = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+        if not paths:
+            return {"success": True, "cancelled": True, "items": []}
+        items = [it for p in paths if (it := register_direct_local_file(p)) is not None]
+        return {"success": True, "cancelled": False, "items": items}
+    except Exception as exc:
+        return {"success": False, "cancelled": True, "items": [], "error": str(exc)}
 
 
 @router.get("/api/settings")

@@ -29,12 +29,35 @@ if (-not (Test-Path $py)) {
     --collect-submodules backend `
     desktop.py
 
-# 3. Bundle ffmpeg/ffprobe alongside FastMojoApp.exe if installed on PATH
-foreach ($tool in @("ffmpeg.exe", "ffprobe.exe")) {
-    $cmd = Get-Command $tool -ErrorAction SilentlyContinue
-    if ($cmd -and (Test-Path $cmd.Source)) {
-        Copy-Item -Force $cmd.Source "dist\FastMojoApp\$tool"
+# 3. Bundle REAL ffmpeg/ffprobe (>5 MB; never copy 20 KB Chocolatey shim stubs!) alongside FastMojoApp.exe
+function Resolve-RealFfmpegTool($toolName) {
+    $candidates = @()
+    foreach ($libRoot in @("$env:ChocolateyInstall\lib\ffmpeg", "C:\ProgramData\chocolatey\lib\ffmpeg")) {
+        if ($libRoot -and (Test-Path $libRoot)) {
+            $candidates += Get-ChildItem -Path $libRoot -Recurse -Filter $toolName -File -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
+        }
     }
+    $cmds = Get-Command $toolName -All -ErrorAction SilentlyContinue
+    foreach ($c in $cmds) {
+        if ($c.Source -and (Test-Path $c.Source)) {
+            $candidates += $c.Source
+        }
+    }
+    foreach ($path in ($candidates | Select-Object -Unique)) {
+        if ((Test-Path $path) -and ((Get-Item $path).Length -gt 5MB)) {
+            return $path
+        }
+    }
+    return $null
+}
+
+foreach ($tool in @("ffmpeg.exe", "ffprobe.exe")) {
+    $realPath = Resolve-RealFfmpegTool $tool
+    if (-not $realPath) {
+        throw "Real non-shim $tool (>5 MB) not found! Refusing to bundle a Chocolatey shim stub."
+    }
+    Copy-Item -Force $realPath "dist\FastMojoApp\$tool"
+    Write-Host ("Bundled real {0} ({1:N1} MB): {2}" -f $tool, ((Get-Item "dist\FastMojoApp\$tool").Length / 1MB), $realPath)
 }
 
 # 4. Bundle license, logo asset, and third-party notices alongside FastMojoApp.exe

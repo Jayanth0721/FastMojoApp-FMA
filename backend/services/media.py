@@ -451,9 +451,9 @@ def _ensure_audio_only_m4a(file_path: Path, audio_track: int) -> Path:
     cache_dir.mkdir(parents=True, exist_ok=True)
     st = file_path.stat()
     key = hashlib.sha256(
-        f"{file_path.resolve()}|{st.st_size}|{st.st_mtime_ns}|aud|{audio_track}".encode("utf-8", errors="ignore")
+        f"{file_path.resolve()}|{st.st_size}|{st.st_mtime_ns}|aud|ac2|{audio_track}".encode("utf-8", errors="ignore")
     ).hexdigest()[:16]
-    cached = cache_dir / f"{key}.aud{audio_track}.m4a"
+    cached = cache_dir / f"{key}.aud{audio_track}.ac2.m4a"
     if cached.exists() and cached.stat().st_size > 0:
         return cached
 
@@ -474,6 +474,8 @@ def _ensure_audio_only_m4a(file_path: Path, audio_track: int) -> Path:
         f"0:a:{audio_track}",
         "-c:a",
         "aac",
+        "-ac",
+        "2",
         "-b:a",
         "192k",
         "-movflags",
@@ -531,6 +533,8 @@ def _ensure_audio_track_mp4(file_path: Path, audio_track: int) -> Path:
         "copy",
         "-c:a",
         "aac",
+        "-ac",
+        "2",
         "-b:a",
         "192k",
         "-movflags",

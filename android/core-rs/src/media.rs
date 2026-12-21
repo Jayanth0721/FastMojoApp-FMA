@@ -370,139 +370,394 @@ fn probe_video_meta_sync(ffprobe_bin: &Path, file_path: &Path) -> Value {
 }
 
 fn probe_audio_tracks_sync(file_path: &Path) -> Vec<Value> {
-    let Some(ffprobe_bin) = locate_binary("ffprobe") else {
-        return Vec::new();
-    };
-    let mut cmd = Command::new(ffprobe_bin);
-    cmd.args([
-        "-v",
-        "error",
-        "-select_streams",
-        "a",
-        "-show_entries",
-        "stream=index,codec_name,channels,bit_rate:stream_tags=language,title",
-        "-of",
-        "json",
-    ])
-    .arg(file_path);
-    let Some(output) = run_command_with_timeout(&mut cmd, FFPROBE_TIMEOUT) else {
-        return Vec::new();
-    };
-    if !output.status.success() {
-        return Vec::new();
+    if let Some(ffprobe_bin) = locate_binary("ffprobe") {
+        let mut cmd = Command::new(ffprobe_bin);
+        cmd.args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a",
+            "-show_entries",
+            "stream=index,codec_name,channels,bit_rate:stream_tags=language,title",
+            "-of",
+            "json",
+        ])
+        .arg(file_path);
+        if let Some(output) = run_command_with_timeout(&mut cmd, FFPROBE_TIMEOUT) {
+            if output.status.success() {
+                if let Ok(parsed) = serde_json::from_slice::<Value>(&output.stdout) {
+                    if let Some(streams) = parsed.get("streams").and_then(|s| s.as_array()) {
+                        return streams
+                            .iter()
+                            .enumerate()
+                            .map(|(audio_idx, st)| {
+                                let tags = st.get("tags");
+                                let lang = tags
+                                    .and_then(|t| t.get("language").or_else(|| t.get("LANGUAGE")))
+                                    .and_then(|v| v.as_str())
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or("und");
+                                let title = tags
+                                    .and_then(|t| t.get("title").or_else(|| t.get("TITLE")))
+                                    .and_then(|v| v.as_str())
+                                    .map(str::trim)
+                                    .unwrap_or("");
+                                let codec = st
+                                    .get("codec_name")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_ascii_uppercase();
+                                let channels = st.get("channels").and_then(|v| v.as_u64()).unwrap_or(0);
+                                let stream_index = st
+                                    .get("index")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(audio_idx as u64);
+                                let bit_rate = st.get("bit_rate").and_then(|v| {
+                                    v.as_str()
+                                        .and_then(|s| s.parse::<u64>().ok())
+                                        .or_else(|| v.as_u64())
+                                });
+
+                                json!({
+                                    "audio_index": audio_idx,
+                                    "stream_index": stream_index,
+                                    "language": lang,
+                                    "title": title,
+                                    "codec": codec,
+                                    "channels": channels,
+                                    "bit_rate": bit_rate,
+                                })
+                            })
+                            .collect();
+                    }
+                }
+            }
+        }
     }
-    let Ok(parsed) = serde_json::from_slice::<Value>(&output.stdout) else {
-        return Vec::new();
-    };
-    let Some(streams) = parsed.get("streams").and_then(|s| s.as_array()) else {
-        return Vec::new();
-    };
-
-    streams
-        .iter()
-        .enumerate()
-        .map(|(audio_idx, st)| {
-            let tags = st.get("tags");
-            let lang = tags
-                .and_then(|t| t.get("language").or_else(|| t.get("LANGUAGE")))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("und");
-            let title = tags
-                .and_then(|t| t.get("title").or_else(|| t.get("TITLE")))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .unwrap_or("");
-            let codec = st
-                .get("codec_name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_ascii_uppercase();
-            let channels = st.get("channels").and_then(|v| v.as_u64()).unwrap_or(0);
-            let stream_index = st
-                .get("index")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(audio_idx as u64);
-            let bit_rate = st
-                .get("bit_rate")
-                .and_then(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| v.as_u64()));
-
-            json!({
-                "audio_index": audio_idx,
-                "stream_index": stream_index,
-                "language": lang,
-                "title": title,
-                "codec": codec,
-                "channels": channels,
-                "bit_rate": bit_rate,
-            })
-        })
-        .collect()
+    probe_tracks_from_path_fallback(file_path).0
 }
 
 fn probe_subtitle_tracks_sync(file_path: &Path) -> Vec<Value> {
-    let Some(ffprobe_bin) = locate_binary("ffprobe") else {
-        return Vec::new();
-    };
-    let mut cmd = Command::new(ffprobe_bin);
-    cmd.args([
-        "-v",
-        "error",
-        "-select_streams",
-        "s",
-        "-show_entries",
-        "stream=index,codec_name:stream_tags=language,title",
-        "-of",
-        "json",
-    ])
-    .arg(file_path);
-    let Some(output) = run_command_with_timeout(&mut cmd, FFPROBE_TIMEOUT) else {
-        return Vec::new();
-    };
-    if !output.status.success() {
-        return Vec::new();
+    if let Some(ffprobe_bin) = locate_binary("ffprobe") {
+        let mut cmd = Command::new(ffprobe_bin);
+        cmd.args([
+            "-v",
+            "error",
+            "-select_streams",
+            "s",
+            "-show_entries",
+            "stream=index,codec_name:stream_tags=language,title",
+            "-of",
+            "json",
+        ])
+        .arg(file_path);
+        if let Some(output) = run_command_with_timeout(&mut cmd, FFPROBE_TIMEOUT) {
+            if output.status.success() {
+                if let Ok(parsed) = serde_json::from_slice::<Value>(&output.stdout) {
+                    if let Some(streams) = parsed.get("streams").and_then(|s| s.as_array()) {
+                        return streams
+                            .iter()
+                            .enumerate()
+                            .map(|(sub_idx, st)| {
+                                let tags = st.get("tags");
+                                let lang = tags
+                                    .and_then(|t| t.get("language").or_else(|| t.get("LANGUAGE")))
+                                    .and_then(|v| v.as_str())
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or("und");
+                                let title = tags
+                                    .and_then(|t| t.get("title").or_else(|| t.get("TITLE")))
+                                    .and_then(|v| v.as_str())
+                                    .map(str::trim)
+                                    .unwrap_or("");
+                                let codec = st
+                                    .get("codec_name")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_ascii_uppercase();
+                                let stream_index = st
+                                    .get("index")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(sub_idx as u64);
+                                json!({
+                                    "sub_index": sub_idx,
+                                    "stream_index": stream_index,
+                                    "language": lang,
+                                    "title": title,
+                                    "codec": codec,
+                                })
+                            })
+                            .collect();
+                    }
+                }
+            }
+        }
     }
-    let Ok(parsed) = serde_json::from_slice::<Value>(&output.stdout) else {
-        return Vec::new();
+    probe_tracks_from_path_fallback(file_path).1
+}
+
+fn ebml_vint_id(buf: &[u8], pos: usize) -> Option<(u32, usize)> {
+    let first = *buf.get(pos)?;
+    if first == 0 {
+        return None;
+    }
+    let len = first.leading_zeros() as usize + 1;
+    if len > 4 || pos + len > buf.len() {
+        return None;
+    }
+    let mut val = 0u32;
+    for b in &buf[pos..pos + len] {
+        val = (val << 8) | (*b as u32);
+    }
+    Some((val, pos + len))
+}
+
+fn ebml_vint_size(buf: &[u8], pos: usize) -> Option<(u64, usize)> {
+    let first = *buf.get(pos)?;
+    if first == 0 {
+        return None;
+    }
+    let len = first.leading_zeros() as usize + 1;
+    if len > 8 || pos + len > buf.len() {
+        return None;
+    }
+    let mask = if len == 8 { 0 } else { 1u8 << (8 - len) };
+    let mut val = (first & !mask) as u64;
+    let mut all_ones = (first & !mask) == (!mask & 0xFF);
+    for &b in &buf[pos + 1..pos + len] {
+        if b != 0xFF {
+            all_ones = false;
+        }
+        val = (val << 8) | (b as u64);
+    }
+    if all_ones {
+        Some((u64::MAX, pos + len))
+    } else {
+        Some((val, pos + len))
+    }
+}
+
+fn map_mkv_codec_id(codec_id: &str) -> String {
+    let up = codec_id.trim().to_ascii_uppercase();
+    if up.starts_with("A_EAC3") {
+        "EAC3".to_string()
+    } else if up.starts_with("A_AC3") {
+        "AC3".to_string()
+    } else if up.starts_with("A_DTS") {
+        "DTS".to_string()
+    } else if up.starts_with("A_TRUEHD") {
+        "TRUEHD".to_string()
+    } else if up.starts_with("A_AAC") {
+        "AAC".to_string()
+    } else if up.starts_with("A_FLAC") {
+        "FLAC".to_string()
+    } else if up.starts_with("A_OPUS") {
+        "OPUS".to_string()
+    } else if up.starts_with("A_VORBIS") {
+        "VORBIS".to_string()
+    } else if up.starts_with("A_MPEG/L3") {
+        "MP3".to_string()
+    } else if up.starts_with("S_TEXT/UTF8") {
+        "SUBRIP".to_string()
+    } else if up.starts_with("S_TEXT/ASS") || up.starts_with("S_TEXT/SSA") {
+        "ASS".to_string()
+    } else if up.starts_with("S_HDMV/PGS") {
+        "HDMV_PGS_SUBTITLE".to_string()
+    } else {
+        up.trim_start_matches("A_")
+            .trim_start_matches("S_")
+            .to_string()
+    }
+}
+
+fn parse_mkv_tracks_section(tracks_bytes: &[u8]) -> (Vec<Value>, Vec<Value>) {
+    let mut audio = Vec::new();
+    let mut subs = Vec::new();
+    let mut pos = 0usize;
+    let mut total_tracks = 0u64;
+    while pos < tracks_bytes.len() {
+        let Some((id, next)) = ebml_vint_id(tracks_bytes, pos) else {
+            break;
+        };
+        let Some((size, body_start)) = ebml_vint_size(tracks_bytes, next) else {
+            break;
+        };
+        let body_end = if size == u64::MAX {
+            tracks_bytes.len()
+        } else {
+            body_start.saturating_add(size as usize).min(tracks_bytes.len())
+        };
+        if body_end <= body_start {
+            break;
+        }
+        if id == 0xAE {
+            let entry = &tracks_bytes[body_start..body_end];
+            let mut ep = 0usize;
+            let mut track_type = 0u64;
+            let mut stream_idx = total_tracks;
+            let mut codec_id = String::new();
+            let mut lang = String::new();
+            let mut title = String::new();
+            let mut channels = 0u64;
+            while ep < entry.len() {
+                let Some((fid, fnext)) = ebml_vint_id(entry, ep) else {
+                    break;
+                };
+                let Some((fsize, fstart)) = ebml_vint_size(entry, fnext) else {
+                    break;
+                };
+                let fend = if fsize == u64::MAX {
+                    entry.len()
+                } else {
+                    fstart.saturating_add(fsize as usize).min(entry.len())
+                };
+                let fdata = &entry[fstart..fend];
+                match fid {
+                    0xD7 => {
+                        let mut v = 0u64;
+                        for &b in fdata.iter().take(8) {
+                            v = (v << 8) | (b as u64);
+                        }
+                        if v > 0 {
+                            stream_idx = v - 1;
+                        }
+                    }
+                    0x83 => {
+                        let mut v = 0u64;
+                        for &b in fdata.iter().take(8) {
+                            v = (v << 8) | (b as u64);
+                        }
+                        track_type = v;
+                    }
+                    0x86 => {
+                        codec_id = String::from_utf8_lossy(fdata)
+                            .trim_matches('\0')
+                            .to_string();
+                    }
+                    0x22B59C | 0x22B59D => {
+                        let candidate = String::from_utf8_lossy(fdata)
+                            .trim_matches('\0')
+                            .trim()
+                            .to_string();
+                        if !candidate.is_empty() && (lang.is_empty() || fid == 0x22B59D) {
+                            lang = candidate;
+                        }
+                    }
+                    0x536E => {
+                        title = String::from_utf8_lossy(fdata)
+                            .trim_matches('\0')
+                            .trim()
+                            .to_string();
+                    }
+                    0xE1 => {
+                        let mut ap = 0usize;
+                        while ap < fdata.len() {
+                            let Some((aid, anext)) = ebml_vint_id(fdata, ap) else {
+                                break;
+                            };
+                            let Some((asize, astart)) = ebml_vint_size(fdata, anext) else {
+                                break;
+                            };
+                            let aend = astart.saturating_add(asize as usize).min(fdata.len());
+                            if aid == 0x9F {
+                                let mut ch = 0u64;
+                                for &b in fdata[astart..aend].iter().take(4) {
+                                    ch = (ch << 8) | (b as u64);
+                                }
+                                channels = ch;
+                            }
+                            ap = aend.max(ap + 1);
+                        }
+                    }
+                    _ => {}
+                }
+                ep = fend.max(ep + 1);
+            }
+            if track_type == 2 {
+                let idx = audio.len();
+                audio.push(json!({
+                    "audio_index": idx,
+                    "stream_index": stream_idx,
+                    "language": if lang.is_empty() { "und" } else { lang.as_str() },
+                    "title": title,
+                    "codec": map_mkv_codec_id(&codec_id),
+                    "channels": channels,
+                    "bit_rate": Value::Null,
+                }));
+            } else if track_type == 17 {
+                let idx = subs.len();
+                subs.push(json!({
+                    "sub_index": idx,
+                    "stream_index": stream_idx,
+                    "language": if lang.is_empty() { "und" } else { lang.as_str() },
+                    "title": title,
+                    "codec": map_mkv_codec_id(&codec_id),
+                }));
+            }
+            total_tracks += 1;
+        }
+        pos = body_end.max(pos + 1);
+    }
+    (audio, subs)
+}
+
+pub(crate) fn parse_mkv_tracks_from_bytes(buf: &[u8]) -> (Vec<Value>, Vec<Value>) {
+    const TRACKS_TAG: [u8; 4] = [0x16, 0x54, 0xAE, 0x6B];
+    let mut scan = 0usize;
+    while let Some(rel) = buf[scan..].windows(4).position(|w| w == TRACKS_TAG) {
+        let abs = scan + rel;
+        if let Some((size, body_start)) = ebml_vint_size(buf, abs + 4) {
+            let body_end = if size == u64::MAX {
+                buf.len()
+            } else {
+                body_start.saturating_add(size as usize).min(buf.len())
+            };
+            if body_end > body_start && body_end - body_start <= 2 * 1024 * 1024 {
+                let parsed = parse_mkv_tracks_section(&buf[body_start..body_end]);
+                if !parsed.0.is_empty() || !parsed.1.is_empty() {
+                    return parsed;
+                }
+            }
+        }
+        scan = abs + 4;
+    }
+    (Vec::new(), Vec::new())
+}
+
+fn probe_tracks_from_file_fallback(file: &mut std::fs::File) -> (Vec<Value>, Vec<Value>) {
+    use std::io::Read;
+    use std::io::Seek;
+
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return (Vec::new(), Vec::new());
     };
-    let Some(streams) = parsed.get("streams").and_then(|s| s.as_array()) else {
-        return Vec::new();
+    let head_len = (len.min(4 * 1024 * 1024)) as usize;
+    let mut buf = vec![0u8; head_len];
+    if file.seek(SeekFrom::Start(0)).is_err() || file.read_exact(&mut buf).is_err() {
+        return (Vec::new(), Vec::new());
+    }
+    let head_res = parse_mkv_tracks_from_bytes(&buf);
+    if !head_res.0.is_empty() || !head_res.1.is_empty() {
+        return head_res;
+    }
+    if len > 4 * 1024 * 1024 {
+        let tail_start = len.saturating_sub(2 * 1024 * 1024);
+        let tail_len = (len - tail_start) as usize;
+        let mut tail_buf = vec![0u8; tail_len];
+        if file.seek(SeekFrom::Start(tail_start)).is_ok() && file.read_exact(&mut tail_buf).is_ok() {
+            return parse_mkv_tracks_from_bytes(&tail_buf);
+        }
+    }
+    (Vec::new(), Vec::new())
+}
+
+fn probe_tracks_from_path_fallback(file_path: &Path) -> (Vec<Value>, Vec<Value>) {
+    let Ok(mut f) = std::fs::File::open(file_path) else {
+        return (Vec::new(), Vec::new());
     };
-    streams
-        .iter()
-        .enumerate()
-        .map(|(sub_idx, st)| {
-            let tags = st.get("tags");
-            let lang = tags
-                .and_then(|t| t.get("language").or_else(|| t.get("LANGUAGE")))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("und");
-            let title = tags
-                .and_then(|t| t.get("title").or_else(|| t.get("TITLE")))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .unwrap_or("");
-            let codec = st
-                .get("codec_name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_ascii_uppercase();
-            let stream_index = st
-                .get("index")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(sub_idx as u64);
-            json!({
-                "sub_index": sub_idx,
-                "stream_index": stream_index,
-                "language": lang,
-                "title": title,
-                "codec": codec,
-            })
-        })
-        .collect()
+    probe_tracks_from_file_fallback(&mut f)
 }
 
 #[derive(Debug, Deserialize)]
@@ -603,6 +858,8 @@ fn run_ffmpeg_audio_remux(
             "copy",
             "-c:a",
             "aac",
+            "-ac",
+            "2",
             "-b:a",
             "192k",
             "-movflags",
@@ -712,6 +969,8 @@ fn run_ffmpeg_audio_only_m4a(
         .args([
             "-c:a",
             "aac",
+            "-ac",
+            "2",
             "-b:a",
             "192k",
             "-movflags",
@@ -739,7 +998,7 @@ fn ensure_audio_only_m4a_sync(
     std::fs::create_dir_all(&cache_dir)
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Failed creating track cache"))?;
     let cache_name = format!(
-        "aud.{}",
+        "aud.ac2.{}",
         track_cache_filename(file_path, &src_meta, audio_track).replace(".mp4", ".m4a")
     );
     let cached = cache_dir.join(&cache_name);
@@ -1664,16 +1923,40 @@ pub async fn get_local_media_tracks(
         .read()
         .ok()
         .and_then(|g| g.get(&item_id).cloned());
-    let Some((file_path, _)) = entry.filter(|(p, _)| p.is_file()) else {
-        return json_error(StatusCode::NOT_FOUND, "Local media item not indexed");
-    };
-    let fp_sub = file_path.clone();
-    let (tracks, subtitles) = tokio::task::spawn_blocking(move || {
-        (probe_audio_tracks_sync(&file_path), probe_subtitle_tracks_sync(&fp_sub))
-    })
-    .await
-    .unwrap_or_default();
-    Json(json!({ "item_id": item_id, "tracks": tracks, "subtitles": subtitles })).into_response()
+    if let Some((file_path, _)) = entry.filter(|(p, _)| p.is_file()) {
+        let fp_sub = file_path.clone();
+        let (tracks, subtitles) = tokio::task::spawn_blocking(move || {
+            (probe_audio_tracks_sync(&file_path), probe_subtitle_tracks_sync(&fp_sub))
+        })
+        .await
+        .unwrap_or_default();
+        return Json(json!({ "item_id": item_id, "tracks": tracks, "subtitles": subtitles })).into_response();
+    }
+    #[cfg(unix)]
+    {
+        let hook = state
+            .inner
+            .local_media_hook
+            .read()
+            .ok()
+            .and_then(|g| g.clone());
+        if let Some(hook) = hook {
+            let iid = item_id.clone();
+            if let Ok(fd) = tokio::task::spawn_blocking(move || (hook.open_fd)(&iid)).await {
+                if fd >= 0 {
+                    use std::os::unix::io::FromRawFd;
+                    let (tracks, subtitles) = tokio::task::spawn_blocking(move || {
+                        let mut std_file = unsafe { std::fs::File::from_raw_fd(fd) };
+                        probe_tracks_from_file_fallback(&mut std_file)
+                    })
+                    .await
+                    .unwrap_or_default();
+                    return Json(json!({ "item_id": item_id, "tracks": tracks, "subtitles": subtitles })).into_response();
+                }
+            }
+        }
+    }
+    json_error(StatusCode::NOT_FOUND, "Local media item not indexed")
 }
 
 /// Extracts an embedded subtitle stream as WebVTT (`GET /api/media/local-subtitles/{item_id}?track=0`).
@@ -2331,5 +2614,48 @@ mod tests {
         assert_eq!(sanitize_local_media_mime("v_1", Some("video/x-matroska")), "video/x-matroska");
         assert_eq!(sanitize_local_media_mime("v_1", Some("text/html")), "video/mp4");
         assert_eq!(sanitize_local_media_mime("a_1", Some("application/javascript")), "audio/mpeg");
+    }
+
+    #[test]
+    fn mkv_ebml_fallback_parses_dts_atmos_aac_and_subs() {
+        fn ebml_elem(id: &[u8], payload: &[u8]) -> Vec<u8> {
+            let mut out = Vec::from(id);
+            let sz = payload.len();
+            if sz < 127 {
+                out.push(0x80 | (sz as u8));
+            } else {
+                out.push(0x40 | ((sz >> 8) as u8));
+                out.push((sz & 0xFF) as u8);
+            }
+            out.extend_from_slice(payload);
+            out
+        }
+        let mut entry_dts = Vec::new();
+        entry_dts.extend_from_slice(&ebml_elem(&[0xD7], &[2]));
+        entry_dts.extend_from_slice(&ebml_elem(&[0x83], &[2])); // audio
+        entry_dts.extend_from_slice(&ebml_elem(&[0x86], b"A_DTS"));
+        entry_dts.extend_from_slice(&ebml_elem(&[0x22, 0xB5, 0x9C], b"tel"));
+        entry_dts.extend_from_slice(&ebml_elem(&[0x53, 0x6E], b"Telugu DTS"));
+        entry_dts.extend_from_slice(&ebml_elem(&[0xE1], &ebml_elem(&[0x9F], &[6])));
+
+        let mut entry_sub = Vec::new();
+        entry_sub.extend_from_slice(&ebml_elem(&[0xD7], &[3]));
+        entry_sub.extend_from_slice(&ebml_elem(&[0x83], &[17])); // subtitle
+        entry_sub.extend_from_slice(&ebml_elem(&[0x86], b"S_TEXT/UTF8"));
+        entry_sub.extend_from_slice(&ebml_elem(&[0x22, 0xB5, 0x9C], b"eng"));
+
+        let mut tracks_payload = Vec::new();
+        tracks_payload.extend_from_slice(&ebml_elem(&[0xAE], &entry_dts));
+        tracks_payload.extend_from_slice(&ebml_elem(&[0xAE], &entry_sub));
+        let tracks_box = ebml_elem(&[0x16, 0x54, 0xAE, 0x6B], &tracks_payload);
+
+        let (audio, subs) = parse_mkv_tracks_from_bytes(&tracks_box);
+        assert_eq!(audio.len(), 1);
+        assert_eq!(audio[0]["codec"], "DTS");
+        assert_eq!(audio[0]["language"], "tel");
+        assert_eq!(audio[0]["channels"], 6);
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0]["codec"], "SUBRIP");
+        assert_eq!(subs[0]["language"], "eng");
     }
 }

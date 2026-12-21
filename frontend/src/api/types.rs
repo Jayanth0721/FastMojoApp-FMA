@@ -146,6 +146,17 @@ pub struct PickFileResponse {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct PickFilesResponse {
+    pub success: bool,
+    #[serde(default)]
+    pub cancelled: bool,
+    #[serde(default)]
+    pub items: Vec<LocalFolderItem>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HealthResponse {
     pub status: String,

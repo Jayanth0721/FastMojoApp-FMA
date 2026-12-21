@@ -31,7 +31,6 @@ pub fn Settings() -> Element {
     let mut vault_autosave = use_signal(|| true);
     let mut ollama_url = use_signal(|| "http://127.0.0.1:11434".to_string());
     let mut ollama_model = use_signal(|| "llama3.2".to_string());
-    let mut media_language = use_signal(String::new);
     let mut lan_full_access = use_signal(|| false);
     let mut app_rating = use_signal(|| 0u8);
     let mut saving_prefs = use_signal(|| false);
@@ -55,7 +54,6 @@ pub fn Settings() -> Element {
                     if !s.ollama_model.is_empty() {
                         ollama_model.set(s.ollama_model);
                     }
-                    media_language.set(s.media_language);
                     lan_full_access.set(s.lan_full_access);
                     app_rating.set(s.app_rating);
                 }
@@ -486,27 +484,6 @@ pub fn Settings() -> Element {
                             }
                         }
                         div { class: "setting-row",
-                            label { class: "field-label", "Preferred Media Audio Language" }
-                            select {
-                                class: "field-input",
-                                value: "{media_language}",
-                                onchange: move |e| media_language.set(e.value()),
-                                option { value: "", "Auto (Default Track)" }
-                                option { value: "eng", "English (eng)" }
-                                option { value: "hin", "Hindi (hin)" }
-                                option { value: "tel", "Telugu (tel)" }
-                                option { value: "tam", "Tamil (tam)" }
-                                option { value: "mal", "Malayalam (mal)" }
-                                option { value: "kan", "Kannada (kan)" }
-                                option { value: "jpn", "Japanese (jpn)" }
-                                option { value: "kor", "Korean (kor)" }
-                                option { value: "spa", "Spanish (spa)" }
-                                option { value: "fre", "French (fre)" }
-                                option { value: "deu", "German (deu)" }
-                                option { value: "zho", "Chinese (zho)" }
-                            }
-                        }
-                        div { class: "setting-row",
                             div {
                                 strong { "Allow Full Workspace Over Wi-Fi / LAN" }
                                 p { class: "muted", "Off (recommended on Desktop): Wi-Fi guests can access only shared Wireless Cast & Movie Party streams, keeping Vault, Convert, and Settings private on this PC." }
@@ -529,7 +506,6 @@ pub fn Settings() -> Element {
                                             "vault_autosave": vault_autosave(),
                                             "ollama_url": ollama_url(),
                                             "ollama_model": ollama_model(),
-                                            "media_language": media_language(),
                                             "lan_full_access": lan_full_access(),
                                         });
                                         saving_prefs.set(true);
@@ -616,7 +592,7 @@ pub fn Settings() -> Element {
                             p { "Local-First Desktop & Web Productivity Suite • Zero Cloud Telemetry" }
                         }
                         div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap;",
-                            span { class: "badge badge-success", "v3.2.4.51 • Movie Party & Lost at Sea Edition" }
+                            span { class: "badge badge-success", "v3.2.4.53 • AGPL-3.0 Open Source" }
                             button {
                                 class: "button secondary sm",
                                 disabled: checking_update(),

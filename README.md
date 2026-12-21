@@ -1,9 +1,11 @@
-# FastMojoApp (FMA) ⚡ v3.2.4.51
+# FastMojoApp (FMA) ⚡ v3.2.4.53
 
+[![Version](https://img.shields.io/badge/Version-v3.2.4.53-6366f1?style=for-the-badge)](https://github.com/Jayanth0721/FastMojoApp-FMA/releases/tag/v3.2.4.53)
 [![GitHub Downloads](https://img.shields.io/github/downloads/Jayanth0721/FastMojoApp-FMA/total?style=for-the-badge&color=2563eb&label=Downloads)](https://github.com/Jayanth0721/FastMojoApp-FMA/releases)
 [![GitHub Release](https://img.shields.io/github/v/release/Jayanth0721/FastMojoApp-FMA?style=for-the-badge&color=0ea5e9)](https://github.com/Jayanth0721/FastMojoApp-FMA/releases)
 [![GitHub Stars](https://img.shields.io/github/stars/Jayanth0721/FastMojoApp-FMA?style=for-the-badge&color=f59e0b)](https://github.com/Jayanth0721/FastMojoApp-FMA/stargazers)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue?style=for-the-badge)](LICENSE)
+[![Build & Release](https://github.com/Jayanth0721/FastMojoApp-FMA/actions/workflows/release.yml/badge.svg)](https://github.com/Jayanth0721/FastMojoApp-FMA/actions/workflows/release.yml)
 
 > **Formerly `3in1.py` → `Streamlit_Page-3.1` → `FastMojoApp (FMA)`** (`FastMojoApp-FMA` on GitHub)
 
@@ -17,7 +19,9 @@ A fast, offline-first desktop and web productivity suite uniting a **File & All-
 | :--- | :--- | :--- |
 | **Windows (Installer)** | [FastMojoApp-Setup.exe](https://github.com/Jayanth0721/FastMojoApp-FMA/releases/latest/download/FastMojoApp-Setup.exe) | Run installer → launch **FastMojoApp** from Start Menu / Desktop |
 | **Windows (Portable ZIP)** | [FastMojoApp-Windows-x64.zip](https://github.com/Jayanth0721/FastMojoApp-FMA/releases/latest/download/FastMojoApp-Windows-x64.zip) | Unzip → run `FastMojoApp.exe` |
-| **Android APK (`arm64-v8a`)** | [FastMojoApp-Android-arm64.apk](https://github.com/Jayanth0721/FastMojoApp-FMA/releases/latest/download/FastMojoApp-Android-arm64.apk) | Allow installs from browser/files → tap to install (100% offline Rust + PDFium + ML Kit OCR) |
+| **Windows Rust Core Beta (Installer / ZIP)** | [FastMojoApp-Setup-Rust-Beta.exe](https://github.com/Jayanth0721/FastMojoApp-FMA/releases/latest/download/FastMojoApp-Setup-Rust-Beta.exe) · [ZIP](https://github.com/Jayanth0721/FastMojoApp-FMA/releases/latest/download/FastMojoApp-Windows-x64-Rust-Beta.zip) | Native `core-rs` + `wry` shell (no Python runtime required) |
+| **Winget (Windows Package Manager)** | `winget install Jayanth0721.FastMojoApp` | Installs & upgrades directly from Windows Terminal / PowerShell |
+| **Android APK (`arm64-v8a`)** | [FastMojoApp-Android-arm64.apk](https://github.com/Jayanth0721/FastMojoApp-FMA/releases/latest/download/FastMojoApp-Android-arm64.apk) | Allow installs from browser/files → tap to install (100% offline Rust + PDFium) |
 | **All Releases** | [GitHub Releases](https://github.com/Jayanth0721/FastMojoApp-FMA/releases) | Browse older versions & release notes |
 | **Web / Home LAN Server** | FastAPI + Dioxus WASM | Run `launch_web.bat` (or `uv run uvicorn app:app --host 0.0.0.0 --port 8000`) |
 | **iOS / Other Mobile** | Responsive Web / LAN App | Open `http://<your-PC-IP>:8000` in mobile browser → **Add to Home Screen** |
@@ -61,7 +65,7 @@ FastMojoApp grew out of a simple goal: replace three separate everyday desktop t
 - **Zero-Upload Direct Play & Wireless Cast (No Auth)**: Streams local files straight from disk via `URL.createObjectURL` or server media via HTTP `206 Partial Content` byte-ranges (`0 GB` ISP internet used over home Wi-Fi). Open **Cast** in the video player for Chrome/Edge wireless TV casting (`RemotePlayback`) or an open `/watch/<file>` LAN QR link for phones/Smart TVs.
 - **Movie Party (5-Min QR / OTP Synced Watch Party + Projector Mode)**: Start a synchronized host-controlled **Movie Party** (`/party/<code>`) with a switchable **5-minute expiring QR Code or 6-digit OTP**, one-tap sharing via **WhatsApp**, **Telegram**, and **Arattai** (OS Share Sheet / invite copy), locked stream-only guest view (host owns Play/Pause/Seek; guests adjust local device volume + local pause and click YouTube-style **`● LIVE`** / **`-MM:SS`** catch-up), and **Projector Mode** (dims/mutes the host PC locally and keeps Windows awake until **Stop Streaming** is clicked).
 - **Unified Lost at Sea Error & Offline Experience**: Interactive Pure-Rust (`Dioxus WASM` + HTML5 offline fallback) **Lost at Sea** ocean/ice physics page displayed on `/404`, server disconnection, expired/stopped Movie Party links, or failed media streams.
-- **Theatre Video Player**: Click & drag timeline scrubbing with customizable seekbar themes (**Circle**, **Vertical Bar**, **F1 Car + Road**, **Bus**, or **Custom Photo/Sticker**), **Multi-Audio Language Track Switcher** with persisted default language preference, **Graphical Aspect Ratio Comparison View** (`Fit`, `Fill`, `1.43:1 IMAX`, `16:9`, `4:3`, `21:9`), centered rounded-box transport controls, categorized toolbar (`Audio & Subs`, `Playback`, `View`, `Tools`), HW/HW+/SW modes, Web Audio 5-band Equalizer + volume boost, lip-sync & subtitle offset/styling, screenshot capture, lossless FFmpeg clip trim, and kid Screen Lock.
+- **Theatre Video Player & Built-in File Manager**: Browse device folders & cards from the dedicated **Files** view, click & drag timeline scrubbing with customizable seekbar themes (**Circle**, **Vertical Bar**, **F1 Car + Road**, **Bus**, or **Custom Photo/Sticker**), **Audio Track Dropdown** (`DTS`, `Dolby Atmos / E-AC3`, `AC3`, `TrueHD`, `AAC`, `FLAC`, `OPUS`, `Disable`), **Built-in Subtitle Track Switcher**, **Graphical Aspect Ratio Comparison View** (`Fit`, `Fill`, `1.43:1 IMAX`, `1.90:1 IMAX`, `16:9`, `4:3`, `21:9`), centered rounded-box transport controls, categorized toolbar (`Audio & Subs`, `Playback`, `View`, `Tools`), HW/HW+/SW modes, Web Audio 5-band Equalizer + volume boost, lip-sync & subtitle offset/styling, screenshot capture, lossless FFmpeg clip trim, and kid Screen Lock.
 - **Windows 11–Style Photo Viewer**: Zoom, rotate, flip, vivid/mono/warm filters, slideshow, direct **Delete** inside the viewer, **Info (`i`) Drawer** (quick actions, inline file rename, formatted date/time, pixel dimensions, DPI/bit depth, copyable folder location), and **Share** dialog (Nearby/System Share, Copy Link, Copy Image bitmap, Email, New Tab, Download, send to File Studio).
 
 ### 3. Knowledge Vault & Keep Quick Notes

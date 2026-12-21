@@ -2003,6 +2003,21 @@ impl ApiClient {
             .map_err(|e| format!("JSON parse error: {e}"))
     }
 
+    pub async fn pick_files(&self) -> Result<PickFilesResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/system/pick-files"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json::<PickFilesResponse>()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
     pub async fn get_local_media_tracks_and_subs(
         &self,
         item_id: &str,

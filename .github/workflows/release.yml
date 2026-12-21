@@ -9,7 +9,7 @@ on:
       tag:
         description: "Release tag (used when triggered manually)"
         required: true
-        default: "v3.2.4.52"
+        default: "v3.2.4.53"
 
 permissions:
   contents: write
@@ -157,11 +157,20 @@ jobs:
           Copy-Item -Force "backend\services\_win_ocr.ps1" "dist\FastMojoApp\_win_ocr.ps1"
           Copy-Item -Force "LICENSE", "THIRD_PARTY_NOTICES.md", "FastMojoApp logo.jpeg" "dist\FastMojoApp\"
           foreach ($tool in @("ffmpeg.exe", "ffprobe.exe")) {
-            $cmd = Get-Command $tool -ErrorAction SilentlyContinue
-            if ($cmd -and (Test-Path $cmd.Source)) {
-              Copy-Item -Force $cmd.Source "dist\FastMojoApp\$tool"
+            $candidates = @()
+            foreach ($libRoot in @("$env:ChocolateyInstall\lib\ffmpeg", "C:\ProgramData\chocolatey\lib\ffmpeg")) {
+              if ($libRoot -and (Test-Path $libRoot)) {
+                $candidates += Get-ChildItem -Path $libRoot -Recurse -Filter $tool -File -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
+              }
             }
+            $cmds = Get-Command $tool -All -ErrorAction SilentlyContinue
+            foreach ($c in $cmds) { if ($c.Source -and (Test-Path $c.Source)) { $candidates += $c.Source } }
+            $realPath = $candidates | Select-Object -Unique | Where-Object { (Test-Path $_) -and ((Get-Item $_).Length -gt 5MB) } | Select-Object -First 1
+            if (-not $realPath) { throw "Real $tool (>5 MB) not found; refusing to bundle Chocolatey shim stub." }
+            Copy-Item -Force $realPath "dist\FastMojoApp\$tool"
+            Write-Host ("Bundled real {0}: {1:N1} MB" -f $tool, ((Get-Item "dist\FastMojoApp\$tool").Length / 1MB))
           }
+          & "dist\FastMojoApp\ffprobe.exe" -version | Select-Object -First 1
 
       - name: Package Rust Beta Archive
         shell: pwsh

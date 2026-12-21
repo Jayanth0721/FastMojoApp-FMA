@@ -205,6 +205,7 @@ _BOOT_SPLASH_STYLE = (
     "object-fit:cover;box-shadow:0 14px 40px rgba(0,0,0,.55)}"
     "#fma-boot-splash .fma-boot-title{font-size:20px;font-weight:700;letter-spacing:-.02em;color:#F8FAFC}"
     "#fma-boot-splash .fma-boot-sub{font-size:13px;color:#94A3B8}"
+    "#fma-boot-splash .fma-boot-ver{margin-top:2px;padding:3px 10px;border-radius:999px;font-size:11px;font-weight:600;letter-spacing:.04em;color:#C7D2FE;background:rgba(99,102,241,.16);border:1px solid rgba(99,102,241,.35)}"
     "@keyframes fmaLogoGlow{0%,100%{transform:scale(.94);opacity:.55}50%{transform:scale(1.06);opacity:1}}"
     "@media (prefers-reduced-motion:reduce){#fma-boot-splash .fma-boot-logo-wrap::before{animation:none;opacity:.6}}"
     "</style>"
@@ -215,6 +216,7 @@ _BOOT_SPLASH_MARKUP = (
     "<div class=\"fma-boot-logo-wrap\"><img src=\"/assets/logo.jpeg\" alt=\"FastMojoApp\"></div>"
     "<div class=\"fma-boot-title\">FastMojoApp</div>"
     "<div class=\"fma-boot-sub\">Media &middot; Converter &middot; Vault</div>"
+    "<div class=\"fma-boot-ver\">v__APP_VERSION__</div>"
     "</div>"
     "<script id=\"fma-boot-chime\">"
     "(function(){"
@@ -250,7 +252,8 @@ def _inject_boot_splash(html: str) -> str:
     if "</head>" in html:
         html = html.replace("</head>", f"{_BOOT_SPLASH_STYLE}</head>", 1)
     if "<div id=\"main\"></div>" in html:
-        html = html.replace("<div id=\"main\"></div>", _BOOT_SPLASH_MARKUP, 1)
+        markup = _BOOT_SPLASH_MARKUP.replace("__APP_VERSION__", APP_VERSION)
+        html = html.replace("<div id=\"main\"></div>", markup, 1)
     return html
 
 

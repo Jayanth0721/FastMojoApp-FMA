@@ -593,7 +593,51 @@ pub fn Media() -> Element {
                     }
 
                     // Action 2: Add multiple media files to Local Library (Instant Zero Upload)
-                    label { class: "btn-secondary", r#for: "import-media-library-input",
+                    button {
+                        class: "btn-secondary",
+                        r#type: "button",
+                        onclick: {
+                            let api = api.clone();
+                            move |_| {
+                                let api = api.clone();
+                                spawn(async move {
+                                    match api.pick_files().await {
+                                        Ok(resp) if resp.success => {
+                                            if !resp.cancelled && !resp.items.is_empty() {
+                                                let count = resp.items.len();
+                                                let new_items: Vec<LocalMediaItem> = resp
+                                                    .items
+                                                    .into_iter()
+                                                    .map(|it| {
+                                                        let cat = match it.category.as_str() {
+                                                            "audio" => MediaCategory::Audio,
+                                                            "image" => MediaCategory::Image,
+                                                            _ => MediaCategory::Video,
+                                                        };
+                                                        LocalMediaItem {
+                                                            name: it.name,
+                                                            size: it.size,
+                                                            url: api.local_stream_url(&it.url),
+                                                            category: cat,
+                                                            modified: it.modified,
+                                                        }
+                                                    })
+                                                    .collect();
+                                                local_library.write().extend(new_items);
+                                                toast.success(format!(
+                                                    "Added {count} media file{} to Library (0 upload)",
+                                                    if count == 1 { "" } else { "s" }
+                                                ));
+                                            }
+                                            return;
+                                        }
+                                        _ => {
+                                            let _ = document::eval("var el = document.getElementById('import-media-library-input'); if (el) el.click();");
+                                        }
+                                    }
+                                });
+                            }
+                        },
                         Icon { kind: IconKind::Plus, size: 16 }
                         span { "Add to Local Library (0 Upload)" }
                     }
@@ -1689,10 +1733,41 @@ pub fn Media() -> Element {
                                                         },
                                                         "Allow Access"
                                                     }
-                                                    label {
+                                                    button {
                                                         class: "button secondary sm",
-                                                        r#for: "local-video-player-input",
-                                                        onclick: move |_| local_browser_open.set(false),
+                                                        r#type: "button",
+                                                        onclick: {
+                                                            let api = api.clone();
+                                                            move |_| {
+                                                                let api = api.clone();
+                                                                spawn(async move {
+                                                                    match api.pick_file().await {
+                                                                        Ok(resp) if resp.success => {
+                                                                            if let Some(it) = resp.item {
+                                                                                let stream_url = api.local_stream_url(&it.url);
+                                                                                active_player_item.set(Some(ActivePlayItem {
+                                                                                    name: it.name,
+                                                                                    url: stream_url,
+                                                                                    is_local: true,
+                                                                                    size: Some(it.size),
+                                                                                    modified: it.modified,
+                                                                                    width: it.width,
+                                                                                    height: it.height,
+                                                                                    dpi: None,
+                                                                                    bit_depth: None,
+                                                                                    path: None,
+                                                                                }));
+                                                                                local_browser_open.set(false);
+                                                                            }
+                                                                        }
+                                                                        _ => {
+                                                                            local_browser_open.set(false);
+                                                                            let _ = document::eval("var el = document.getElementById('local-video-player-input'); if (el) el.click();");
+                                                                        }
+                                                                    }
+                                                                });
+                                                            }
+                                                        },
                                                         "Pick Single File"
                                                     }
                                                 }
@@ -1702,10 +1777,41 @@ pub fn Media() -> Element {
                                                 Icon { kind: IconKind::Alert, size: 32 }
                                                 h3 { "Could not scan folders" }
                                                 p { "{err}" }
-                                                label {
+                                                button {
                                                     class: "button primary sm",
-                                                    r#for: "local-video-player-input",
-                                                    onclick: move |_| local_browser_open.set(false),
+                                                    r#type: "button",
+                                                    onclick: {
+                                                        let api = api.clone();
+                                                        move |_| {
+                                                            let api = api.clone();
+                                                            spawn(async move {
+                                                                match api.pick_file().await {
+                                                                    Ok(resp) if resp.success => {
+                                                                        if let Some(it) = resp.item {
+                                                                            let stream_url = api.local_stream_url(&it.url);
+                                                                            active_player_item.set(Some(ActivePlayItem {
+                                                                                name: it.name,
+                                                                                url: stream_url,
+                                                                                is_local: true,
+                                                                                size: Some(it.size),
+                                                                                modified: it.modified,
+                                                                                width: it.width,
+                                                                                height: it.height,
+                                                                                dpi: None,
+                                                                                bit_depth: None,
+                                                                                path: None,
+                                                                            }));
+                                                                            local_browser_open.set(false);
+                                                                        }
+                                                                    }
+                                                                    _ => {
+                                                                        local_browser_open.set(false);
+                                                                        let _ = document::eval("var el = document.getElementById('local-video-player-input'); if (el) el.click();");
+                                                                    }
+                                                                }
+                                                            });
+                                                        }
+                                                    },
                                                     "Pick Single File"
                                                 }
                                             }
@@ -1714,10 +1820,41 @@ pub fn Media() -> Element {
                                                 Icon { kind: IconKind::Folder, size: 42 }
                                                 h3 { "Folder browser unavailable" }
                                                 p { "Use the file picker to play any video, audio, or image directly with zero upload." }
-                                                label {
+                                                button {
                                                     class: "button primary sm",
-                                                    r#for: "local-video-player-input",
-                                                    onclick: move |_| local_browser_open.set(false),
+                                                    r#type: "button",
+                                                    onclick: {
+                                                        let api = api.clone();
+                                                        move |_| {
+                                                            let api = api.clone();
+                                                            spawn(async move {
+                                                                match api.pick_file().await {
+                                                                    Ok(resp) if resp.success => {
+                                                                        if let Some(it) = resp.item {
+                                                                            let stream_url = api.local_stream_url(&it.url);
+                                                                            active_player_item.set(Some(ActivePlayItem {
+                                                                                name: it.name,
+                                                                                url: stream_url,
+                                                                                is_local: true,
+                                                                                size: Some(it.size),
+                                                                                modified: it.modified,
+                                                                                width: it.width,
+                                                                                height: it.height,
+                                                                                dpi: None,
+                                                                                bit_depth: None,
+                                                                                path: None,
+                                                                            }));
+                                                                            local_browser_open.set(false);
+                                                                        }
+                                                                    }
+                                                                    _ => {
+                                                                        local_browser_open.set(false);
+                                                                        let _ = document::eval("var el = document.getElementById('local-video-player-input'); if (el) el.click();");
+                                                                    }
+                                                                }
+                                                            });
+                                                        }
+                                                    },
                                                     "Browse File…"
                                                 }
                                             }
@@ -1750,10 +1887,41 @@ pub fn Media() -> Element {
                                                         },
                                                         "Add Folder…"
                                                     }
-                                                    label {
+                                                    button {
                                                         class: "button primary sm",
-                                                        r#for: "local-video-player-input",
-                                                        onclick: move |_| local_browser_open.set(false),
+                                                        r#type: "button",
+                                                        onclick: {
+                                                            let api = api.clone();
+                                                            move |_| {
+                                                                let api = api.clone();
+                                                                spawn(async move {
+                                                                    match api.pick_file().await {
+                                                                        Ok(resp) if resp.success => {
+                                                                            if let Some(it) = resp.item {
+                                                                                let stream_url = api.local_stream_url(&it.url);
+                                                                                active_player_item.set(Some(ActivePlayItem {
+                                                                                    name: it.name,
+                                                                                    url: stream_url,
+                                                                                    is_local: true,
+                                                                                    size: Some(it.size),
+                                                                                    modified: it.modified,
+                                                                                    width: it.width,
+                                                                                    height: it.height,
+                                                                                    dpi: None,
+                                                                                    bit_depth: None,
+                                                                                    path: None,
+                                                                                }));
+                                                                                local_browser_open.set(false);
+                                                                            }
+                                                                        }
+                                                                        _ => {
+                                                                            local_browser_open.set(false);
+                                                                            let _ = document::eval("var el = document.getElementById('local-video-player-input'); if (el) el.click();");
+                                                                        }
+                                                                    }
+                                                                });
+                                                            }
+                                                        },
                                                         "Pick Single File"
                                                     }
                                                 }
@@ -3273,7 +3441,11 @@ fn extract_local_stream_id(url: &str) -> Option<String> {
     let without_query = url.split('?').next().unwrap_or(url);
     let rest = without_query.split("/api/media/local-stream/").nth(1)?;
     let id = rest.split('/').next().unwrap_or("").trim();
-    if id.starts_with("f_") && id.len() == 18 && id[2..].bytes().all(|b| b.is_ascii_hexdigit()) {
+    let is_desktop_hash =
+        id.starts_with("f_") && id.len() == 18 && id[2..].bytes().all(|b| b.is_ascii_hexdigit());
+    let is_android_id =
+        (id.starts_with("v_") || id.starts_with("a_")) && id.len() > 2 && id[2..].bytes().all(|b| b.is_ascii_digit());
+    if is_desktop_hash || is_android_id {
         Some(id.to_string())
     } else {
         None
@@ -3285,40 +3457,6 @@ fn is_web_playable_audio_codec(codec: &str) -> bool {
         codec.trim().to_ascii_uppercase().as_str(),
         "AAC" | "MP3" | "OPUS" | "VORBIS" | "FLAC" | "PCM_S16LE" | "PCM_F32LE"
     )
-}
-
-fn match_preferred_audio_track(tracks: &[MediaAudioTrack], pref: &str) -> Option<usize> {
-    let p = pref.trim().to_lowercase();
-    if p.is_empty() || tracks.is_empty() {
-        return None;
-    }
-    let aliases: &[&str] = match p.as_str() {
-        "en" | "eng" | "english" => &["en", "eng", "english"],
-        "hi" | "hin" | "hindi" => &["hi", "hin", "hindi"],
-        "te" | "tel" | "telugu" => &["te", "tel", "telugu"],
-        "ta" | "tam" | "tamil" => &["ta", "tam", "tamil"],
-        "ml" | "mal" | "malayalam" => &["ml", "mal", "malayalam"],
-        "kn" | "kan" | "kannada" => &["kn", "kan", "kannada"],
-        "ja" | "jpn" | "japanese" => &["ja", "jpn", "japanese"],
-        "ko" | "kor" | "korean" => &["ko", "kor", "korean"],
-        "es" | "spa" | "spanish" => &["es", "spa", "spanish"],
-        "fr" | "fre" | "fra" | "french" => &["fr", "fre", "fra", "french"],
-        "de" | "deu" | "ger" | "german" => &["de", "deu", "ger", "german"],
-        "zh" | "zho" | "chi" | "chinese" => &["zh", "zho", "chi", "chinese"],
-        _ => &[],
-    };
-    let matches_lang = |tr: &MediaAudioTrack| -> bool {
-        let lang = tr.language.trim().to_lowercase();
-        let title = tr.title.trim().to_lowercase();
-        lang == p
-            || title.contains(&p)
-            || (!aliases.is_empty() && aliases.iter().any(|a| lang == *a || title.contains(a)))
-    };
-    // Prefer directly playable AAC/MP3/Opus track if both Atmos (E-AC3) and AAC exist for same language.
-    if let Some(tr) = tracks.iter().find(|t| matches_lang(t) && is_web_playable_audio_codec(&t.codec)) {
-        return Some(tr.audio_index);
-    }
-    tracks.iter().find(|t| matches_lang(t)).map(|t| t.audio_index)
 }
 
 #[component]
@@ -3395,7 +3533,7 @@ fn MediaPlayerModal(
     let mut embedded_subtitles = use_signal(Vec::<MediaSubtitleTrack>::new);
     let mut selected_audio_track = use_signal(|| None::<usize>);
     let mut selected_sub_track = use_signal(|| None::<usize>);
-    let mut preferred_language = use_signal(String::new);
+    let mut html5_audio_tracks_mode = use_signal(|| false);
     let mut resume_time_after_switch = use_signal(|| None::<f64>);
 
     // MX-Style Simplified Player HUD & Custom Seekbar State
@@ -3491,6 +3629,7 @@ fn MediaPlayerModal(
             embedded_subtitles.set(Vec::new());
             selected_audio_track.set(None);
             selected_sub_track.set(None);
+            html5_audio_tracks_mode.set(false);
             let local_stream_id = if is_local {
                 extract_local_stream_id(&cur_url)
             } else {
@@ -3500,24 +3639,15 @@ fn MediaPlayerModal(
                 let api = api_tracks.clone();
                 let track_file = cur_name.clone();
                 spawn(async move {
-                    let pref = match api.get_settings().await {
-                        Ok(s) => {
-                            preferred_language.set(s.media_language.clone());
-                            s.media_language
-                        }
-                        Err(_) => preferred_language.read().clone(),
-                    };
                     let tracks_res = if let Some(lid) = local_stream_id {
                         api.get_local_media_tracks_and_subs(&lid).await
                     } else {
                         api.get_media_tracks_and_subs(&track_file).await
                     };
                     if let Ok(bundle) = tracks_res {
-                        let matched = match_preferred_audio_track(&bundle.tracks, &pref);
-                        if let Some(idx) = matched {
-                            selected_audio_track.set(Some(idx));
-                        } else if !bundle.tracks.is_empty() {
-                            selected_audio_track.set(Some(0));
+                        if !bundle.tracks.is_empty() {
+                            html5_audio_tracks_mode.set(false);
+                            selected_audio_track.set(Some(bundle.tracks[0].audio_index));
                         }
                         audio_tracks.set(bundle.tracks);
                         embedded_subtitles.set(bundle.subtitles);
@@ -4468,10 +4598,14 @@ fn MediaPlayerModal(
                             let tracks_snap = audio_tracks.read();
                             let cur_idx = selected_audio_track();
                             let selected_meta = cur_idx.and_then(|idx| tracks_snap.iter().find(|t| t.audio_index == idx));
-                            let needs_alt_audio = match (cur_idx, selected_meta) {
-                                (Some(idx), Some(meta)) => idx > 0 || !is_web_playable_audio_codec(&meta.codec),
-                                (Some(idx), None) => idx > 0,
-                                (None, _) => false,
+                            let needs_alt_audio = if html5_audio_tracks_mode() {
+                                false
+                            } else {
+                                match (cur_idx, selected_meta) {
+                                    (Some(idx), Some(meta)) => idx > 0 || !is_web_playable_audio_codec(&meta.codec),
+                                    (Some(idx), None) => idx > 0,
+                                    (None, _) => false,
+                                }
                             };
                             let alt_audio_url: Option<String> = if is_video && needs_alt_audio {
                                 let t_idx = cur_idx.unwrap_or(0);
@@ -4507,11 +4641,59 @@ fn MediaPlayerModal(
                                         if seek_back.is_some() {
                                             resume_time_after_switch.set(None);
                                         }
+                                        let tracks_empty_now = audio_tracks.read().is_empty();
                                         spawn(async move {
                                             if let Some(t) = seek_back {
                                                 let _ = document::eval(&format!(
                                                     "let v = document.querySelector('.player-video'); if (v && {t} > 0) v.currentTime = {t};"
                                                 ));
+                                            }
+                                            if tracks_empty_now {
+                                                let mut ev = document::eval(
+                                                    "try { \
+                                                        const v = document.querySelector('.player-video'); \
+                                                        if (v && v.audioTracks && v.audioTracks.length > 0) { \
+                                                            const arr = []; \
+                                                            for (let i = 0; i < v.audioTracks.length; i++) { \
+                                                                const t = v.audioTracks[i]; \
+                                                                arr.push(i + '\\t' + (t.language || 'und') + '\\t' + (t.label || '') + '\\t' + (t.enabled ? '1' : '0')); \
+                                                            } \
+                                                            dioxus.send(arr.join('\\n')); \
+                                                        } else { dioxus.send(''); } \
+                                                    } catch (_) { dioxus.send(''); }"
+                                                );
+                                                if let Ok(raw) = ev.recv::<String>().await {
+                                                    if !raw.trim().is_empty() && audio_tracks.read().is_empty() {
+                                                        let mut parsed = Vec::new();
+                                                        let mut active_idx = None;
+                                                        for line in raw.lines() {
+                                                            let cols: Vec<&str> = line.split('\t').collect();
+                                                            if cols.len() >= 4 {
+                                                                let idx = cols[0].parse::<usize>().unwrap_or(parsed.len());
+                                                                let lang = cols[1].to_string();
+                                                                let title = cols[2].to_string();
+                                                                let enabled = cols[3] == "1";
+                                                                if enabled && active_idx.is_none() {
+                                                                    active_idx = Some(idx);
+                                                                }
+                                                                parsed.push(MediaAudioTrack {
+                                                                    stream_index: idx,
+                                                                    audio_index: idx,
+                                                                    codec: "BROWSER".to_string(),
+                                                                    language: lang,
+                                                                    title,
+                                                                    channels: 0,
+                                                                    bit_rate: None,
+                                                                });
+                                                            }
+                                                        }
+                                                        if !parsed.is_empty() {
+                                                            html5_audio_tracks_mode.set(true);
+                                                            selected_audio_track.set(Some(active_idx.unwrap_or(0)));
+                                                            audio_tracks.set(parsed);
+                                                        }
+                                                    }
+                                                }
                                             }
                                             let _ = document::eval("if (window.__fastmojo_player && window.__fastmojo_player.bindVideo) window.__fastmojo_player.bindVideo();");
                                             let _ = document::eval(&format!(
@@ -6520,61 +6702,30 @@ fn MediaPlayerModal(
                             }
                         }
                         div { class: "player-drawer-body",
-                            // Audio Track & Default Language Preference
+                            // Built-In Audio Track Dropdown (DTS, Dolby Atmos E-AC3, AC3, TrueHD, AAC, FLAC, OPUS)
                             div { class: "stack-gap-sm",
-                                label { class: "label", "Audio Language & Default Preference" }
+                                label { class: "label", "Audio Track" }
                                 if !audio_tracks.read().is_empty() {
                                     div { class: "stack-gap-sm",
-                                        span { class: "muted", "Built-in Audio Tracks ({audio_tracks.read().len()})" }
-                                        div { class: "stack-gap-sm", style: "max-height: 220px; overflow-y: auto;",
-                                            for tr in audio_tracks.read().iter() {
-                                                {
-                                                    let idx = tr.audio_index;
-                                                    let is_sel = selected_audio_track() == Some(idx) && !is_muted();
-                                                    let kbps = tr.bit_rate.map(|b| format!(" · {}kbps", b / 1000)).unwrap_or_default();
-                                                    let ch_lbl = if tr.channels > 0 { format!(" {}ch", tr.channels) } else { String::new() };
-                                                    let label = if tr.title.is_empty() {
-                                                        format!("[{}{ch_lbl}{kbps}] — {}", tr.codec, tr.language.to_uppercase())
-                                                    } else {
-                                                        format!("{} [{}{ch_lbl}{kbps}] — {}", tr.title, tr.codec, tr.language.to_uppercase())
-                                                    };
-                                                    rsx! {
-                                                        label {
-                                                            key: "eq-aud-{idx}",
-                                                            class: if is_sel { "mx-sub-active-card active" } else { "mx-sub-active-card" },
-                                                            input {
-                                                                r#type: "radio",
-                                                                name: "mx-audio-track-radio",
-                                                                checked: is_sel,
-                                                                onchange: {
-                                                                    let vol_pct = volume();
-                                                                    let is_codec_ok = is_web_playable_audio_codec(&tr.codec);
-                                                                    move |_| {
-                                                                        is_muted.set(false);
-                                                                        selected_audio_track.set(Some(idx));
-                                                                        let need_alt = idx > 0 || !is_codec_ok;
-                                                                        spawn(async move {
-                                                                            let _ = document::eval(&format!(
-                                                                                "if (window.__fastmojo_player && window.__fastmojo_player.syncAltAudio) window.__fastmojo_player.syncAltAudio({need_alt}, false, {vol_pct});"
-                                                                            ));
-                                                                        });
-                                                                    }
-                                                                },
-                                                            }
-                                                            span { class: "mx-sub-filename", "{label}" }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            label {
-                                                class: if is_muted() { "mx-sub-active-card active" } else { "mx-sub-active-card" },
-                                                input {
-                                                    r#type: "radio",
-                                                    name: "mx-audio-track-radio",
-                                                    checked: is_muted(),
-                                                    onchange: {
-                                                        let vol_pct = volume();
-                                                        move |_| {
+                                        {
+                                            let tracks_snapshot = audio_tracks.read().clone();
+                                            let track_count = tracks_snapshot.len();
+                                            let current_val = if is_muted() {
+                                                "-1".to_string()
+                                            } else {
+                                                selected_audio_track()
+                                                    .map(|i| i.to_string())
+                                                    .unwrap_or_else(|| "0".to_string())
+                                            };
+                                            let vol_pct = volume();
+                                            let is_html5_mode = html5_audio_tracks_mode();
+                                            rsx! {
+                                                select {
+                                                    class: "field-input",
+                                                    value: "{current_val}",
+                                                    onchange: move |e| {
+                                                        let val = e.value();
+                                                        if val == "-1" {
                                                             is_muted.set(true);
                                                             spawn(async move {
                                                                 let _ = document::eval(&format!(
@@ -6586,16 +6737,90 @@ fn MediaPlayerModal(
                                                                      }}"
                                                                 ));
                                                             });
+                                                            toast.info("Audio disabled (muted)");
+                                                        } else if let Ok(idx) = val.parse::<usize>() {
+                                                            let codec_ok = tracks_snapshot
+                                                                .iter()
+                                                                .find(|t| t.audio_index == idx)
+                                                                .map(|t| is_web_playable_audio_codec(&t.codec))
+                                                                .unwrap_or(true);
+                                                            is_muted.set(false);
+                                                            selected_audio_track.set(Some(idx));
+                                                            let need_alt = !is_html5_mode && (idx > 0 || !codec_ok);
+                                                            spawn(async move {
+                                                                if is_html5_mode {
+                                                                    let _ = document::eval(&format!(
+                                                                        "let v = document.querySelector('.player-video'); \
+                                                                         if (v) {{ \
+                                                                             v.muted = false; \
+                                                                             if (v.audioTracks) {{ \
+                                                                                 for (let i = 0; i < v.audioTracks.length; i++) {{ \
+                                                                                     v.audioTracks[i].enabled = (i === {idx}); \
+                                                                                 }} \
+                                                                             }} \
+                                                                         }}"
+                                                                    ));
+                                                                } else {
+                                                                    let _ = document::eval(&format!(
+                                                                        "if (window.__fastmojo_player && window.__fastmojo_player.syncAltAudio) window.__fastmojo_player.syncAltAudio({need_alt}, false, {vol_pct});"
+                                                                    ));
+                                                                }
+                                                            });
+                                                            toast.success(format!("Switched to Audio Track {}", idx + 1));
                                                         }
                                                     },
+                                                    for tr in tracks_snapshot.iter() {
+                                                        {
+                                                            let idx = tr.audio_index;
+                                                            let ch_lbl = match tr.channels {
+                                                                8 => " 7.1".to_string(),
+                                                                6 => " 5.1".to_string(),
+                                                                2 => " 2.0".to_string(),
+                                                                c if c > 0 => format!(" {c}ch"),
+                                                                _ => String::new(),
+                                                            };
+                                                            let kbps = tr
+                                                                .bit_rate
+                                                                .map(|b| format!(" · {} kbps", b / 1000))
+                                                                .unwrap_or_default();
+                                                            let lang_lbl = if tr.language.trim().is_empty() {
+                                                                "UND".to_string()
+                                                            } else {
+                                                                tr.language.trim().to_uppercase()
+                                                            };
+                                                            let codec_lbl = tr.codec.trim().to_uppercase();
+                                                            let opt_label = if tr.title.trim().is_empty() {
+                                                                format!(
+                                                                    "Track {} · {lang_lbl} [{codec_lbl}{ch_lbl}{kbps}]",
+                                                                    idx + 1
+                                                                )
+                                                            } else {
+                                                                format!(
+                                                                    "Track {} · {lang_lbl} — {} [{codec_lbl}{ch_lbl}{kbps}]",
+                                                                    idx + 1,
+                                                                    tr.title.trim()
+                                                                )
+                                                            };
+                                                            rsx! {
+                                                                option {
+                                                                    key: "eq-aud-opt-{idx}",
+                                                                    value: "{idx}",
+                                                                    "{opt_label}"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    option { value: "-1", "Disable (Mute Audio)" }
                                                 }
-                                                span { class: "mx-sub-filename", "Disable (Mute Audio)" }
+                                                span { class: "muted",
+                                                    "Detected {track_count} track(s) · Supports DTS, Dolby Atmos (E-AC3), AC3, TrueHD, AAC, FLAC, OPUS"
+                                                }
                                             }
                                         }
                                     }
                                 } else {
                                     div { class: "transfer-alert info",
-                                        span { "No ffprobe tracks found for this browser stream (common on Android APK or temporary blob URLs). " }
+                                        span { "No selectable audio tracks found for this stream yet (open files via Play Local / Folders for full DTS & Dolby Atmos MKV track switching, or open in Native Player). " }
                                         button {
                                             class: "button primary sm",
                                             r#type: "button",
@@ -6623,68 +6848,6 @@ fn MediaPlayerModal(
                                             },
                                             "Open in Native Player (ExoPlayer / libmpv)"
                                         }
-                                    }
-                                }
-                                div { class: "setting-row",
-                                    span { class: "muted", "Default Preferred Language" }
-                                    select {
-                                        class: "field-input",
-                                        value: "{preferred_language()}",
-                                        onchange: {
-                                            let api_eq_lang = api.clone();
-                                            move |e| {
-                                                let lang_val = e.value();
-                                                let api = api_eq_lang.clone();
-                                                preferred_language.set(lang_val.clone());
-                                                let tracks_snapshot = audio_tracks.read().clone();
-                                                let matched = match_preferred_audio_track(&tracks_snapshot, &lang_val);
-                                                spawn(async move {
-                                                    let patch = serde_json::json!({ "media_language": lang_val });
-                                                    match api.patch_settings(&patch).await {
-                                                        Ok(_) => {
-                                                            if let Some(idx) = matched {
-                                                                is_muted.set(false);
-                                                                selected_audio_track.set(Some(idx));
-                                                            }
-                                                            let msg = if lang_val.is_empty() {
-                                                                "Default media language set to Auto".to_string()
-                                                            } else if tracks_snapshot.is_empty() {
-                                                                format!(
-                                                                    "Saved {} default — no selectable audio tracks detected for this video",
-                                                                    lang_val.to_uppercase()
-                                                                )
-                                                            } else if matched.is_none() {
-                                                                format!(
-                                                                    "Saved {} default — this video has no matching track",
-                                                                    lang_val.to_uppercase()
-                                                                )
-                                                            } else {
-                                                                format!("Switched audio & saved default: {}", lang_val.to_uppercase())
-                                                            };
-                                                            if matched.is_some() || lang_val.is_empty() {
-                                                                toast.success(msg);
-                                                            } else {
-                                                                toast.info(msg);
-                                                            }
-                                                        }
-                                                        Err(err) => toast.error(err),
-                                                    }
-                                                });
-                                            }
-                                        },
-                                        option { value: "", "Auto (Default Track)" }
-                                        option { value: "eng", "English (eng)" }
-                                        option { value: "hin", "Hindi (hin)" }
-                                        option { value: "tel", "Telugu (tel)" }
-                                        option { value: "tam", "Tamil (tam)" }
-                                        option { value: "kan", "Kannada (kan)" }
-                                        option { value: "mal", "Malayalam (mal)" }
-                                        option { value: "jpn", "Japanese (jpn)" }
-                                        option { value: "kor", "Korean (kor)" }
-                                        option { value: "spa", "Spanish (spa)" }
-                                        option { value: "fre", "French (fre)" }
-                                        option { value: "deu", "German (deu)" }
-                                        option { value: "zho", "Chinese (zho)" }
                                     }
                                 }
                             }

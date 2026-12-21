@@ -864,6 +864,27 @@ class MainActivity : AppCompatActivity() {
                 ).apply { topMargin = dp(4) },
             )
 
+            val versionBadge = TextView(this@MainActivity).apply {
+                text = "v${BuildConfig.VERSION_NAME}"
+                textSize = 11f
+                setTextColor(Color.parseColor("#C7D2FE"))
+                gravity = Gravity.CENTER
+                setPadding(dp(10), dp(3), dp(10), dp(3))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                    cornerRadius = dp(999).toFloat()
+                    setColor(Color.parseColor("#296366F1"))
+                    setStroke(dp(1), Color.parseColor("#596366F1"))
+                }
+            }
+            addView(
+                versionBadge,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(8) },
+            )
+
             val spinner = ProgressBar(this@MainActivity).apply {
                 isIndeterminate = true
                 indeterminateTintList = ColorStateList.valueOf(
