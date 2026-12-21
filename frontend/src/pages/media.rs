@@ -7532,7 +7532,7 @@ fn MediaPlayerModal(
                         div { class: "player-drawer-header",
                             h4 {
                                 Icon { kind: IconKind::ArrowUpRight, size: 17 }
-                                span { "Wireless Cast (No Auth)" }
+                                span { "Cast to Device" }
                             }
                             button {
                                 class: "icon-button sm",
@@ -7542,28 +7542,10 @@ fn MediaPlayerModal(
                         }
                         div { class: "player-drawer-body",
                             if normal_cast_busy() {
-                                p { "Preparing zero-auth Wi-Fi stream…" }
-                            } else if let Some(cast) = normal_cast_info.read().clone() {
-                                div { class: "party-qr-wrap",
-                                    div { class: "party-qr-box", dangerous_inner_html: "{cast.qr_svg}" }
-                                    p { class: "muted", "Scan with Phone or Smart TV on same Wi-Fi — opens straight into stream without password." }
-                                }
-                                div { class: "party-link-box",
-                                    code { "{cast.watch_url}" }
-                                    button {
-                                        class: "button secondary sm",
-                                        onclick: {
-                                            let u = cast.watch_url.clone();
-                                            move |_| {
-                                                let u = u.clone();
-                                                spawn(async move {
-                                                    let _ = document::eval(&format!("navigator.clipboard && navigator.clipboard.writeText({u:?}).catch(function(){{}});"));
-                                                });
-                                                toast.success("LAN Cast URL copied");
-                                            }
-                                        },
-                                        "Copy"
-                                    }
+                                p { class: "muted", "Checking Wi-Fi stream & nearby renderers…" }
+                            } else {
+                                p { class: "muted", style: "margin-top: 0;",
+                                    "Find a TV or wireless display on your Wi-Fi and start playing directly (no QR/OTP required). Use Movie Party when you want QR or 6-digit OTP access control."
                                 }
                                 div { class: "party-actions-row",
                                     button {
@@ -7586,14 +7568,14 @@ fn MediaPlayerModal(
                                                         }
                                                     })();"#
                                                 );
-                                                if let Ok(r) = ev.recv::<String>().await {
-                                                    if r == "NO_REMOTE" {
-                                                        toast.info("Open the Watch URL above in TV browser, or use Chrome Menu -> Cast.");
-                                                    }
+                                                match ev.recv::<String>().await.as_deref() {
+                                                    Ok("OK") => toast.success("Connected to nearby display"),
+                                                    Ok("NO_REMOTE") => toast.info("No wireless renderer found in this window — copy the stream link below on your TV/phone browser, or press Win+K on Windows."),
+                                                    _ => {}
                                                 }
                                             });
                                         },
-                                        "Wireless Nearby TV Picker"
+                                        "Find Nearby Device"
                                     }
                                     button {
                                         class: if projector_mode() { "button primary sm" } else { "button secondary sm" },
@@ -7612,28 +7594,52 @@ fn MediaPlayerModal(
                                                 });
                                             }
                                         },
-                                        if projector_mode() { "Projector Silent: ON" } else { "Projector Silent Mode" }
+                                        if projector_mode() { "Projector Silent: ON" } else { "Projector Silent" }
                                     }
-                                    button {
-                                        class: "button danger sm",
-                                        onclick: {
-                                            let api = api.clone();
-                                            let fn_stop = filename.clone();
-                                            move |_| {
+                                    if normal_cast_info.read().is_some() {
+                                        button {
+                                            class: "button danger sm",
+                                            onclick: {
                                                 let api = api.clone();
-                                                let fn_s = fn_stop.clone();
-                                                normal_cast_info.set(None);
-                                                projector_mode.set(false);
-                                                drawer.set(None);
-                                                spawn(async move {
-                                                    let _ = document::eval("let v = document.querySelector('.player-video'); if (v) { v.muted = false; v.style.opacity = '1'; }");
-                                                    let _ = api.disable_normal_stream(&fn_s).await;
-                                                    let _ = api.set_projector_mode(false).await;
-                                                });
-                                                toast.info("Wireless cast stopped");
-                                            }
-                                        },
-                                        "Stop Streaming"
+                                                let fn_stop = filename.clone();
+                                                move |_| {
+                                                    let api = api.clone();
+                                                    let fn_s = fn_stop.clone();
+                                                    normal_cast_info.set(None);
+                                                    projector_mode.set(false);
+                                                    drawer.set(None);
+                                                    spawn(async move {
+                                                        let _ = document::eval("let v = document.querySelector('.player-video'); if (v) { v.muted = false; v.style.opacity = '1'; }");
+                                                        let _ = api.disable_normal_stream(&fn_s).await;
+                                                        let _ = api.set_projector_mode(false).await;
+                                                    });
+                                                    toast.info("Casting stopped");
+                                                }
+                                            },
+                                            "Stop Casting"
+                                        }
+                                    }
+                                }
+                                if let Some(cast) = normal_cast_info.read().clone() {
+                                    div { class: "party-link-box", style: "margin-top: 12px;",
+                                        code { "{cast.watch_url}" }
+                                        button {
+                                            class: "button secondary sm",
+                                            onclick: {
+                                                let u = cast.watch_url.clone();
+                                                move |_| {
+                                                    let u = u.clone();
+                                                    spawn(async move {
+                                                        let _ = document::eval(&format!("navigator.clipboard && navigator.clipboard.writeText({u:?}).catch(function(){{}});"));
+                                                    });
+                                                    toast.success("Stream URL copied");
+                                                }
+                                            },
+                                            "Copy Link"
+                                        }
+                                    }
+                                    p { class: "muted", style: "font-size: 0.78rem; margin-top: 6px;",
+                                        "Direct Wi-Fi link — open on any Smart TV or phone browser on the same network (no sign-in)."
                                     }
                                 }
                             }
