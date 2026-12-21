@@ -57,7 +57,7 @@ def _has_local_ocr() -> bool:
     return bool(shutil.which("tesseract") or (sys.platform == "win32" and WIN_OCR_SCRIPT.exists()))
 
 
-APP_VERSION = "3.2.4.53"
+APP_VERSION = "3.2.4.54"
 GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/Jayanth0721/FastMojoApp-FMA/releases/latest"
 GITHUB_LATEST_RELEASE_PAGE = "https://github.com/Jayanth0721/FastMojoApp-FMA/releases/latest"
 

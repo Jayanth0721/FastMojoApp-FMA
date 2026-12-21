@@ -151,10 +151,16 @@ def api_get_local_media_subtitles(item_id: str, request: Request, track: int = 0
 
 
 @router.get("/api/media/local-audio-stream/{item_id}")
-def api_stream_local_audio_only(item_id: str, request: Request, track: int = 0):
+def api_stream_local_audio_only(
+    item_id: str,
+    request: Request,
+    track: int = 0,
+    t: float = 0.0,
+    live: int = 0,
+):
     if _is_remote_locked(request):
         raise HTTPException(status_code=403, detail="Local media audio is only accessible on this device.")
-    return stream_local_audio_only(item_id, request, audio_track=track)
+    return stream_local_audio_only(item_id, request, audio_track=track, start_sec=t, live=bool(live))
 
 
 @router.get("/api/media/local-stream/{item_id}")
@@ -186,7 +192,13 @@ def get_media_subtitles(filename: str, track: int = 0) -> Response:
 
 
 @router.get("/api/media/audio-stream/{filename}")
-def serve_media_audio_only(filename: str, request: Request, track: int = 0):
+def serve_media_audio_only(
+    filename: str,
+    request: Request,
+    track: int = 0,
+    t: float = 0.0,
+    live: int = 0,
+):
     if _is_remote_locked(request):
         vtok = (
             request.cookies.get(PARTY_COOKIE_NAME)
@@ -196,7 +208,7 @@ def serve_media_audio_only(filename: str, request: Request, track: int = 0):
         pid = request.query_params.get("party")
         if not is_file_authorized_for_remote(filename, viewer_token=vtok, party_id=pid):
             raise HTTPException(status_code=403, detail="Unauthorized stream access")
-    return build_audio_stream_response(filename, request, audio_track=track)
+    return build_audio_stream_response(filename, request, audio_track=track, start_sec=t, live=bool(live))
 
 
 @router.get("/uploads/{filename}")

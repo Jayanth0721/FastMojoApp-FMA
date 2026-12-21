@@ -493,8 +493,9 @@ class MainActivity : AppCompatActivity() {
             "native_player_open" -> {
                 val url = msg.optString("url", "").trim()
                 val posMs = (msg.optDouble("positionSec", 0.0) * 1000.0).toLong().coerceAtLeast(0L)
+                val audioTrack = if (msg.has("audioTrack")) msg.optInt("audioTrack", -1) else -1
                 if (url.isNotEmpty()) {
-                    runOnUiThread { openExoPlayer(url, posMs) }
+                    runOnUiThread { openExoPlayer(url, posMs, audioTrack) }
                 }
             }
             "native_player_control" -> {
@@ -971,11 +972,26 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun openExoPlayer(url: String, positionMs: Long) {
+    private var pendingAudioTrack: Int = -1
+
+    private fun openExoPlayer(url: String, positionMs: Long, audioTrack: Int = -1) {
         if (isDestroyed || isFinishing) return
+        pendingAudioTrack = audioTrack
         val player = exoPlayer ?: ExoPlayer.Builder(this).build().also { p ->
             p.addListener(object : Player.Listener {
                 override fun onTracksChanged(tracks: Tracks) {
+                    val wanted = pendingAudioTrack
+                    if (wanted >= 0) {
+                        val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+                        if (wanted < audioGroups.size) {
+                            pendingAudioTrack = -1
+                            val group = audioGroups[wanted].mediaTrackGroup
+                            p.trackSelectionParameters = p.trackSelectionParameters
+                                .buildUpon()
+                                .setOverrideForType(TrackSelectionOverride(group, 0))
+                                .build()
+                        }
+                    }
                     dispatchExoTracksToWebView(tracks)
                 }
             })

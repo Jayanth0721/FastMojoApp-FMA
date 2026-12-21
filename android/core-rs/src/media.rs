@@ -944,6 +944,116 @@ where
 #[derive(Debug, Deserialize)]
 pub struct AudioStreamQuery {
     pub track: Option<usize>,
+    pub t: Option<f64>,
+    pub live: Option<u8>,
+}
+
+struct ChildKillGuard(Option<std::process::Child>);
+
+impl Drop for ChildKillGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn stream_live_audio_mp3_response(
+    file_path: &Path,
+    audio_track: usize,
+    start_sec: f64,
+) -> Response {
+    let Some(ffmpeg_bin) = locate_binary("ffmpeg") else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "ffmpeg is required to switch audio tracks",
+        );
+    };
+    let mut cmd = Command::new(ffmpeg_bin);
+    hide_console_window(&mut cmd);
+    cmd.args(["-hide_banner", "-loglevel", "error"]);
+    let safe_start = if start_sec.is_finite() && start_sec > 0.05 {
+        start_sec
+    } else {
+        0.0
+    };
+    if safe_start > 0.05 {
+        cmd.args(["-ss", &format!("{safe_start:.3}")]);
+    }
+    cmd.arg("-i")
+        .arg(file_path)
+        .args(["-vn", "-sn", "-dn", "-map"])
+        .arg(format!("0:a:{audio_track}"))
+        .args([
+            "-ac",
+            "2",
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            "192k",
+            "-flush_packets",
+            "1",
+            "-f",
+            "mp3",
+            "pipe:1",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(_) => {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "Unable to start audio track decoder",
+            )
+        }
+    };
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed capturing audio stream output",
+        );
+    };
+
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(16);
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let _guard = ChildKillGuard(Some(child));
+        let mut buf = [0u8; 16384];
+        loop {
+            match stdout.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if tx
+                        .blocking_send(Ok(bytes::Bytes::copy_from_slice(&buf[..n])))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.blocking_send(Err(e));
+                    break;
+                }
+            }
+        }
+    });
+
+    let stream = tokio_stream::wrappers::ReceiverStream::new(rx);
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "audio/mpeg"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        Body::from_stream(stream),
+    )
+        .into_response()
 }
 
 fn run_ffmpeg_audio_only_m4a(
@@ -1263,6 +1373,10 @@ pub async fn stream_media_audio_only(
         return json_error(StatusCode::NOT_FOUND, "File not found");
     }
     let track_idx = audio_q.track.unwrap_or(0);
+    let start_sec = audio_q.t.unwrap_or(0.0);
+    if audio_q.live == Some(1) || start_sec > 0.05 {
+        return stream_live_audio_mp3_response(&file_path, track_idx, start_sec);
+    }
     let m4a = match tokio::task::spawn_blocking(move || {
         ensure_audio_only_m4a_sync(&uploads_dir, &file_path, track_idx)
     })
@@ -1300,6 +1414,10 @@ pub async fn stream_local_audio_only(
         Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Workspace lock poisoned"),
     };
     let track_idx = query.track.unwrap_or(0);
+    let start_sec = query.t.unwrap_or(0.0);
+    if query.live == Some(1) || start_sec > 0.05 {
+        return stream_live_audio_mp3_response(&file_path, track_idx, start_sec);
+    }
     let m4a = match tokio::task::spawn_blocking(move || {
         ensure_audio_only_m4a_sync(&uploads_dir, &file_path, track_idx)
     })

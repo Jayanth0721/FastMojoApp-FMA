@@ -94,8 +94,22 @@ impl ApiClient {
     }
 
     pub fn media_audio_stream_url(&self, filename: &str, track_idx: usize) -> String {
+        self.media_audio_stream_url_at(filename, track_idx, 0.0)
+    }
+
+    pub fn media_audio_stream_url_at(
+        &self,
+        filename: &str,
+        track_idx: usize,
+        start_sec: f64,
+    ) -> String {
+        let safe_t = if start_sec.is_finite() && start_sec > 0.05 {
+            start_sec
+        } else {
+            0.0
+        };
         self.url(&format!(
-            "/api/media/audio-stream/{}?track={track_idx}",
+            "/api/media/audio-stream/{}?track={track_idx}&t={safe_t:.2}&live=1",
             encode_uri_component(filename)
         ))
     }
@@ -2048,8 +2062,22 @@ impl ApiClient {
     }
 
     pub fn local_audio_stream_url(&self, item_id: &str, track_idx: usize) -> String {
+        self.local_audio_stream_url_at(item_id, track_idx, 0.0)
+    }
+
+    pub fn local_audio_stream_url_at(
+        &self,
+        item_id: &str,
+        track_idx: usize,
+        start_sec: f64,
+    ) -> String {
+        let safe_t = if start_sec.is_finite() && start_sec > 0.05 {
+            start_sec
+        } else {
+            0.0
+        };
         self.url(&format!(
-            "/api/media/local-audio-stream/{}?track={track_idx}",
+            "/api/media/local-audio-stream/{}?track={track_idx}&t={safe_t:.2}&live=1",
             encode_uri_component(item_id)
         ))
     }

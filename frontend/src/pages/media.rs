@@ -3534,6 +3534,9 @@ fn MediaPlayerModal(
     let mut selected_audio_track = use_signal(|| None::<usize>);
     let mut selected_sub_track = use_signal(|| None::<usize>);
     let mut html5_audio_tracks_mode = use_signal(|| false);
+    let mut alt_start_sec = use_signal(|| 0.0_f64);
+    let mut alt_audio_failed = use_signal(|| false);
+    let mut alt_stream_nonce = use_signal(|| 0_u64);
     let mut resume_time_after_switch = use_signal(|| None::<f64>);
 
     // MX-Style Simplified Player HUD & Custom Seekbar State
@@ -3630,6 +3633,8 @@ fn MediaPlayerModal(
             selected_audio_track.set(None);
             selected_sub_track.set(None);
             html5_audio_tracks_mode.set(false);
+            alt_start_sec.set(0.0);
+            alt_audio_failed.set(false);
             let local_stream_id = if is_local {
                 extract_local_stream_id(&cur_url)
             } else {
@@ -3700,6 +3705,36 @@ fn MediaPlayerModal(
         _ => {}
     });
 
+    // Synchronize `<audio id="theatre-alt-audio">` and `<video>` mute/volume state AFTER Dioxus commits DOM updates
+    let url_for_audio_sync = url.clone();
+    use_effect(move || {
+        if !is_video {
+            return;
+        }
+        let tracks_snap = audio_tracks.read();
+        let cur_idx = selected_audio_track();
+        let selected_meta = cur_idx.and_then(|idx| tracks_snap.iter().find(|t| t.audio_index == idx));
+        let has_source = !is_local || extract_local_stream_id(&url_for_audio_sync).is_some();
+        let needs_alt = !html5_audio_tracks_mode()
+            && !alt_audio_failed()
+            && has_source
+            && match (cur_idx, selected_meta) {
+                (Some(idx), Some(meta)) => idx > 0 || !is_web_playable_audio_codec(&meta.codec),
+                (Some(idx), None) => idx > 0,
+                (None, _) => false,
+            };
+        let muted_flag = is_muted();
+        let vol_pct = volume();
+        let start_s = alt_start_sec();
+        let _nonce = alt_stream_nonce();
+        spawn(async move {
+            let _ = document::eval(&format!(
+                "if (window.__fastmojo_player && window.__fastmojo_player.syncAltAudio) \
+                 window.__fastmojo_player.syncAltAudio({needs_alt}, {muted_flag}, {vol_pct}, {start_s:.3});"
+            ));
+        });
+    });
+
     let mut queue = use_signal(|| playlist.clone());
     let mut repeat_mode = use_signal(|| "off".to_string());
     let mut is_shuffle = use_signal(|| false);
@@ -3759,7 +3794,7 @@ fn MediaPlayerModal(
                         window.__fma_volume = clamped;
                         let gainVal = clamped / 100.0;
                         let alt = document.getElementById('theatre-alt-audio');
-                        if (alt && alt.getAttribute('src')) {
+                        if (window.__fma_has_alt && alt && alt.getAttribute('src')) {
                             alt.volume = Math.min(1.0, gainVal);
                             if (this.gainNode) this.gainNode.gain.value = 0;
                         } else if (this.gainNode) {
@@ -3769,23 +3804,39 @@ fn MediaPlayerModal(
                             if (v) v.volume = Math.min(1.0, gainVal);
                         }
                     },
-                    syncAltAudio: function(hasAlt, uiMuted, volPct) {
+                    syncAltAudio: function(hasAlt, uiMuted, volPct, startSec) {
                         let v = document.querySelector('.player-video');
                         let alt = document.getElementById('theatre-alt-audio');
+                        window.__fma_has_alt = !!hasAlt;
+                        if (typeof startSec === 'number' && isFinite(startSec)) {
+                            window.__fma_alt_start_sec = Math.max(0, startSec);
+                        }
                         if (!v) return;
+                        this.init();
+                        if (this.audioCtx && this.audioCtx.state === 'suspended') {
+                            this.audioCtx.resume().catch(function(){});
+                        }
                         if (hasAlt && alt && alt.getAttribute('src')) {
                             v.muted = true;
+                            if (this.gainNode) this.gainNode.gain.value = 0;
                             alt.muted = !!uiMuted;
                             alt.playbackRate = v.playbackRate || 1.0;
                             alt.volume = Math.min(1.0, Math.max(0, Math.min(200, volPct || 100)) / 100.0);
-                            if (alt.readyState >= 1 && isFinite(v.currentTime)) {
-                                if (Math.abs((alt.currentTime || 0) - v.currentTime) > 0.15) {
-                                    try { alt.currentTime = v.currentTime; } catch (_) {}
-                                }
+                            let base = window.__fma_alt_start_sec || 0;
+                            let relTarget = Math.max(0, (v.currentTime || 0) - base);
+                            if (alt.readyState >= 1 && isFinite(relTarget) && Math.abs((alt.currentTime || 0) - relTarget) > 0.45) {
+                                try {
+                                    if (alt.seekable && alt.seekable.length > 0 && relTarget <= alt.seekable.end(alt.seekable.length - 1)) {
+                                        alt.currentTime = relTarget;
+                                    }
+                                } catch (_) {}
                             }
                             if (!v.paused) alt.play().catch(function(){});
                             else alt.pause();
                         } else {
+                            if (alt) {
+                                try { alt.pause(); alt.removeAttribute('src'); } catch (_) {}
+                            }
                             v.muted = !!uiMuted;
                             this.setVolume(volPct || 100);
                         }
@@ -4005,7 +4056,7 @@ fn MediaPlayerModal(
                             shadowCss = '0 0 8px rgba(0,0,0,0.95), 0 0 12px rgba(0,0,0,0.8)';
                         }
                         let fontWeight = weight === 'bold' ? '700' : '500';
-                        style.innerHTML = 'video::cue { font-size: ' + size + 'px !important; color: ' + color + ' !important; background-color: rgba(0, 0, 0, ' + alpha + ') !important; text-shadow: ' + shadowCss + ' !important; font-weight: ' + fontWeight + ' !important; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important; line-height: 1.35 !important; }';
+                        style.innerHTML = 'video::cue { font-size: ' + size + 'px !important; color: ' + color + ' !important; background-color: rgba(0, 0, 0, ' + alpha + ') !important; text-shadow: ' + shadowCss + ' !important; font-weight: ' + fontWeight + ' !important; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important; line-height: 1.35 !important; } video.player-video::-webkit-media-text-track-container { transform: translateY(-56px) !important; transition: transform 200ms ease !important; } .player-theatre-root:not(.hud-hidden) video.player-video::-webkit-media-text-track-container { transform: translateY(-96px) !important; }';
                         if (!document.getElementById('sub-custom-style')) {
                             document.head.appendChild(style);
                         }
@@ -4112,8 +4163,12 @@ fn MediaPlayerModal(
                             self.syncScrubberUi(v.currentTime || 0, v.duration || 0);
                             if (v.videoWidth && v.videoHeight) updateMeta();
                             let alt = document.getElementById('theatre-alt-audio');
-                            if (alt && alt.getAttribute('src') && !alt.paused && Math.abs((alt.currentTime || 0) - (v.currentTime || 0)) > 0.25) {
-                                try { alt.currentTime = v.currentTime; } catch (_) {}
+                            if (window.__fma_has_alt && alt && alt.getAttribute('src') && !alt.paused) {
+                                let base = window.__fma_alt_start_sec || 0;
+                                let relTarget = Math.max(0, (v.currentTime || 0) - base);
+                                if (Math.abs((alt.currentTime || 0) - relTarget) > 0.45 && alt.seekable && alt.seekable.length > 0 && relTarget <= alt.seekable.end(alt.seekable.length - 1)) {
+                                    try { alt.currentTime = relTarget; } catch (_) {}
+                                }
                             }
                         };
                         v.onplay = function() {
@@ -4122,8 +4177,7 @@ fn MediaPlayerModal(
                             let r = document.getElementById('fastmojo-theatre-root');
                             if (r) r.classList.remove('hud-hidden');
                             let alt = document.getElementById('theatre-alt-audio');
-                            if (alt && alt.getAttribute('src')) {
-                                if (isFinite(v.currentTime)) { try { alt.currentTime = v.currentTime; } catch (_) {} }
+                            if (window.__fma_has_alt && alt && alt.getAttribute('src')) {
                                 alt.playbackRate = v.playbackRate || 1.0;
                                 alt.play().catch(function(){});
                             }
@@ -4138,8 +4192,12 @@ fn MediaPlayerModal(
                         };
                         v.onseeked = function() {
                             let alt = document.getElementById('theatre-alt-audio');
-                            if (alt && alt.getAttribute('src') && isFinite(v.currentTime)) {
-                                try { alt.currentTime = v.currentTime; } catch (_) {}
+                            if (window.__fma_has_alt && alt && alt.getAttribute('src') && isFinite(v.currentTime)) {
+                                let base = window.__fma_alt_start_sec || 0;
+                                let relTarget = Math.max(0, (v.currentTime || 0) - base);
+                                if (v.currentTime >= base && alt.seekable && alt.seekable.length > 0 && relTarget <= alt.seekable.end(alt.seekable.length - 1)) {
+                                    try { alt.currentTime = relTarget; } catch (_) {}
+                                }
                             }
                         };
                         v.onratechange = function() {
@@ -4598,7 +4656,9 @@ fn MediaPlayerModal(
                             let tracks_snap = audio_tracks.read();
                             let cur_idx = selected_audio_track();
                             let selected_meta = cur_idx.and_then(|idx| tracks_snap.iter().find(|t| t.audio_index == idx));
-                            let needs_alt_audio = if html5_audio_tracks_mode() {
+                            let start_sec_val = alt_start_sec();
+                            let stream_nonce_val = alt_stream_nonce();
+                            let needs_alt_audio = if html5_audio_tracks_mode() || alt_audio_failed() {
                                 false
                             } else {
                                 match (cur_idx, selected_meta) {
@@ -4610,9 +4670,9 @@ fn MediaPlayerModal(
                             let alt_audio_url: Option<String> = if is_video && needs_alt_audio {
                                 let t_idx = cur_idx.unwrap_or(0);
                                 if !is_local {
-                                    Some(api.media_audio_stream_url(&filename, t_idx))
+                                    Some(api.media_audio_stream_url_at(&filename, t_idx, start_sec_val))
                                 } else if let Some(lid) = extract_local_stream_id(&url) {
-                                    Some(api.local_audio_stream_url(&lid, t_idx))
+                                    Some(api.local_audio_stream_url_at(&lid, t_idx, start_sec_val))
                                 } else {
                                     None
                                 }
@@ -4697,7 +4757,7 @@ fn MediaPlayerModal(
                                             }
                                             let _ = document::eval("if (window.__fastmojo_player && window.__fastmojo_player.bindVideo) window.__fastmojo_player.bindVideo();");
                                             let _ = document::eval(&format!(
-                                                "if (window.__fastmojo_player && window.__fastmojo_player.syncAltAudio) window.__fastmojo_player.syncAltAudio({has_alt_flag}, {muted_flag}, {vol_pct});"
+                                                "if (window.__fastmojo_player && window.__fastmojo_player.syncAltAudio) window.__fastmojo_player.syncAltAudio({has_alt_flag}, {muted_flag}, {vol_pct}, {start_sec_val:.3});"
                                             ));
                                         });
                                     },
@@ -4705,9 +4765,36 @@ fn MediaPlayerModal(
                                         spawn(async move {
                                             let _ = document::eval("if (window.__fastmojo_player && window.__fastmojo_player.bindScrubber) window.__fastmojo_player.bindScrubber();");
                                             let _ = document::eval(&format!(
-                                                "if (window.__fastmojo_player && window.__fastmojo_player.syncAltAudio) window.__fastmojo_player.syncAltAudio({has_alt_flag}, {muted_flag}, {vol_pct});"
+                                                "if (window.__fastmojo_player && window.__fastmojo_player.syncAltAudio) window.__fastmojo_player.syncAltAudio({has_alt_flag}, {muted_flag}, {vol_pct}, {start_sec_val:.3});"
                                             ));
                                         });
+                                    },
+                                    onseeked: move |_| {
+                                        if has_alt_flag {
+                                            let base_sec = start_sec_val;
+                                            spawn(async move {
+                                                let mut ev = document::eval(&format!(
+                                                    "try {{ \
+                                                        const v = document.querySelector('.player-video'); \
+                                                        const a = document.getElementById('theatre-alt-audio'); \
+                                                        if (!v || !isFinite(v.currentTime)) {{ dioxus.send(''); return; }} \
+                                                        const vc = v.currentTime; \
+                                                        const ac = (a && isFinite(a.currentTime)) ? a.currentTime : 0; \
+                                                        if (vc < ({base_sec} - 0.5) || Math.abs(vc - ({base_sec} + ac)) > 2.5) {{ \
+                                                            dioxus.send(String(vc)); \
+                                                        }} else {{ \
+                                                            dioxus.send(''); \
+                                                        }} \
+                                                    }} catch (_) {{ dioxus.send(''); }}"
+                                                ));
+                                                if let Ok(raw) = ev.recv::<String>().await {
+                                                    if let Ok(new_t) = raw.trim().parse::<f64>() {
+                                                        alt_start_sec.set(new_t.max(0.0));
+                                                        alt_stream_nonce.set(alt_stream_nonce() + 1);
+                                                    }
+                                                }
+                                            });
+                                        }
                                     },
                                     onended: {
                                         let next_track = next_name.clone();
@@ -4738,8 +4825,9 @@ fn MediaPlayerModal(
                                 if let Some(ref aurl) = alt_audio_url {
                                     audio {
                                         id: "theatre-alt-audio",
-                                        key: "{aurl}",
+                                        key: "{aurl}:{stream_nonce_val}",
                                         src: "{aurl}",
+                                        autoplay: true,
                                         preload: "auto",
                                         muted: muted_flag,
                                         loop: loop_mode() || repeat_mode() == "one",
@@ -4747,12 +4835,39 @@ fn MediaPlayerModal(
                                         oncanplay: move |_| {
                                             spawn(async move {
                                                 let _ = document::eval(&format!(
-                                                    "if (window.__fastmojo_player && window.__fastmojo_player.syncAltAudio) window.__fastmojo_player.syncAltAudio(true, {muted_flag}, {vol_pct});"
+                                                    "if (window.__fastmojo_player && window.__fastmojo_player.syncAltAudio) window.__fastmojo_player.syncAltAudio(true, {muted_flag}, {vol_pct}, {start_sec_val:.3});"
                                                 ));
                                             });
                                         },
                                         onerror: move |_| {
-                                            toast.info("Audio track decode unavailable in browser — try Native player or AAC track");
+                                            let wanted_track = cur_idx.unwrap_or(0);
+                                            spawn(async move {
+                                                let mut ev = document::eval(&format!(
+                                                    "try {{ \
+                                                        const v = document.querySelector('.player-video'); \
+                                                        const rawSrc = v ? (v.currentSrc || v.src || '') : ''; \
+                                                        const pos = v ? (v.currentTime || 0) : 0; \
+                                                        if (window.FastMojoNative && rawSrc) {{ \
+                                                            if (v) v.pause(); \
+                                                            window.FastMojoNative.postMessage(JSON.stringify({{ \
+                                                                type: 'native_player_open', \
+                                                                url: rawSrc, \
+                                                                positionSec: pos, \
+                                                                audioTrack: {wanted_track} \
+                                                            }})); \
+                                                            dioxus.send('ANDROID'); \
+                                                        }} else {{ \
+                                                            dioxus.send('WEB'); \
+                                                        }} \
+                                                    }} catch (_) {{ dioxus.send('WEB'); }}"
+                                                ));
+                                                if let Ok("ANDROID") = ev.recv::<String>().await.as_deref() {
+                                                    toast.info("Switched to Native ExoPlayer for multi-audio track");
+                                                } else {
+                                                    alt_audio_failed.set(true);
+                                                    toast.info("Switched-track stream unavailable; restored video audio");
+                                                }
+                                            });
                                         },
                                     }
                                 }
@@ -6739,16 +6854,11 @@ fn MediaPlayerModal(
                                                             });
                                                             toast.info("Audio disabled (muted)");
                                                         } else if let Ok(idx) = val.parse::<usize>() {
-                                                            let codec_ok = tracks_snapshot
-                                                                .iter()
-                                                                .find(|t| t.audio_index == idx)
-                                                                .map(|t| is_web_playable_audio_codec(&t.codec))
-                                                                .unwrap_or(true);
-                                                            is_muted.set(false);
-                                                            selected_audio_track.set(Some(idx));
-                                                            let need_alt = !is_html5_mode && (idx > 0 || !codec_ok);
-                                                            spawn(async move {
-                                                                if is_html5_mode {
+                                                            if is_html5_mode {
+                                                                is_muted.set(false);
+                                                                alt_audio_failed.set(false);
+                                                                selected_audio_track.set(Some(idx));
+                                                                spawn(async move {
                                                                     let _ = document::eval(&format!(
                                                                         "let v = document.querySelector('.player-video'); \
                                                                          if (v) {{ \
@@ -6760,12 +6870,29 @@ fn MediaPlayerModal(
                                                                              }} \
                                                                          }}"
                                                                     ));
-                                                                } else {
-                                                                    let _ = document::eval(&format!(
-                                                                        "if (window.__fastmojo_player && window.__fastmojo_player.syncAltAudio) window.__fastmojo_player.syncAltAudio({need_alt}, false, {vol_pct});"
-                                                                    ));
-                                                                }
-                                                            });
+                                                                });
+                                                            } else {
+                                                                spawn(async move {
+                                                                    let mut ev = document::eval(
+                                                                        "try { \
+                                                                            const v = document.querySelector('.player-video'); \
+                                                                            dioxus.send(v && isFinite(v.currentTime) ? String(v.currentTime) : '0'); \
+                                                                        } catch (_) { dioxus.send('0'); }"
+                                                                    );
+                                                                    let cur_pos = ev
+                                                                        .recv::<String>()
+                                                                        .await
+                                                                        .ok()
+                                                                        .and_then(|s| s.trim().parse::<f64>().ok())
+                                                                        .unwrap_or(0.0)
+                                                                        .max(0.0);
+                                                                    is_muted.set(false);
+                                                                    alt_audio_failed.set(false);
+                                                                    alt_start_sec.set(cur_pos);
+                                                                    alt_stream_nonce.set(alt_stream_nonce() + 1);
+                                                                    selected_audio_track.set(Some(idx));
+                                                                });
+                                                            }
                                                             toast.success(format!("Switched to Audio Track {}", idx + 1));
                                                         }
                                                     },

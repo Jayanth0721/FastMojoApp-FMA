@@ -490,14 +490,87 @@ def _ensure_audio_only_m4a(file_path: Path, audio_track: int) -> Path:
     return cached
 
 
+def build_live_audio_stream_response(
+    file_path: Path, audio_track: int = 0, start_sec: float = 0.0
+) -> StreamingResponse:
+    """Stream one embedded audio track immediately as MP3 chunks starting at `start_sec`."""
+    if audio_track < 0:
+        raise HTTPException(status_code=400, detail="Invalid audio track index")
+    ffmpeg_bin = find_bundled_binary("ffmpeg")
+    if not ffmpeg_bin:
+        raise HTTPException(status_code=503, detail="ffmpeg is required to switch audio tracks")
+
+    cmd = [ffmpeg_bin, "-hide_banner", "-loglevel", "error"]
+    safe_start = max(0.0, float(start_sec or 0.0))
+    if safe_start > 0.05:
+        cmd.extend(["-ss", f"{safe_start:.3f}"])
+    cmd.extend([
+        "-i",
+        str(file_path),
+        "-vn",
+        "-sn",
+        "-dn",
+        "-map",
+        f"0:a:{audio_track}",
+        "-ac",
+        "2",
+        "-c:a",
+        "libmp3lame",
+        "-b:a",
+        "192k",
+        "-flush_packets",
+        "1",
+        "-f",
+        "mp3",
+        "pipe:1",
+    ])
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        **hidden_subprocess_kwargs(),
+    )
+
+    def _iter_audio():
+        try:
+            assert proc.stdout is not None
+            while True:
+                chunk = proc.stdout.read(16384)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            try:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=2)
+            except Exception:
+                pass
+
+    return StreamingResponse(
+        _iter_audio(),
+        media_type="audio/mpeg",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 def build_audio_stream_response(
-    filename: str, request: Request, audio_track: int = 0
+    filename: str,
+    request: Request,
+    audio_track: int = 0,
+    start_sec: float = 0.0,
+    live: bool = False,
 ) -> StreamingResponse | FileResponse:
-    """Serve an extracted single audio stream (`audio/mp4`) with byte-range seeking."""
+    """Serve an extracted single audio stream (`audio/mpeg` live or cached `audio/mp4`) cleanly."""
     clean_name = safe_filename(filename)
     file_path = safe_resolve(UPLOAD_DIR, clean_name)
     if not file_path.exists() or not file_path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
+    if live or start_sec > 0.05:
+        return build_live_audio_stream_response(file_path, audio_track=audio_track, start_sec=start_sec)
     cached = _ensure_audio_only_m4a(file_path, audio_track)
     resp = _serve_file_with_ranges(cached, "audio/mp4", request)
     resp.headers["X-Content-Type-Options"] = "nosniff"
@@ -982,9 +1055,13 @@ def extract_local_subtitle_webvtt(item_id: str, sub_track: int = 0) -> str:
 
 
 def stream_local_audio_only(
-    item_id: str, request: Request, audio_track: int = 0
+    item_id: str,
+    request: Request,
+    audio_track: int = 0,
+    start_sec: float = 0.0,
+    live: bool = False,
 ) -> StreamingResponse | FileResponse:
-    """Extract and stream one embedded audio track from a local media item (`.m4a`)."""
+    """Extract and stream one embedded audio track from a local media item (live MP3 or cached `.m4a`)."""
     if not re.match(r"^f_[0-9a-f]{16}$", item_id):
         raise HTTPException(status_code=400, detail="Invalid media item id")
     with _LOCAL_INDEX_LOCK:
@@ -994,6 +1071,8 @@ def stream_local_audio_only(
     file_path, _media_type = entry
     if not file_path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
+    if live or start_sec > 0.05:
+        return build_live_audio_stream_response(file_path, audio_track=audio_track, start_sec=start_sec)
     cached = _ensure_audio_only_m4a(file_path, audio_track)
     resp = _serve_file_with_ranges(cached, "audio/mp4", request)
     resp.headers["X-Content-Type-Options"] = "nosniff"

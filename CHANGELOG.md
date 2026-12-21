@@ -2,6 +2,13 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v3.2.4.54]
+
+### Fixed & Improved
+- **Instant Live Multi-Track Audio Switching:** Switched browser audio track streaming (`?live=1&t=<offset>`) to real-time `-ss` keyframe-seeked MP3 pipe streaming (`ffmpeg -f mp3 pipe:1`), fixing multi-track silence/buffering hangs on large MKVs (`DTS`, `Dolby Atmos E-AC3`, `AC3`, `TrueHD`, `AAC`), plus post-commit `use_effect` audio/video unmute synchronization and ExoPlayer `audioTrack` auto-handoff on Android.
+- **Subtitle Position Raised:** Raised subtitles above bottom edge & HUD controls (`translateY(-56px)` during playback, `-96px` when bottom controls are visible).
+- **SignPath Foundation CI Ready:** Added optional `signpath/github-action-submit-signing-request` signing stages + code signing policy & roles in `SECURITY.md` and `README.md`.
+
 ## [v3.2.4.53]
 
 ### Fixed & Improved

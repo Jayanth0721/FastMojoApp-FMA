@@ -1,3 +1,4 @@
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -95,6 +96,32 @@ class TestLocalFolders(unittest.TestCase):
             self.assertEqual(r_a0.status_code, 200)
             self.assertEqual(r_a0.content, b"M4A_TRACK_ZERO_ATMOS_CONVERTED")
             mocked_aud.assert_called_once()
+
+        # Verify live multi-track audio switching endpoint (`live=1&t=...`) with real FFmpeg when available
+        ffmpeg_bin = media_service.find_bundled_binary("ffmpeg")
+        if ffmpeg_bin:
+            multi_mkv = self.root / "multi_audio_test.mkv"
+            subprocess.run(
+                [
+                    ffmpeg_bin, "-y",
+                    "-f", "lavfi", "-i", "color=c=black:s=64x64:d=2",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                    "-f", "lavfi", "-i", "sine=frequency=880:duration=2",
+                    "-map", "0:v:0", "-map", "1:a:0", "-map", "2:a:0",
+                    "-c:v", "libx264", "-c:a:0", "aac", "-c:a:1", "aac",
+                    str(multi_mkv),
+                ],
+                capture_output=True,
+                check=False,
+            )
+            if multi_mkv.exists() and multi_mkv.stat().st_size > 0:
+                picked = self.client.post("/api/media/open-local-file", json={"path": str(multi_mkv)})
+                if picked.status_code == 200:
+                    mkv_id = picked.json()["item"]["id"]
+                    r_live = self.client.get(f"/api/media/local-audio-stream/{mkv_id}?track=1&t=0.5&live=1")
+                    self.assertEqual(r_live.status_code, 200)
+                    self.assertEqual(r_live.headers.get("content-type"), "audio/mpeg")
+                    self.assertGreater(len(r_live.content), 200)
 
         self.assertEqual(self.client.get("/api/media/local-audio-stream/bad").status_code, 400)
 

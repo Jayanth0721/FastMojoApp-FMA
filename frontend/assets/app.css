@@ -2989,6 +2989,15 @@ select.input option {
   background: #000;
 }
 
+video.player-video::-webkit-media-text-track-container {
+  transform: translateY(-56px) !important;
+  transition: transform 200ms ease !important;
+}
+
+.player-theatre-root:not(.hud-hidden) video.player-video::-webkit-media-text-track-container {
+  transform: translateY(-96px) !important;
+}
+
 /* Auto-hide HUD when inactive */
 .player-theatre-root.hud-hidden {
   cursor: none !important;

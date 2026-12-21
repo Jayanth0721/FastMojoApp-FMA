@@ -592,7 +592,7 @@ pub fn Settings() -> Element {
                             p { "Local-First Desktop & Web Productivity Suite • Zero Cloud Telemetry" }
                         }
                         div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap;",
-                            span { class: "badge badge-success", "v3.2.4.53 • AGPL-3.0 Open Source" }
+                            span { class: "badge badge-success", "v3.2.4.54 • AGPL-3.0 Open Source" }
                             button {
                                 class: "button secondary sm",
                                 disabled: checking_update(),
