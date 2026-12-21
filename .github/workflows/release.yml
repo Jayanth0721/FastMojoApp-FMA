@@ -85,6 +85,9 @@ jobs:
           } else {
             $isccPath = $iscc.Source
           }
+          if (-not (Test-Path "FastMojoApp.ico")) {
+            ffmpeg -y -i "FastMojoApp logo.jpeg" -vf scale=256:256 FastMojoApp.ico
+          }
           & $isccPath "/DMyAppVersion=$ver" installer.iss
 
       - name: Upload Windows Release Assets
@@ -173,6 +176,9 @@ jobs:
             $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           } else {
             $isccPath = $iscc.Source
+          }
+          if (-not (Test-Path "FastMojoApp.ico")) {
+            ffmpeg -y -i "FastMojoApp logo.jpeg" -vf scale=256:256 FastMojoApp.ico
           }
           & $isccPath "/DMyAppVersion=$ver" installer.iss
           Move-Item -Force "FastMojoApp-Setup.exe" "FastMojoApp-Setup-Rust-Beta.exe"
