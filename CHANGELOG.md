@@ -2,6 +2,15 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v3.2.4.55]
+
+### Improved & Simplified
+- **Combined Aspect Ratio Button:** Merged duplicate quick-strip and transport-bar aspect ratio buttons into one ratio chip opening the live frame Aspect Ratio Preview modal.
+- **Transparent Subtitle Background:** Default subtitle background opacity set to `0%` (`transparent`) with zero black box on initial load.
+- **Animated In-App Update Downloader:** Added `/api/system/download-update`, `/status`, and `/install-update` endpoints on both Python and Rust backends with an animated progress bar inside `UpdateModal` (no Edge redirect).
+- **Direct Cast (No QR):** Removed QR code from normal **Cast to Device** (kept QR/OTP strictly for **Movie Party**), leaving a clean VLC-style `Find Nearby Device` flow + copyable Wi-Fi stream link.
+- **Simplified Guide Page:** Rewrote all Guide sections in calm, factual language and updated version/architecture info while preserving the isometric blueprint graphic.
+
 ## [v3.2.4.54]
 
 ### Fixed & Improved
