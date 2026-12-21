@@ -289,6 +289,21 @@ fn safe_https_url(url: &str, fallback: &str) -> String {
 }
 
 pub(crate) fn build_update_payload(release: &Value, current_version: &str) -> Value {
+    let platform_name = if cfg!(target_os = "android") {
+        "android"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        std::env::consts::OS
+    };
+    build_update_payload_for(release, current_version, platform_name)
+}
+
+pub(crate) fn build_update_payload_for(
+    release: &Value,
+    current_version: &str,
+    platform_name: &str,
+) -> Value {
     let tag = release
         .get("tag_name")
         .and_then(Value::as_str)
@@ -306,13 +321,6 @@ pub(crate) fn build_update_payload(release: &Value, current_version: &str) -> Va
         release.get("html_url").and_then(Value::as_str).unwrap_or(""),
         GITHUB_LATEST_RELEASE_PAGE,
     );
-    let platform_name = if cfg!(target_os = "android") {
-        "android"
-    } else if cfg!(target_os = "windows") {
-        "windows"
-    } else {
-        std::env::consts::OS
-    };
     let preferred_assets: &[&str] = if platform_name == "android" {
         &["fastmojoapp-android-arm64.apk", ".apk"]
     } else {
@@ -943,7 +951,7 @@ mod tests {
                 }
             ]
         });
-        let res = build_update_payload(&release, "3.2.4.0");
+        let res = build_update_payload_for(&release, "3.2.4.0", "android");
         assert_eq!(res["checked_ok"], true);
         assert_eq!(res["update_available"], true);
         assert_eq!(res["platform"], "android");
