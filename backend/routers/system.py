@@ -190,15 +190,26 @@ def update_system_storage(req: StorageUpdateRequest) -> dict:
 @router.post("/api/system/pick-folder")
 def pick_system_folder() -> dict:
     """Open native OS folder picker dialog and return selected path."""
-    script = (
-        "import tkinter as tk; from tkinter import filedialog; "
-        "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True); "
-        "p = filedialog.askdirectory(title='Select FastMojo Storage Folder'); "
-        "print(p or '', end='')"
-    )
+    if sys.platform == "win32":
+        ps_script = (
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+            "$d.Description = 'Select FastMojo Storage Folder'; "
+            "$d.UseDescriptionForTitle = $true; "
+            "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }"
+        )
+        cmd = ["powershell", "-NoProfile", "-STA", "-Command", ps_script]
+    else:
+        script = (
+            "import tkinter as tk; from tkinter import filedialog; "
+            "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True); "
+            "p = filedialog.askdirectory(title='Select FastMojo Storage Folder'); "
+            "print(p or '', end='')"
+        )
+        cmd = [sys.executable, "-c", script]
     try:
         proc = subprocess.run(
-            [sys.executable, "-c", script],
+            cmd,
             capture_output=True,
             text=True,
             timeout=90,
