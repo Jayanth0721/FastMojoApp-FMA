@@ -41,6 +41,14 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONObject
@@ -87,6 +95,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var webView: WebView
+    private lateinit var exoPlayerView: PlayerView
+    private var exoPlayer: ExoPlayer? = null
     private lateinit var splashOverlay: FrameLayout
     private lateinit var blobTransferManager: ShareCastBridge.BlobTransferManager
 
@@ -215,6 +225,18 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
             ),
         )
+        exoPlayerView = PlayerView(this).apply {
+            visibility = View.GONE
+            setBackgroundColor(Color.BLACK)
+            useController = true
+        }
+        rootLayout.addView(
+            exoPlayerView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
         splashOverlay = buildSplashOverlay(bgColor)
         rootLayout.addView(
             splashOverlay,
@@ -278,6 +300,8 @@ class MainActivity : AppCompatActivity() {
         if (::splashOverlay.isInitialized) {
             splashOverlay.animate().cancel()
         }
+        exoPlayer?.release()
+        exoPlayer = null
         CoreBridge.unregisterKeepAwakeListener(keepAwakeListener)
         StreamingService.setMediaCommandListener(null)
         fileUploadCallback?.onReceiveValue(null)
@@ -464,6 +488,18 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     ShareCastBridge.shareTextOrUrl(this@MainActivity, title, text, url)
                 }
+            }
+            "native_player_open" -> {
+                val url = msg.optString("url", "").trim()
+                val posMs = (msg.optDouble("positionSec", 0.0) * 1000.0).toLong().coerceAtLeast(0L)
+                if (url.isNotEmpty()) {
+                    runOnUiThread { openExoPlayer(url, posMs) }
+                }
+            }
+            "native_player_control" -> {
+                val action = msg.optString("action", "")
+                val value = msg.optDouble("value", 0.0)
+                runOnUiThread { controlExoPlayer(action, value) }
             }
             "blob_start" -> {
                 val id = msg.optString("id", "")
@@ -911,6 +947,75 @@ class MainActivity : AppCompatActivity() {
         ) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+    }
+
+    private fun openExoPlayer(url: String, positionMs: Long) {
+        if (isDestroyed || isFinishing) return
+        val player = exoPlayer ?: ExoPlayer.Builder(this).build().also { p ->
+            p.addListener(object : Player.Listener {
+                override fun onTracksChanged(tracks: Tracks) {
+                    dispatchExoTracksToWebView(tracks)
+                }
+            })
+            exoPlayer = p
+            exoPlayerView.player = p
+        }
+        exoPlayerView.visibility = View.VISIBLE
+        player.setMediaItem(MediaItem.fromUri(url))
+        if (positionMs > 0L) {
+            player.seekTo(positionMs)
+        }
+        player.prepare()
+        player.playWhenReady = true
+    }
+
+    private fun controlExoPlayer(action: String, value: Double) {
+        val player = exoPlayer ?: return
+        when (action) {
+            "play" -> player.playWhenReady = true
+            "pause" -> player.playWhenReady = false
+            "seek" -> player.seekTo((value * 1000.0).toLong().coerceAtLeast(0L))
+            "rate" -> if (value > 0.0) player.playbackParameters = PlaybackParameters(value.toFloat())
+            "audio_track" -> {
+                val targetIdx = value.toInt().coerceAtLeast(0)
+                val audioGroups = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+                if (targetIdx < audioGroups.size) {
+                    val group = audioGroups[targetIdx].mediaTrackGroup
+                    player.trackSelectionParameters = player.trackSelectionParameters
+                        .buildUpon()
+                        .setOverrideForType(TrackSelectionOverride(group, 0))
+                        .build()
+                }
+            }
+            "close" -> {
+                player.playWhenReady = false
+                player.stop()
+                player.clearMediaItems()
+                exoPlayerView.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun dispatchExoTracksToWebView(tracks: Tracks) {
+        val arr = org.json.JSONArray()
+        var audioIdx = 0
+        for (group in tracks.groups) {
+            if (group.type != C.TRACK_TYPE_AUDIO) continue
+            val fmt = group.mediaTrackGroup.getFormat(0)
+            arr.put(
+                JSONObject().apply {
+                    put("audio_index", audioIdx)
+                    put("stream_index", audioIdx)
+                    put("language", fmt.language ?: "und")
+                    put("title", fmt.label ?: "")
+                    put("codec", (fmt.sampleMimeType ?: "").removePrefix("audio/").uppercase())
+                    put("channels", fmt.channelCount.coerceAtLeast(0))
+                },
+            )
+            audioIdx++
+        }
+        val js = "if (window.__fastmojo_native_tracks) window.__fastmojo_native_tracks(${arr});"
+        webView.evaluateJavascript(js, null)
     }
 
     companion object {

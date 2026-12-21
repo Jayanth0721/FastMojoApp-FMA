@@ -1,0 +1,16 @@
+[package]
+name = "fastmojo-desktop"
+version = "3.2.4"
+edition = "2021"
+license = "AGPL-3.0-only"
+
+[[bin]]
+name = "FastMojoApp"
+path = "src/main.rs"
+
+[dependencies]
+fastmojo_android_core = { path = "../android/core-rs" }
+libloading = "0.8"
+serde_json = "1"
+tao = "0.30"
+wry = "0.47"

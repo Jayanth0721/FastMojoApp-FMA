@@ -408,12 +408,6 @@ pub fn AppShell() -> Element {
                             }
                         }
 
-                        if !desktop_open() {
-                            Link { class: "brand desktop-only-brand", to: Route::Home {},
-                                Logo { compact: true }
-                            }
-                        }
-
                         button {
                             id: "cmd-trigger-btn",
                             class: "cmd-trigger",

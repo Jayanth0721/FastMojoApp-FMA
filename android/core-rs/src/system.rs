@@ -57,6 +57,8 @@ pub struct AppStateInner {
     pub pdf_ocr_hook: RwLock<Option<crate::pdf_core::PdfOcrHook>>,
     pub local_media_hook: RwLock<Option<crate::media::LocalMediaHook>>,
     pub local_media_mimes: RwLock<std::collections::HashMap<String, String>>,
+    pub local_fs_folders: RwLock<std::collections::HashMap<String, PathBuf>>,
+    pub local_fs_items: RwLock<std::collections::HashMap<String, (PathBuf, &'static str)>>,
 }
 
 impl AppState {
@@ -88,6 +90,8 @@ impl AppState {
                 pdf_ocr_hook: RwLock::new(None),
                 local_media_hook: RwLock::new(None),
                 local_media_mimes: RwLock::new(std::collections::HashMap::new()),
+                local_fs_folders: RwLock::new(std::collections::HashMap::new()),
+                local_fs_items: RwLock::new(std::collections::HashMap::new()),
             }),
         })
     }
@@ -235,7 +239,7 @@ pub struct HealthResponse {
     pub storage: StorageConfig,
 }
 
-pub const APP_VERSION: &str = "3.2.4.5";
+pub const APP_VERSION: &str = "3.2.4.51";
 const GITHUB_LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/Jayanth0721/FastMojoApp-FMA/releases/latest";
 const GITHUB_LATEST_RELEASE_PAGE: &str =
@@ -302,10 +306,22 @@ pub(crate) fn build_update_payload(release: &Value, current_version: &str) -> Va
         release.get("html_url").and_then(Value::as_str).unwrap_or(""),
         GITHUB_LATEST_RELEASE_PAGE,
     );
+    let platform_name = if cfg!(target_os = "android") {
+        "android"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        std::env::consts::OS
+    };
+    let preferred_assets: &[&str] = if platform_name == "android" {
+        &["fastmojoapp-android-arm64.apk", ".apk"]
+    } else {
+        &["fastmojoapp-setup.exe", "fastmojoapp-windows-x64.zip", ".exe"]
+    };
     let mut chosen_name = String::new();
     let mut chosen_url = String::new();
     if let Some(assets) = release.get("assets").and_then(Value::as_array) {
-        for want in ["fastmojoapp-android-arm64.apk", ".apk"] {
+        for want in preferred_assets {
             for asset in assets {
                 let name = asset.get("name").and_then(Value::as_str).unwrap_or("");
                 let dl = asset
@@ -316,7 +332,7 @@ pub(crate) fn build_update_payload(release: &Value, current_version: &str) -> Va
                 let matched = if want.starts_with('.') {
                     low.ends_with(want)
                 } else {
-                    low == want
+                    low == *want
                 };
                 if matched && dl.starts_with("https://") {
                     chosen_name = name.to_string();
@@ -355,7 +371,7 @@ pub(crate) fn build_update_payload(release: &Value, current_version: &str) -> Va
         "current_version": current_version,
         "latest_version": latest_version,
         "update_available": is_newer_version(latest_version, current_version),
-        "platform": "android",
+        "platform": platform_name,
         "release_name": release_name,
         "release_url": release_url,
         "download_url": download_url,
@@ -367,11 +383,23 @@ pub(crate) fn build_update_payload(release: &Value, current_version: &str) -> Va
 
 /// Checks GitHub Releases (`GET /api/system/check-update`) for a newer Android APK; fails quietly offline.
 pub async fn check_update() -> Json<Value> {
+    let platform_name = if cfg!(target_os = "android") {
+        "android"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        std::env::consts::OS
+    };
+    let user_agent = if platform_name == "android" {
+        format!("FastMojoApp-Android/{APP_VERSION}")
+    } else {
+        format!("FastMojoApp/{APP_VERSION}")
+    };
     let fallback = json!({
         "current_version": APP_VERSION,
         "latest_version": APP_VERSION,
         "update_available": false,
-        "platform": "android",
+        "platform": platform_name,
         "release_name": "",
         "release_url": GITHUB_LATEST_RELEASE_PAGE,
         "download_url": GITHUB_LATEST_RELEASE_PAGE,
@@ -389,7 +417,7 @@ pub async fn check_update() -> Json<Value> {
     let Ok(mut resp) = client
         .get(GITHUB_LATEST_RELEASE_API)
         .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", format!("FastMojoApp-Android/{APP_VERSION}"))
+        .header("User-Agent", user_agent)
         .send()
         .await
     else {
@@ -536,8 +564,32 @@ pub async fn update_storage(
     Ok(Json(json!({ "success": true, "storage": response_cfg })))
 }
 
-/// Android folder picker fallback response (`POST /api/system/pick-folder`).
+/// Native OS folder picker (`POST /api/system/pick-folder`).
 pub async fn pick_folder() -> Json<Value> {
+    #[cfg(target_os = "windows")]
+    {
+        let chosen = tokio::task::spawn_blocking(|| {
+            rfd::FileDialog::new()
+                .set_title("Select FastMojo Storage Folder")
+                .pick_folder()
+        })
+        .await
+        .ok()
+        .flatten();
+        return match chosen {
+            Some(p) => Json(json!({
+                "success": true,
+                "path": p.to_string_lossy().to_string(),
+                "cancelled": false
+            })),
+            None => Json(json!({
+                "success": true,
+                "path": "",
+                "cancelled": true
+            })),
+        };
+    }
+    #[cfg(not(target_os = "windows"))]
     Json(json!({
         "success": false,
         "path": "",

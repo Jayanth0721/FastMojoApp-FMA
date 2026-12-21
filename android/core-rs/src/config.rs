@@ -68,6 +68,8 @@ pub struct AppSettings {
     pub app_rating: u8,
     #[serde(default)]
     pub lan_full_access: bool,
+    #[serde(default)]
+    pub local_media_roots: Vec<String>,
 }
 
 fn default_theme() -> String {
@@ -97,6 +99,7 @@ impl Default for AppSettings {
             media_language: String::new(),
             app_rating: 0,
             lan_full_access: false,
+            local_media_roots: Vec::new(),
         }
     }
 }

@@ -1583,6 +1583,7 @@ fn run_command_with_timeout(
 
 fn available_encoders(ffmpeg_bin: &Path) -> String {
     let mut cmd = Command::new(ffmpeg_bin);
+    crate::media::hide_console_window(&mut cmd);
     cmd.args(["-hide_banner", "-encoders"]);
     run_command_with_timeout(cmd, FFMPEG_PROBE_TIMEOUT, true)
         .map(|(ok, out, _)| if ok { out } else { String::new() })
@@ -1629,6 +1630,7 @@ fn convert_media(
     let br = sanitize_bitrate(bitrate);
     let encoders = available_encoders(&ffmpeg_bin);
     let mut cmd = Command::new(&ffmpeg_bin);
+    crate::media::hide_console_window(&mut cmd);
     cmd.args([
         "-nostdin",
         "-loglevel",

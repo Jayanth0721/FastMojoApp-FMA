@@ -4,6 +4,7 @@ pub mod cloud;
 pub mod config;
 pub mod convert_data;
 pub mod convert_docs_media;
+pub mod desktop_platform;
 pub mod media;
 pub mod party;
 pub mod pdf_core;
@@ -119,6 +120,13 @@ pub fn start_local_server_with_hooks(
         state,
     });
     Ok(port)
+}
+
+/// Registers an explicit local media file path in the running server for direct Open With launch.
+pub fn register_direct_local_file(raw_path: &str) -> Option<(String, String)> {
+    let guard = slot().lock().ok()?;
+    let srv = guard.as_ref()?;
+    media::register_direct_local_file_in_state(&srv.state, raw_path)
 }
 
 /// Updates the active LAN IP cached in `/api/health`, Cast, and Movie Party invites.

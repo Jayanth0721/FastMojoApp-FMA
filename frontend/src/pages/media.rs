@@ -4545,6 +4545,34 @@ fn MediaPlayerModal(
                                     "{hw_mode()}"
                                 }
                                 button {
+                                    class: "mx-decoder-chip",
+                                    r#type: "button",
+                                    title: "Open in Native Player (ExoPlayer / libmpv)",
+                                    aria_label: "Open in native hardware player",
+                                    onclick: move |_| {
+                                        spawn(async move {
+                                            let mut ev = document::eval(
+                                                "try { \
+                                                    const v = document.querySelector('.player-video'); \
+                                                    const rawSrc = v ? (v.currentSrc || v.src || '') : ''; \
+                                                    const pos = v ? (v.currentTime || 0) : 0; \
+                                                    if (!rawSrc) { dioxus.send('NO_SRC'); return; } \
+                                                    const msg = JSON.stringify({ type: 'native_player_open', url: rawSrc, positionSec: pos }); \
+                                                    if (window.FastMojoNative) { if (v) v.pause(); window.FastMojoNative.postMessage(msg); dioxus.send('OK'); return; } \
+                                                    if (window.ipc && window.ipc.postMessage) { if (v) v.pause(); window.ipc.postMessage(msg); dioxus.send('OK'); return; } \
+                                                    dioxus.send('WEB'); \
+                                                } catch (_) { dioxus.send('ERR'); }",
+                                            );
+                                            match ev.recv::<String>().await.as_deref() {
+                                                Ok("OK") => toast.success("Launched Native Player"),
+                                                Ok("WEB") => toast.info("Native player requires the Android or Windows Desktop app"),
+                                                _ => toast.error("Could not launch native player"),
+                                            }
+                                        });
+                                    },
+                                    "Native"
+                                }
+                                button {
                                     class: if drawer() == Some("overflow") { "mx-icon-btn active" } else { "mx-icon-btn" },
                                     r#type: "button",
                                     title: "More Options (Cast, Movie Party, Seekbar Style, Trim, Info)",

@@ -295,11 +295,56 @@ pub fn MusicPlayerOverlay() -> Element {
     let track_name_time = track.name.clone();
     let track_artist_time = track.artist.clone();
 
+    let track_url_art = track.url.clone();
+    let mut cover_url = use_signal(|| Option::<String>::None);
+    use_effect(use_reactive((&track_url_art,), move |(u,)| {
+        cover_url.set(None);
+        spawn(async move {
+            let js = format!(
+                "(async function(){{ \
+                    try {{ \
+                        const a = document.getElementById('fma-global-audio'); \
+                        if (a) {{ a.load(); a.play().catch(()=>{{}}); }} \
+                        const r = await fetch({u_json}, {{ headers: {{ Range: 'bytes=0-262143' }} }}); \
+                        if (!r.ok) {{ dioxus.send(''); return; }} \
+                        const buf = new Uint8Array(await r.arrayBuffer()); \
+                        let imgBlob = null; \
+                        for (let i = 0; i + 10 < buf.length; i++) {{ \
+                            if (buf[i]===0xFF && buf[i+1]===0xD8 && buf[i+2]===0xFF) {{ \
+                                for (let j = i + 4; j + 1 < buf.length; j++) {{ \
+                                    if (buf[j]===0xFF && buf[j+1]===0xD9) {{ imgBlob = new Blob([buf.subarray(i, j+2)], {{type:'image/jpeg'}}); break; }} \
+                                }} \
+                                if (imgBlob) break; \
+                            }} \
+                            if (buf[i]===0x89 && buf[i+1]===0x50 && buf[i+2]===0x4E && buf[i+3]===0x47) {{ \
+                                for (let j = i + 8; j + 7 < buf.length; j++) {{ \
+                                    if (buf[j]===0x49 && buf[j+1]===0x45 && buf[j+2]===0x4E && buf[j+3]===0x44) {{ imgBlob = new Blob([buf.subarray(i, j+8)], {{type:'image/png'}}); break; }} \
+                                }} \
+                                if (imgBlob) break; \
+                            }} \
+                        }} \
+                        if (imgBlob) {{ \
+                            if (window.__fma_last_cover) URL.revokeObjectURL(window.__fma_last_cover); \
+                            window.__fma_last_cover = URL.createObjectURL(imgBlob); \
+                            dioxus.send(window.__fma_last_cover); \
+                        }} else {{ dioxus.send(''); }} \
+                    }} catch (_) {{ dioxus.send(''); }} \
+                }})();",
+                u_json = serde_json::to_string(&u).unwrap_or_else(|_| "\"\"".to_string())
+            );
+            let mut ev = document::eval(&js);
+            if let Ok(found) = ev.recv::<String>().await {
+                if !found.is_empty() {
+                    cover_url.set(Some(found));
+                }
+            }
+        });
+    }));
+
     rsx! {
         // Persistent audio element stays mounted across route changes & minimize/expand transitions.
         audio {
             id: "fma-global-audio",
-            key: "{track.url}",
             src: "{track.url}",
             autoplay: true,
             preload: "metadata",
@@ -377,7 +422,7 @@ pub fn MusicPlayerOverlay() -> Element {
                     div { class: "music-card-art",
                         img {
                             class: "music-card-art-bg",
-                            src: LOGO_ASSET,
+                            src: if let Some(ref c) = *cover_url.read() { c.clone() } else { LOGO_ASSET.to_string() },
                             alt: "",
                         }
                         div { class: "music-card-art-fade" }
@@ -529,7 +574,11 @@ pub fn MusicPlayerOverlay() -> Element {
                 role: "region",
                 aria_label: "Now playing",
                 onclick: move |_| state.expanded.set(true),
-                img { class: "music-island-thumb", src: LOGO_ASSET, alt: "" }
+                img {
+                    class: "music-island-thumb",
+                    src: if let Some(ref c) = *cover_url.read() { c.clone() } else { LOGO_ASSET.to_string() },
+                    alt: "",
+                }
                 div { class: "music-island-meta",
                     div { class: "music-island-title", "{track.name}" }
                     div { class: "music-island-artist", "{track.artist}" }

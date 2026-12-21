@@ -234,11 +234,13 @@ pub fn App() -> Element {
         apply_theme_to_dom(&mode.read());
     });
 
-    // Tell Android WebView host to fade out native splash only after app.css parses and paints.
+    // Remove boot splash once Dioxus mounts, and tell Android WebView host to fade out native splash.
     use_effect(move || {
         spawn(async move {
             let _ = document::eval(
                 "(function(){ \
+                    var s = document.getElementById('fma-boot-splash'); \
+                    if (s) s.remove(); \
                     if (!window.FastMojoNative) return; \
                     if (window.__fmaReadySent) return; \
                     const notify = () => { \

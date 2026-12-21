@@ -9,7 +9,7 @@ on:
       tag:
         description: "Release tag (used when triggered manually)"
         required: true
-        default: "v3.2.4.5"
+        default: "v3.2.4.51"
 
 permissions:
   contents: write
@@ -94,6 +94,96 @@ jobs:
           path: |
             FastMojoApp-Setup.exe
             FastMojoApp-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 3
+
+  build-windows-rs:
+    name: Build Windows x64 Rust Core Beta
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install FFmpeg
+        run: choco install ffmpeg -y
+
+      - name: Set up Rust (wasm32 + x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown,x86_64-pc-windows-msvc
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            frontend
+            .
+
+      - name: Install Dioxus CLI (dx 0.7.10)
+        run: cargo install dioxus-cli --version 0.7.10 --locked
+
+      - name: Build Dioxus Web Bundle
+        working-directory: frontend
+        run: dx build --web --release
+
+      - name: Download PDFium Windows x64
+        env:
+          PDFIUM_VERSION: chromium/8206
+          PDFIUM_SHA256: 6b24b1d1247e2471ef90042546ec8500bffc3d6948b03c367bc148e87dd45489
+        run: bash android/native-libs/build_pdfium_android.sh --host win-x64
+
+      - name: Run Rust Core Unit Tests
+        env:
+          PDFIUM_PATH: ${{ github.workspace }}\.tools\pdfium\bin\pdfium.dll
+        run: cargo test --manifest-path Cargo.toml -p fastmojo_android_core --lib
+
+      - name: Build Native Desktop Binary (FastMojoApp.exe)
+        run: cargo build --manifest-path Cargo.toml -p fastmojo-desktop --release
+
+      - name: Stage Rust Windows Bundle
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "dist\FastMojoApp"
+          New-Item -ItemType Directory -Force -Path "dist\FastMojoApp\frontend\dist\public" | Out-Null
+          Copy-Item -Force "target\release\FastMojoApp.exe" "dist\FastMojoApp\FastMojoApp.exe"
+          Copy-Item -Force ".tools\pdfium\bin\pdfium.dll" "dist\FastMojoApp\pdfium.dll"
+          Copy-Item -Recurse -Force "frontend\target\dx\fastmojo-ui\release\web\public\*" "dist\FastMojoApp\frontend\dist\public\"
+          Copy-Item -Force "backend\services\_win_ocr.ps1" "dist\FastMojoApp\_win_ocr.ps1"
+          Copy-Item -Force "LICENSE", "THIRD_PARTY_NOTICES.md" "dist\FastMojoApp\"
+          foreach ($tool in @("ffmpeg.exe", "ffprobe.exe")) {
+            $cmd = Get-Command $tool -ErrorAction SilentlyContinue
+            if ($cmd -and (Test-Path $cmd.Source)) {
+              Copy-Item -Force $cmd.Source "dist\FastMojoApp\$tool"
+            }
+          }
+
+      - name: Package Rust Beta Archive
+        shell: pwsh
+        run: Compress-Archive -Path "dist\FastMojoApp\*" -DestinationPath "FastMojoApp-Windows-x64-Rust-Beta.zip" -Force
+
+      - name: Build Rust Beta Setup Installer
+        shell: pwsh
+        run: |
+          $tag = "${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          $ver = $tag.TrimStart('v')
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            choco install innosetup -y
+            $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          } else {
+            $isccPath = $iscc.Source
+          }
+          & $isccPath "/DMyAppVersion=$ver" installer.iss
+          Move-Item -Force "FastMojoApp-Setup.exe" "FastMojoApp-Setup-Rust-Beta.exe"
+
+      - name: Upload Rust Beta Windows Assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-rs
+          path: |
+            FastMojoApp-Setup-Rust-Beta.exe
+            FastMojoApp-Windows-x64-Rust-Beta.zip
           if-no-files-found: error
           retention-days: 3
 
@@ -323,7 +413,7 @@ jobs:
 
   publish:
     name: Publish Multi-Platform GitHub Release
-    needs: [build-windows, build-android]
+    needs: [build-windows, build-windows-rs, build-android]
     runs-on: ubuntu-latest
 
     steps:
@@ -331,6 +421,12 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: release-windows
+          path: dist-release
+
+      - name: Download Windows Rust Beta Assets
+        uses: actions/download-artifact@v4
+        with:
+          name: release-windows-rs
           path: dist-release
 
       - name: Download Android Release Assets
@@ -351,7 +447,9 @@ jobs:
           body: |
             ### Platform-Wise Downloads
             - **Windows Installer (recommended):** `FastMojoApp-Setup.exe`
+            - **Windows Rust Core Beta Installer:** `FastMojoApp-Setup-Rust-Beta.exe` *(fast native Rust `core-rs` + `wry` WebView2 shell)*
             - **Windows Portable ZIP:** `FastMojoApp-Windows-x64.zip`
+            - **Windows Rust Core Beta ZIP:** `FastMojoApp-Windows-x64-Rust-Beta.zip`
             - **Android APK (`arm64-v8a`):** `FastMojoApp-Android-arm64.apk` *(sideloadable offline APK; signed release when keystore secrets are configured, debug-signed fallback otherwise)*
             - **Android Play Bundle (when signed):** `FastMojoApp-Android-arm64.aab`
           files: dist-release/*

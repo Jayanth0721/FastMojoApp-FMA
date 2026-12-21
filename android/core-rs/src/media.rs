@@ -86,8 +86,20 @@ pub fn media_mime_type(path: &Path) -> &'static str {
     }
 }
 
-/// Locates `ffmpeg` / `ffprobe` by checking an explicit `native_lib_dir`, then
-/// `FASTMOJO_NATIVE_LIB_DIR` (`lib<tool>.so` for Android 10+ W^X), and finally `PATH`.
+/// Suppresses transient black console windows when spawning CLI tools from a Windows GUI app.
+pub(crate) fn hide_console_window(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+/// Locates `ffmpeg` / `ffprobe` by checking an explicit `native_lib_dir`,
+/// `FASTMOJO_NATIVE_LIB_DIR` (`lib<tool>.so` for Android 10+ W^X), the executable's directory,
+/// and finally `PATH`.
 pub(crate) fn resolve_media_tool(native_lib_dir: Option<&Path>, tool_name: &str) -> Option<PathBuf> {
     if let Some(dir) = native_lib_dir {
         let lib_candidate = dir.join(format!("lib{tool_name}.so"));
@@ -101,12 +113,22 @@ pub(crate) fn resolve_media_tool(native_lib_dir: Option<&Path>, tool_name: &str)
             return Some(lib_candidate);
         }
     }
-    let path_var = std::env::var_os("PATH")?;
     let candidates: Vec<String> = if cfg!(windows) {
         vec![format!("{tool_name}.exe"), tool_name.to_string()]
     } else {
         vec![tool_name.to_string()]
     };
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            for cand_name in &candidates {
+                let full = exe_dir.join(cand_name);
+                if full.is_file() {
+                    return Some(full);
+                }
+            }
+        }
+    }
+    let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {
         for cand_name in &candidates {
             let full = dir.join(cand_name);
@@ -219,6 +241,7 @@ fn run_command_with_timeout(
     cmd: &mut Command,
     timeout: Duration,
 ) -> Option<std::process::Output> {
+    hide_console_window(cmd);
     let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -470,7 +493,9 @@ fn run_ffmpeg_audio_remux(
         ));
     };
 
-    let output = Command::new(ffmpeg_bin)
+    let mut cmd = Command::new(ffmpeg_bin);
+    hide_console_window(&mut cmd);
+    let output = cmd
         .arg("-y")
         .arg("-i")
         .arg(file_path)
@@ -870,6 +895,9 @@ fn is_valid_local_folder_id(id: &str) -> bool {
     let Some((prefix, rest)) = id.split_once('_') else {
         return false;
     };
+    if prefix == "d" {
+        return rest.len() == 16 && rest.bytes().all(|b| b.is_ascii_hexdigit());
+    }
     if prefix != "v" && prefix != "a" {
         return false;
     }
@@ -881,6 +909,9 @@ fn is_valid_local_item_id(id: &str) -> bool {
     let Some((prefix, rest)) = id.split_once('_') else {
         return false;
     };
+    if prefix == "f" {
+        return rest.len() == 16 && rest.bytes().all(|b| b.is_ascii_hexdigit());
+    }
     if prefix != "v" && prefix != "a" {
         return false;
     }
@@ -914,6 +945,182 @@ fn sanitize_local_media_mime(item_id: &str, raw: Option<&str>) -> &'static str {
     }
 }
 
+fn local_fs_token(prefix: &str, path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut hasher = Sha256::new();
+    hasher.update(canonical.to_string_lossy().as_bytes());
+    let digest = hex::encode(hasher.finalize());
+    format!("{prefix}_{}", &digest[..16])
+}
+
+fn classify_local_fs_category(path: &Path) -> Option<&'static str> {
+    let ext = path.extension().and_then(|s| s.to_str())?.to_ascii_lowercase();
+    if VIDEO_EXTENSIONS.contains(&ext.as_str()) {
+        Some("video")
+    } else if AUDIO_EXTENSIONS.contains(&ext.as_str()) {
+        Some("audio")
+    } else if IMAGE_EXTENSIONS.contains(&ext.as_str()) {
+        Some("image")
+    } else {
+        None
+    }
+}
+
+fn local_fs_scan_roots(state: &AppState) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let h = PathBuf::from(home);
+        for sub in ["Videos", "Music"] {
+            let p = h.join(sub);
+            if p.is_dir() {
+                candidates.push(p);
+            }
+        }
+    }
+    if let Ok(settings) = state.inner.settings.read() {
+        for raw in &settings.local_media_roots {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                let p = PathBuf::from(trimmed);
+                if p.is_dir() {
+                    candidates.push(p);
+                }
+            }
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for c in candidates {
+        let resolved = std::fs::canonicalize(&c).unwrap_or(c);
+        if seen.insert(resolved.clone()) {
+            out.push(resolved);
+        }
+    }
+    out
+}
+
+fn scan_local_fs_folders(state: &AppState) -> Value {
+    const MAX_DEPTH: usize = 4;
+    const MAX_FILES: usize = 5000;
+    const SKIP: &[&str] = &[".git", ".venv", "node_modules", "__pycache__", ".cache", "target"];
+
+    let roots = local_fs_scan_roots(state);
+    let mut folder_paths: HashMap<String, PathBuf> = HashMap::new();
+    let mut folder_acc: HashMap<String, (String, usize, u64, &'static str)> = HashMap::new();
+    let mut count = 0usize;
+
+    for root in roots {
+        let mut stack = vec![(root, 0usize)];
+        while let Some((dir, depth)) = stack.pop() {
+            if count >= MAX_FILES {
+                break;
+            }
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                if count >= MAX_FILES {
+                    break;
+                }
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.starts_with('.') || SKIP.contains(&name.as_str()) {
+                    continue;
+                }
+                let path = entry.path();
+                let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if meta.file_type().is_symlink() {
+                    continue;
+                }
+                if meta.is_dir() {
+                    if depth < MAX_DEPTH {
+                        stack.push((path, depth + 1));
+                    }
+                    continue;
+                }
+                if !meta.is_file() {
+                    continue;
+                }
+                let Some(cat) = classify_local_fs_category(&path) else {
+                    continue;
+                };
+                if cat == "image" {
+                    continue;
+                }
+                count += 1;
+                let fid = local_fs_token("d", &dir);
+                folder_paths.insert(fid.clone(), dir.clone());
+                let size = meta.len();
+                let fname = dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| dir.to_string_lossy().to_string());
+                let slot = folder_acc.entry(fid).or_insert((fname, 0, 0, cat));
+                slot.1 += 1;
+                slot.2 = slot.2.saturating_add(size);
+                if cat == "video" {
+                    slot.3 = "video";
+                }
+            }
+        }
+    }
+
+    if let Ok(mut guard) = state.inner.local_fs_folders.write() {
+        *guard = folder_paths;
+    }
+    let mut folders: Vec<Value> = folder_acc
+        .into_iter()
+        .map(|(id, (name, cnt, total_size, kind))| {
+            json!({
+                "id": id,
+                "name": name,
+                "count": cnt,
+                "total_size": total_size,
+                "kind": kind,
+            })
+        })
+        .collect();
+    folders.sort_by(|a, b| {
+        let an = a["name"].as_str().unwrap_or("").to_ascii_lowercase();
+        let bn = b["name"].as_str().unwrap_or("").to_ascii_lowercase();
+        an.cmp(&bn)
+    });
+    json!({
+        "supported": true,
+        "permission_required": false,
+        "folders": folders,
+    })
+}
+
+/// Registers an explicit local media file path in `local_fs_items` for direct Open With launch.
+pub(crate) fn register_direct_local_file_in_state(
+    state: &AppState,
+    raw_path: &str,
+) -> Option<(String, String)> {
+    let cleaned = raw_path.trim().trim_matches('"');
+    if cleaned.is_empty() {
+        return None;
+    }
+    let candidate = Path::new(cleaned);
+    if !candidate.is_file() {
+        return None;
+    }
+    classify_local_fs_category(candidate)?;
+    let resolved = std::fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_path_buf());
+    let mime = media_mime_type(&resolved);
+    let item_id = local_fs_token("f", &resolved);
+    let name = resolved
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "media".to_string());
+    if let Ok(mut guard) = state.inner.local_fs_items.write() {
+        guard.insert(item_id.clone(), (resolved, mime));
+    }
+    Some((item_id, name))
+}
+
 /// Lists device local media folders (`GET /api/media/local-folders`). Loopback-only via middleware.
 pub async fn list_local_folders(State(state): State<AppState>) -> Response {
     let hook = state
@@ -923,12 +1130,11 @@ pub async fn list_local_folders(State(state): State<AppState>) -> Response {
         .ok()
         .and_then(|g| g.clone());
     let Some(hook) = hook else {
-        return Json(json!({
-            "supported": false,
-            "permission_required": false,
-            "folders": []
-        }))
-        .into_response();
+        let st = state.clone();
+        let res = tokio::task::spawn_blocking(move || scan_local_fs_folders(&st))
+            .await
+            .unwrap_or_else(|_| json!({ "supported": false, "permission_required": false, "folders": [] }));
+        return Json(res).into_response();
     };
     let raw = tokio::task::spawn_blocking(move || (hook.list_folders)())
         .await
@@ -942,6 +1148,44 @@ pub async fn list_local_folders(State(state): State<AppState>) -> Response {
         }))
         .into_response(),
     }
+}
+
+/// Persists a user-chosen local folder root (`POST /api/media/local-folders/add-root`).
+pub async fn add_local_media_root(
+    State(state): State<AppState>,
+    Json(payload): Json<Value>,
+) -> Response {
+    let raw_path = payload
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if raw_path.is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "Selected folder does not exist");
+    }
+    let target = Path::new(raw_path);
+    if !target.is_dir() {
+        return json_error(StatusCode::BAD_REQUEST, "Selected folder does not exist");
+    }
+    let resolved = std::fs::canonicalize(target)
+        .unwrap_or_else(|_| target.to_path_buf())
+        .to_string_lossy()
+        .to_string();
+    let config_home = state
+        .inner
+        .dirs
+        .read()
+        .ok()
+        .map(|d| d.config_home.clone());
+    if let Ok(mut settings) = state.inner.settings.write() {
+        if !settings.local_media_roots.contains(&resolved) {
+            settings.local_media_roots.push(resolved);
+            if let Some(ch) = config_home {
+                let _ = crate::config::save_settings(&ch, &settings);
+            }
+        }
+    }
+    list_local_folders(State(state)).await
 }
 
 /// Lists items inside one validated local media folder (`GET /api/media/local-folders/{folder_id}`).
@@ -959,10 +1203,76 @@ pub async fn list_local_folder_items(
         .ok()
         .and_then(|g| g.clone());
     let Some(hook) = hook else {
+        let folder_path = state
+            .inner
+            .local_fs_folders
+            .read()
+            .ok()
+            .and_then(|g| g.get(&folder_id).cloned());
+        let Some(folder_path) = folder_path.filter(|p| p.is_dir()) else {
+            return json_error(StatusCode::NOT_FOUND, "Folder not found");
+        };
+        let mut items = Vec::new();
+        let mut new_map: HashMap<String, (PathBuf, &'static str)> = HashMap::new();
+        if let Ok(entries) = std::fs::read_dir(&folder_path) {
+            let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+            paths.sort_by(|a, b| {
+                a.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .cmp(&b.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase())
+            });
+            for entry in paths {
+                let name = entry
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                if name.starts_with('.') || !entry.is_file() {
+                    continue;
+                }
+                let Some(cat) = classify_local_fs_category(&entry) else {
+                    continue;
+                };
+                if cat == "image" {
+                    continue;
+                }
+                let Ok(meta) = std::fs::metadata(&entry) else {
+                    continue;
+                };
+                let modified = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs_f64());
+                let mime = media_mime_type(&entry);
+                let item_id = local_fs_token("f", &entry);
+                new_map.insert(item_id.clone(), (entry, mime));
+                items.push(json!({
+                    "id": item_id,
+                    "name": name,
+                    "size": meta.len(),
+                    "category": cat,
+                    "mime": mime,
+                    "modified": modified,
+                    "url": format!("/api/media/local-stream/{item_id}"),
+                }));
+            }
+        }
+        if let Ok(mut guard) = state.inner.local_fs_items.write() {
+            if guard.len() > 10_000 {
+                guard.clear();
+            }
+            guard.extend(new_map);
+        }
+        let folder_name = folder_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| folder_path.to_string_lossy().to_string());
         return Json(json!({
             "folder_id": folder_id,
-            "folder_name": "",
-            "items": []
+            "folder_name": folder_name,
+            "items": items,
         }))
         .into_response();
     };
@@ -1012,11 +1322,134 @@ pub async fn request_local_media_permission(State(state): State<AppState>) -> Re
     Json(json!({ "supported": true, "requested": true })).into_response()
 }
 
-/// Streams a local `MediaStore` item via detached read-only FD with HTTP 206 byte ranges
+/// Returns metadata for one indexed local media item (`GET /api/media/local-item/{item_id}`).
+pub async fn get_local_media_item(
+    State(state): State<AppState>,
+    AxumPath(item_id): AxumPath<String>,
+) -> Response {
+    if !is_valid_local_item_id(&item_id) {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid media item id");
+    }
+    let entry = state
+        .inner
+        .local_fs_items
+        .read()
+        .ok()
+        .and_then(|g| g.get(&item_id).cloned());
+    let Some((file_path, mime)) = entry.filter(|(p, _)| p.is_file()) else {
+        return json_error(StatusCode::NOT_FOUND, "Local media item not indexed");
+    };
+    let Ok(meta) = std::fs::metadata(&file_path) else {
+        return json_error(StatusCode::NOT_FOUND, "File not found");
+    };
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs_f64());
+    let cat = classify_local_fs_category(&file_path).unwrap_or("video");
+    let name = file_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    Json(json!({
+        "id": item_id,
+        "name": name,
+        "size": meta.len(),
+        "category": cat,
+        "mime": mime,
+        "modified": modified,
+        "url": format!("/api/media/local-stream/{item_id}"),
+    }))
+    .into_response()
+}
+
+/// Probes embedded audio tracks for one indexed local item (`GET /api/media/local-tracks/{item_id}`).
+pub async fn get_local_media_tracks(
+    State(state): State<AppState>,
+    AxumPath(item_id): AxumPath<String>,
+) -> Response {
+    if !is_valid_local_item_id(&item_id) {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid media item id");
+    }
+    let entry = state
+        .inner
+        .local_fs_items
+        .read()
+        .ok()
+        .and_then(|g| g.get(&item_id).cloned());
+    let Some((file_path, _)) = entry.filter(|(p, _)| p.is_file()) else {
+        return json_error(StatusCode::NOT_FOUND, "Local media item not indexed");
+    };
+    let tracks = tokio::task::spawn_blocking(move || probe_audio_tracks_sync(&file_path))
+        .await
+        .unwrap_or_default();
+    Json(json!({ "item_id": item_id, "tracks": tracks })).into_response()
+}
+
+async fn serve_path_with_ranges(
+    serve_path: &Path,
+    media_type: &str,
+    headers: &HeaderMap,
+) -> Response {
+    let mut file = match tokio::fs::File::open(serve_path).await {
+        Ok(f) => f,
+        Err(_) => return json_error(StatusCode::NOT_FOUND, "File not found"),
+    };
+    let file_size = match file.metadata().await {
+        Ok(m) if m.is_file() => m.len(),
+        _ => return json_error(StatusCode::NOT_FOUND, "File not found"),
+    };
+    match parse_byte_range(headers, file_size) {
+        RangeDecision::Unsatisfiable => (
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            [(header::CONTENT_RANGE, format!("bytes */{file_size}"))],
+            Json(json!({ "detail": "Requested range not satisfiable" })),
+        )
+            .into_response(),
+        RangeDecision::Partial { start, end } => {
+            if file.seek(SeekFrom::Start(start)).await.is_err() {
+                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Seek failed");
+            }
+            let len = end - start + 1;
+            let limited = file.take(len);
+            let stream = ReaderStream::with_capacity(limited, STREAM_CHUNK_BYTES);
+            (
+                StatusCode::PARTIAL_CONTENT,
+                [
+                    (header::CONTENT_RANGE, format!("bytes {start}-{end}/{file_size}")),
+                    (header::ACCEPT_RANGES, "bytes".to_string()),
+                    (header::CONTENT_LENGTH, len.to_string()),
+                    (header::CONTENT_TYPE, media_type.to_string()),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                ],
+                Body::from_stream(stream),
+            )
+                .into_response()
+        }
+        RangeDecision::Full => {
+            let stream = ReaderStream::with_capacity(file, STREAM_CHUNK_BYTES);
+            (
+                StatusCode::OK,
+                [
+                    (header::ACCEPT_RANGES, "bytes".to_string()),
+                    (header::CONTENT_LENGTH, file_size.to_string()),
+                    (header::CONTENT_TYPE, media_type.to_string()),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                ],
+                Body::from_stream(stream),
+            )
+                .into_response()
+        }
+    }
+}
+
+/// Streams a local media item (Android MediaStore FD or desktop filesystem) with HTTP 206 ranges
 /// (`GET /api/media/local-stream/{item_id}`). Loopback-only via middleware.
 pub async fn stream_local_media(
     State(state): State<AppState>,
     AxumPath(item_id): AxumPath<String>,
+    Query(query): Query<ServeMediaQuery>,
     headers: HeaderMap,
 ) -> Response {
     if !is_valid_local_item_id(&item_id) {
@@ -1029,7 +1462,33 @@ pub async fn stream_local_media(
         .ok()
         .and_then(|g| g.clone());
     let Some(hook) = hook else {
-        return json_error(StatusCode::NOT_FOUND, "Local media streaming unavailable");
+        let entry = state
+            .inner
+            .local_fs_items
+            .read()
+            .ok()
+            .and_then(|g| g.get(&item_id).cloned());
+        let Some((file_path, mime)) = entry.filter(|(p, _)| p.is_file()) else {
+            return json_error(StatusCode::NOT_FOUND, "Local media item not indexed");
+        };
+        let track = query.audio_track.or(query.a);
+        if let Some(track_idx) = track.filter(|&t| t > 0) {
+            let uploads_dir = match state.inner.dirs.read() {
+                Ok(d) => d.uploads.clone(),
+                Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Server state error"),
+            };
+            let remuxed = match tokio::task::spawn_blocking(move || {
+                ensure_audio_track_mp4_sync(&uploads_dir, &file_path, track_idx)
+            })
+            .await
+            {
+                Ok(Ok(p)) => p,
+                Ok(Err((st, msg))) => return json_error(st, msg),
+                Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Audio track worker failed"),
+            };
+            return serve_path_with_ranges(&remuxed, "video/mp4", &headers).await;
+        }
+        return serve_path_with_ranges(&file_path, mime, &headers).await;
     };
     let iid = item_id.clone();
     let fd = match tokio::task::spawn_blocking(move || (hook.open_fd)(&iid)).await {
@@ -1341,7 +1800,9 @@ pub async fn trim_media(State(state): State<AppState>, req: Request) -> Response
 
         let s_str = format!("{s:.3}");
         let e_str = format!("{e:.3}");
-        let copy_out = Command::new(&ffmpeg_bin)
+        let mut copy_cmd = Command::new(&ffmpeg_bin);
+        hide_console_window(&mut copy_cmd);
+        let copy_out = copy_cmd
             .args(["-y", "-ss", &s_str, "-to", &e_str, "-i"])
             .arg(&src_path)
             .args(["-c", "copy", "-avoid_negative_ts", "make_zero"])
@@ -1353,7 +1814,9 @@ pub async fn trim_media(State(state): State<AppState>, req: Request) -> Response
         let copy_ok = copy_out.status.success()
             && std::fs::metadata(&out_path).map(|m| m.len() > 0).unwrap_or(false);
         if !copy_ok {
-            let reenc = Command::new(&ffmpeg_bin)
+            let mut reenc_cmd = Command::new(&ffmpeg_bin);
+            hide_console_window(&mut reenc_cmd);
+            let reenc = reenc_cmd
                 .args(["-y", "-ss", &s_str, "-to", &e_str, "-i"])
                 .arg(&src_path)
                 .arg(&out_path)

@@ -1,0 +1,7 @@
+[workspace]
+members = ["android/core-rs", "desktop-rs"]
+exclude = ["frontend"]
+resolver = "2"
+
+[profile.dev]
+opt-level = 2
