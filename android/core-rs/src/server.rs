@@ -206,6 +206,9 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/settings", get(system::get_settings).patch(system::patch_settings))
         .route("/api/system/projector", get(system::get_projector).post(system::toggle_projector))
         .route("/api/system/check-update", get(system::check_update))
+        .route("/api/system/download-update", post(system::start_update_download))
+        .route("/api/system/download-update/status", get(system::get_update_download_status))
+        .route("/api/system/install-update", post(system::install_downloaded_update))
         .route("/api/events", get(system::sse_events))
         // Task 3: Media & Movie Party routes
         .route(

@@ -945,6 +945,34 @@ pub struct UpdateCheckResponse {
     pub checked_ok: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct UpdateDownloadStatus {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub downloaded_bytes: u64,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub percent: f64,
+    #[serde(default)]
+    pub file_path: String,
+    #[serde(default)]
+    pub asset_name: String,
+    #[serde(default)]
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct UpdateInstallResponse {
+    #[serde(default)]
+    pub success: bool,
+    #[serde(default)]
+    pub file_path: String,
+    #[serde(default)]
+    pub message: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LocalMediaFolder {
     pub id: String,

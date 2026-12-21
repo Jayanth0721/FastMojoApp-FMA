@@ -447,6 +447,256 @@ pub async fn check_update() -> Json<Value> {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateDownloadState {
+    pub status: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub percent: f64,
+    pub file_path: String,
+    pub asset_name: String,
+    pub error: String,
+}
+
+impl Default for UpdateDownloadState {
+    fn default() -> Self {
+        Self {
+            status: "idle".to_string(),
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            percent: 0.0,
+            file_path: String::new(),
+            asset_name: String::new(),
+            error: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateDownloadRequest {
+    pub download_url: String,
+    #[serde(default)]
+    pub asset_name: String,
+}
+
+fn update_download_state() -> &'static Mutex<UpdateDownloadState> {
+    static STATE: std::sync::OnceLock<Mutex<UpdateDownloadState>> = std::sync::OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(UpdateDownloadState::default()))
+}
+
+fn is_allowed_update_url(url: &str) -> bool {
+    let u = url.trim();
+    u.starts_with("https://github.com/Jayanth0721/FastMojoApp-FMA/")
+        || u.starts_with("https://objects.githubusercontent.com/")
+}
+
+fn safe_update_filename(raw_name: &str, url: &str) -> String {
+    let trimmed = raw_name.trim();
+    let candidate = if !trimmed.is_empty() {
+        Path::new(trimmed)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("FastMojoApp-Setup.exe")
+    } else {
+        url.split('?')
+            .next()
+            .and_then(|u| u.rsplit('/').next())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("FastMojoApp-Setup.exe")
+    };
+    let cleaned: String = candidate
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "FastMojoApp-Setup.exe".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// Starts an in-app HTTPS update download to the local Downloads/FastMojoApp-Updates folder.
+pub async fn start_update_download(Json(req): Json<UpdateDownloadRequest>) -> Json<UpdateDownloadState> {
+    let url = req.download_url.trim().to_string();
+    if !is_allowed_update_url(&url) {
+        return Json(UpdateDownloadState {
+            status: "error".to_string(),
+            error: "Only official FastMojoApp GitHub release URLs are permitted.".to_string(),
+            ..Default::default()
+        });
+    }
+    let asset_name = safe_update_filename(&req.asset_name, &url);
+    {
+        if let Ok(mut st) = update_download_state().lock() {
+            if st.status == "downloading" {
+                return Json(st.clone());
+            }
+            *st = UpdateDownloadState {
+                status: "downloading".to_string(),
+                asset_name: asset_name.clone(),
+                ..Default::default()
+            };
+        }
+    }
+
+    tokio::spawn(async move {
+        let base_dir = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from)
+            .map(|h| h.join("Downloads").join("FastMojoApp-Updates"))
+            .unwrap_or_else(|| std::env::temp_dir().join("FastMojoApp-Updates"));
+        let dir = if fs::create_dir_all(&base_dir).is_ok() {
+            base_dir
+        } else {
+            let fallback = std::env::temp_dir().join("FastMojoApp-Updates");
+            let _ = fs::create_dir_all(&fallback);
+            fallback
+        };
+        let dest = dir.join(&asset_name);
+        let tmp = dir.join(format!(".{asset_name}.part"));
+
+        let set_err = |msg: String| {
+            let _ = fs::remove_file(&tmp);
+            if let Ok(mut st) = update_download_state().lock() {
+                st.status = "error".to_string();
+                st.error = msg;
+            }
+        };
+
+        let Ok(client) = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(300))
+            .build()
+        else {
+            set_err("Failed to initialize HTTP downloader".to_string());
+            return;
+        };
+
+        let ua = format!("FastMojoApp/{APP_VERSION}");
+        let Ok(mut resp) = client.get(&url).header("User-Agent", ua).send().await else {
+            set_err("Network error downloading update".to_string());
+            return;
+        };
+        if !resp.status().is_success() {
+            set_err(format!("Download failed with HTTP {}", resp.status()));
+            return;
+        }
+        let total = resp.content_length().unwrap_or(0);
+        if let Ok(mut st) = update_download_state().lock() {
+            st.total_bytes = total;
+            st.file_path = dest.to_string_lossy().to_string();
+        }
+        let Ok(mut out) = fs::File::create(&tmp) else {
+            set_err("Failed to create download file".to_string());
+            return;
+        };
+        let mut downloaded: u64 = 0;
+        loop {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    if out.write_all(&chunk).is_err() {
+                        set_err("Disk write error during download".to_string());
+                        return;
+                    }
+                    downloaded += chunk.len() as u64;
+                    let pct = if total > 0 {
+                        ((downloaded as f64 / total as f64) * 1000.0).round() / 10.0
+                    } else {
+                        0.0
+                    };
+                    if let Ok(mut st) = update_download_state().lock() {
+                        st.downloaded_bytes = downloaded;
+                        st.percent = pct;
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    set_err(format!("Stream interrupted: {e}"));
+                    return;
+                }
+            }
+        }
+        let _ = out.flush();
+        drop(out);
+        if fs::rename(&tmp, &dest).is_err() {
+            set_err("Failed finalizing update file".to_string());
+            return;
+        }
+        if let Ok(mut st) = update_download_state().lock() {
+            st.status = "done".to_string();
+            st.downloaded_bytes = downloaded;
+            st.total_bytes = total.max(downloaded);
+            st.percent = 100.0;
+            st.file_path = dest.to_string_lossy().to_string();
+            st.error.clear();
+        }
+    });
+
+    let snap = update_download_state()
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    Json(snap)
+}
+
+pub async fn get_update_download_status() -> Json<UpdateDownloadState> {
+    let snap = update_download_state()
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    Json(snap)
+}
+
+pub async fn install_downloaded_update() -> Json<Value> {
+    let snap = update_download_state()
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    let p = PathBuf::from(&snap.file_path);
+    if snap.status != "done" || snap.file_path.is_empty() || !p.is_file() {
+        return Json(json!({
+            "success": false,
+            "file_path": snap.file_path,
+            "message": "No downloaded update ready yet."
+        }));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let res = if snap.file_path.to_ascii_lowercase().ends_with(".exe") {
+            std::process::Command::new(&p).spawn()
+        } else {
+            std::process::Command::new("explorer")
+                .arg(format!("/select,{}", p.display()))
+                .spawn()
+        };
+        return match res {
+            Ok(_) => Json(json!({
+                "success": true,
+                "file_path": snap.file_path,
+                "message": format!("Launched {}", snap.asset_name)
+            })),
+            Err(e) => Json(json!({
+                "success": false,
+                "file_path": snap.file_path,
+                "message": e.to_string()
+            })),
+        };
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Json(json!({
+            "success": false,
+            "file_path": snap.file_path,
+            "message": "Open downloaded APK/package from your device file manager."
+        }))
+    }
+}
+
 /// Returns `/health` and `/api/health` payload matching `frontend/src/api/types.rs`.
 pub async fn health(State(state): State<AppState>) -> Result<Json<HealthResponse>, StatusCode> {
     let storage = state

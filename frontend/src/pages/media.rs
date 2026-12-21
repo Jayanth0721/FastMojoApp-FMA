@@ -3514,7 +3514,7 @@ fn MediaPlayerModal(
     let mut sub_offset = use_signal(|| 0.0_f64); // -5.0 to +5.0 seconds
     let mut sub_size = use_signal(|| 22_i32); // 14 to 40 px
     let mut sub_color = use_signal(|| "#ffffff".to_string());
-    let mut sub_bg_opacity = use_signal(|| 60_i32); // 0 to 100%
+    let mut sub_bg_opacity = use_signal(|| 0_i32); // 0 to 100% (default transparent)
     let mut sub_outline = use_signal(|| "shadow".to_string()); // "shadow", "outline", "glow", "none"
     let mut sub_weight = use_signal(|| "bold".to_string()); // "normal", "bold"
 
@@ -5149,16 +5149,6 @@ fn MediaPlayerModal(
                                 onclick: move |_| rotation.set((rotation() + 90) % 360),
                                 Icon { kind: IconKind::Rotate, size: 19 }
                             }
-                            button {
-                                class: if drawer() == Some("aspect") { "mx-quick-btn active" } else { "mx-quick-btn" },
-                                r#type: "button",
-                                title: "Aspect Ratio Preview (Fit, Fill, 1.43:1, 1.90:1, 16:9, 4:3, 21:9)",
-                                aria_label: "Open aspect ratio preview",
-                                onclick: move |_| {
-                                    if drawer() == Some("aspect") { drawer.set(None); } else { drawer.set(Some("aspect")); }
-                                },
-                                Icon { kind: IconKind::AspectRatio, size: 19 }
-                            }
                             if quick_strip_open() {
                                 button {
                                     class: "mx-quick-btn",
@@ -5403,42 +5393,17 @@ fn MediaPlayerModal(
                                         };
                                         rsx! {
                                             button {
-                                                class: "mx-decoder-chip mx-aspect-btn",
+                                                class: if drawer() == Some("aspect") { "mx-decoder-chip mx-aspect-btn active" } else { "mx-decoder-chip mx-aspect-btn" },
                                                 r#type: "button",
                                                 style: "display: inline-flex; align-items: center; gap: 5px; width: auto; padding: 0 9px;",
-                                                title: "Cycle Aspect Ratio (Fit, Fill, 1.43:1 IMAX, 1.90:1 IMAX, 16:9, 4:3, 21:9)",
-                                                aria_label: "Cycle aspect ratio, currently {aspect_ratio()}",
+                                                title: "Aspect Ratio & Live Preview (Fit, Fill, 1.43:1 IMAX, 1.90:1 IMAX, 16:9, 4:3, 21:9)",
+                                                aria_label: "Aspect ratio preview and selector, currently {aspect_ratio()}",
                                                 onclick: move |_| {
-                                                    let next_ar = match aspect_ratio().as_str() {
-                                                        "contain" => "cover",
-                                                        "cover" => "1.43",
-                                                        "1.43" => "1.90",
-                                                        "1.90" => "16:9",
-                                                        "16:9" => "4:3",
-                                                        "4:3" => "21:9",
-                                                        _ => "contain",
-                                                    };
-                                                    let label = match next_ar {
-                                                        "contain" => "Fit (Original)",
-                                                        "cover" => "Fill (Crop)",
-                                                        "1.43" => "1.43:1 IMAX",
-                                                        "1.90" => "1.90:1 IMAX",
-                                                        other => other,
-                                                    };
-                                                    aspect_ratio.set(next_ar.to_string());
-                                                    spawn(async move {
-                                                        let _ = document::eval(&format!(
-                                                            "try {{ \
-                                                                const h = document.getElementById('theatre-gesture-hud'); \
-                                                                if (h) {{ \
-                                                                    h.textContent = 'Aspect: {label}'; \
-                                                                    h.classList.add('is-visible'); \
-                                                                    clearTimeout(window.__fma_ar_hud_t); \
-                                                                    window.__fma_ar_hud_t = setTimeout(() => h.classList.remove('is-visible'), 1200); \
-                                                                }} \
-                                                            }} catch (_) {{}}"
-                                                        ));
-                                                    });
+                                                    if drawer() == Some("aspect") {
+                                                        drawer.set(None);
+                                                    } else {
+                                                        drawer.set(Some("aspect"));
+                                                    }
                                                 },
                                                 Icon { kind: IconKind::AspectRatio, size: 17 }
                                                 span { "{ar_short}" }

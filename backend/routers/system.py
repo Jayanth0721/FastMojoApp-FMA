@@ -363,3 +363,174 @@ def check_update() -> dict[str, Any]:
             "release_notes": "",
             "checked_ok": False,
         }
+
+
+import os as _os
+import threading as _threading
+from pathlib import Path as _Path
+
+_UPDATE_DL_LOCK = _threading.Lock()
+_UPDATE_DL_STATE: dict[str, Any] = {
+    "status": "idle",
+    "downloaded_bytes": 0,
+    "total_bytes": 0,
+    "percent": 0.0,
+    "file_path": "",
+    "asset_name": "",
+    "error": "",
+}
+
+
+class UpdateDownloadRequest(BaseModel):
+    download_url: str
+    asset_name: str = ""
+
+
+def _is_allowed_update_url(url: str) -> bool:
+    u = (url or "").strip()
+    return u.startswith("https://github.com/Jayanth0721/FastMojoApp-FMA/") or u.startswith(
+        "https://objects.githubusercontent.com/"
+    )
+
+
+def _safe_update_filename(raw_name: str, url: str) -> str:
+    candidate = _Path((raw_name or "").strip()).name
+    if not candidate:
+        candidate = _Path(url.split("?", 1)[0]).name or "FastMojoApp-Setup.exe"
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", candidate)
+    return cleaned or "FastMojoApp-Setup.exe"
+
+
+def _run_update_download_worker(url: str, asset_name: str) -> None:
+    target_dir = _Path.home() / "Downloads" / "FastMojoApp-Updates"
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        import tempfile
+
+        target_dir = _Path(tempfile.gettempdir()) / "FastMojoApp-Updates"
+        target_dir.mkdir(parents=True, exist_ok=True)
+
+    dest = target_dir / asset_name
+    tmp = target_dir / f".{asset_name}.part"
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": f"FastMojoApp/{APP_VERSION}"},
+        )
+        with urllib.request.urlopen(req, timeout=30.0) as resp:
+            total = int(resp.headers.get("Content-Length") or 0)
+            downloaded = 0
+            with _UPDATE_DL_LOCK:
+                _UPDATE_DL_STATE.update(
+                    {
+                        "status": "downloading",
+                        "downloaded_bytes": 0,
+                        "total_bytes": total,
+                        "percent": 0.0,
+                        "file_path": str(dest),
+                        "asset_name": asset_name,
+                        "error": "",
+                    }
+                )
+            with tmp.open("wb") as out:
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    downloaded += len(chunk)
+                    pct = round((downloaded / total) * 100.0, 1) if total > 0 else 0.0
+                    with _UPDATE_DL_LOCK:
+                        _UPDATE_DL_STATE["downloaded_bytes"] = downloaded
+                        _UPDATE_DL_STATE["percent"] = pct
+        tmp.replace(dest)
+        with _UPDATE_DL_LOCK:
+            _UPDATE_DL_STATE.update(
+                {
+                    "status": "done",
+                    "downloaded_bytes": dest.stat().st_size,
+                    "total_bytes": max(total, dest.stat().st_size),
+                    "percent": 100.0,
+                    "file_path": str(dest),
+                    "asset_name": asset_name,
+                    "error": "",
+                }
+            )
+    except Exception as exc:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        with _UPDATE_DL_LOCK:
+            _UPDATE_DL_STATE.update(
+                {
+                    "status": "error",
+                    "error": str(exc)[:240],
+                }
+            )
+
+
+@router.post("/api/system/download-update")
+def start_update_download(req: UpdateDownloadRequest) -> dict[str, Any]:
+    url = (req.download_url or "").strip()
+    if not _is_allowed_update_url(url):
+        return {
+            "status": "error",
+            "downloaded_bytes": 0,
+            "total_bytes": 0,
+            "percent": 0.0,
+            "file_path": "",
+            "asset_name": "",
+            "error": "Only official FastMojoApp GitHub release URLs are permitted.",
+        }
+    asset_name = _safe_update_filename(req.asset_name, url)
+    with _UPDATE_DL_LOCK:
+        if _UPDATE_DL_STATE.get("status") == "downloading":
+            return dict(_UPDATE_DL_STATE)
+        _UPDATE_DL_STATE.update(
+            {
+                "status": "downloading",
+                "downloaded_bytes": 0,
+                "total_bytes": 0,
+                "percent": 0.0,
+                "file_path": "",
+                "asset_name": asset_name,
+                "error": "",
+            }
+        )
+    t = _threading.Thread(
+        target=_run_update_download_worker,
+        args=(url, asset_name),
+        daemon=True,
+    )
+    t.start()
+    with _UPDATE_DL_LOCK:
+        return dict(_UPDATE_DL_STATE)
+
+
+@router.get("/api/system/download-update/status")
+def get_update_download_status() -> dict[str, Any]:
+    with _UPDATE_DL_LOCK:
+        return dict(_UPDATE_DL_STATE)
+
+
+@router.post("/api/system/install-update")
+def install_downloaded_update() -> dict[str, Any]:
+    with _UPDATE_DL_LOCK:
+        state = dict(_UPDATE_DL_STATE)
+    path_str = state.get("file_path") or ""
+    p = _Path(path_str)
+    if state.get("status") != "done" or not path_str or not p.is_file():
+        return {"success": False, "file_path": path_str, "message": "No downloaded update ready yet."}
+    try:
+        if sys.platform == "win32":
+            _os.startfile(str(p))
+            return {"success": True, "file_path": str(p), "message": f"Launched {p.name}"}
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", str(p)])
+        else:
+            subprocess.Popen(["xdg-open", str(p)])
+        return {"success": True, "file_path": str(p), "message": f"Opened {p.name}"}
+    except Exception as exc:
+        return {"success": False, "file_path": str(p), "message": str(exc)[:200]}

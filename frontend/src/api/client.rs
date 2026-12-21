@@ -157,6 +157,59 @@ impl ApiClient {
             .map_err(|e| format!("JSON parse error: {e}"))
     }
 
+    pub async fn start_update_download(
+        &self,
+        download_url: &str,
+        asset_name: &str,
+    ) -> Result<UpdateDownloadStatus, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/system/download-update"))
+            .json(&serde_json::json!({
+                "download_url": download_url,
+                "asset_name": asset_name,
+            }))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json::<UpdateDownloadStatus>()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn get_update_download_status(&self) -> Result<UpdateDownloadStatus, String> {
+        let resp = self
+            .client
+            .get(self.url("/api/system/download-update/status"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json::<UpdateDownloadStatus>()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn install_downloaded_update(&self) -> Result<UpdateInstallResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/system/install-update"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json::<UpdateInstallResponse>()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
     pub async fn update_storage(
         &self,
         req: &StorageUpdateRequest,
