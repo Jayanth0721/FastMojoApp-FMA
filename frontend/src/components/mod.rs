@@ -1,4 +1,7 @@
 pub mod blueprint;
+pub mod fs_jobs_drawer;
+pub mod fs_pane;
+pub mod fs_quick_look;
 pub mod icons;
 pub mod logo;
 pub mod music_player;

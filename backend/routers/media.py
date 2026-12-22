@@ -22,6 +22,7 @@ from backend.services.media import (
     probe_local_audio_tracks,
     probe_local_subtitle_tracks,
     probe_subtitle_tracks,
+    register_direct_local_file,
     rename_media_file,
     save_uploaded_media,
     stream_local_audio_only,
@@ -174,6 +175,15 @@ def api_stream_local_media_item(
         raise HTTPException(status_code=403, detail="Local media streaming is only accessible on this device.")
     track = audio_track if audio_track is not None else a
     return stream_local_media_item(item_id, request, audio_track=track)
+
+
+@router.post("/api/media/open-local-file")
+def api_open_local_file(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Register an arbitrary local media path so the Theatre Player can stream it by opaque ID."""
+    item = register_direct_local_file(str(payload.get("path", "")))
+    if item is None:
+        raise HTTPException(status_code=400, detail="Unsupported or missing local media file")
+    return {"success": True, "item": item}
 
 
 @router.get("/api/media/tracks/{filename}")

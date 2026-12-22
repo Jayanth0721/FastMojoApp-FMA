@@ -5,6 +5,8 @@ pub mod config;
 pub mod convert_data;
 pub mod convert_docs_media;
 pub mod desktop_platform;
+pub mod fs_jobs;
+pub mod fs_manager;
 pub mod media;
 pub mod party;
 pub mod pdf_core;

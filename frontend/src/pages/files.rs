@@ -1,642 +1,2576 @@
+//! File Manager explorer (Phase A + B): tabs, dual-pane split/compare, background job queue
+//! drawer, batch rename, file shelf, per-folder view persistence and Quick Look.
+
+use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 
-use crate::api::types::{
-    ConvertedFile, LocalFolderItem, LocalMediaFolder, TransferCreateResponse, TransferFileEntry,
-    VaultItem,
+use crate::api::types::{FsBatchRenameRequest, FsEntry, FsJob, FsRoot};
+use crate::api::{use_api_client, ApiClient};
+use crate::components::fs_jobs_drawer::FsJobsDrawer;
+use crate::components::fs_pane::{
+    activate_tab, close_tab, compute_compare, finish_resize, focus_address_input, format_bytes,
+    go_history_pane, go_up_pane, load_pane, navigate_pane, new_tab, refresh_all_panes,
+    refresh_pane, render_pane, select_all_pane, toggle_pane_hidden, toggle_split, toggle_tab_pin,
+    update_resize, BatchState, CompareMode, CompareResult, ExplorerState, ModalKind, Pane, Tab,
+    UiState,
 };
-use crate::api::{use_api_client, MediaFile};
-use crate::app::{HandoffState, Route};
+use crate::components::fs_quick_look::FsQuickLook;
 use crate::components::icons::{Icon, IconKind};
-use crate::components::toast::use_toast;
+use crate::components::toast::{use_toast, ToastState};
 
-#[derive(Clone, Copy, PartialEq)]
-enum FileTab {
-    All,
-    Media,
-    Converted,
-    Vault,
-    Folders,
-    Large,
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn active_indices(state: Signal<ExplorerState>) -> (usize, usize) {
+    let st = state.read();
+    let ti = st.active_tab;
+    let pi = st.tabs.get(ti).map(|t| t.active_pane).unwrap_or(0);
+    (ti, pi)
 }
 
-#[derive(Clone, PartialEq)]
-struct WorkspaceFileRow {
-    id: String,
-    name: String,
-    area: &'static str, // "Media" | "Converted" | "Vault"
-    size: u64,
-    ext: String,
-    vault_path: String,
-}
-
-fn format_bytes(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else if bytes < 1024 * 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    } else {
-        format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+fn active_pane_selection(state: Signal<ExplorerState>) -> (Vec<String>, String) {
+    let st = state.read();
+    match st.active_pane() {
+        Some(p) => (p.selected_paths(), p.path.clone()),
+        None => (Vec::new(), String::new()),
     }
 }
 
-fn flatten_vault(items: &[VaultItem], out: &mut Vec<WorkspaceFileRow>) {
-    for it in items {
-        if it.item_type == "file" {
-            let ext = it.name.rsplit('.').next().unwrap_or("MD").to_uppercase();
-            let approx_size = it.content.as_ref().map(|c| c.len() as u64).unwrap_or(0);
-            out.push(WorkspaceFileRow {
-                id: format!("v:{}", it.path),
-                name: it.name.clone(),
-                area: "Vault",
-                size: approx_size,
-                ext,
-                vault_path: it.path.clone(),
-            });
-        } else if let Some(ref children) = it.children {
-            flatten_vault(children, out);
+fn upsert_job(mut state: Signal<ExplorerState>, job: FsJob) {
+    let mut st = state.write();
+    if let Some(existing) = st.jobs.iter_mut().find(|j| j.id == job.id) {
+        *existing = job;
+    } else {
+        st.jobs.insert(0, job);
+        st.jobs.truncate(50);
+    }
+    st.jobs_active_count = st.jobs.iter().filter(|j| j.active).count();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn submit_job(
+    state: Signal<ExplorerState>,
+    api: ApiClient,
+    mut toast: ToastState,
+    kind: &'static str,
+    sources: Vec<String>,
+    dest: Option<String>,
+    trash: bool,
+    conflict_policy: &'static str,
+    started_msg: String,
+) {
+    if sources.is_empty() {
+        toast.info("Select one or more items first");
+        return;
+    }
+    spawn(async move {
+        match api
+            .fs_job_submit(kind, &sources, dest.as_deref(), trash, conflict_policy)
+            .await
+        {
+            Ok(job) => {
+                upsert_job(state, job);
+                if !started_msg.is_empty() {
+                    toast.info(started_msg);
+                }
+            }
+            Err(err) => toast.error(err),
+        }
+    });
+}
+
+fn run_batch_preview(mut ui: Signal<UiState>, api: ApiClient) {
+    let (seq, req) = {
+        let mut u = ui.write();
+        let Some(b) = u.batch.as_mut() else {
+            return;
+        };
+        b.preview_seq += 1;
+        b.previewing = true;
+        b.preview_error = None;
+        b.error = None;
+        (
+            b.preview_seq,
+            FsBatchRenameRequest {
+                paths: b.paths.clone(),
+                pattern: b.pattern.clone(),
+                find: b.find.clone(),
+                replace: b.replace.clone(),
+                use_regex: b.use_regex,
+                case: b.case.clone(),
+                start: b.start,
+                step: b.step,
+                dry_run: true,
+                date: if b.date.trim().is_empty() {
+                    None
+                } else {
+                    Some(b.date.clone())
+                },
+            },
+        )
+    };
+    spawn(async move {
+        let _ = document::eval("new Promise(r => setTimeout(r, 220))").await;
+        {
+            let current = ui
+                .peek()
+                .batch
+                .as_ref()
+                .map(|b| b.preview_seq == seq)
+                .unwrap_or(false);
+            if !current {
+                return;
+            }
+        }
+        let res = api.fs_batch_rename(&req).await;
+        let mut u = ui.write();
+        if let Some(b) = u.batch.as_mut() {
+            if b.preview_seq != seq {
+                return;
+            }
+            b.previewing = false;
+            match res {
+                Ok(preview) => {
+                    b.preview = Some(preview);
+                    b.preview_error = None;
+                }
+                Err(err) => {
+                    b.preview = None;
+                    b.preview_error = Some(err);
+                }
+            }
+        }
+    });
+}
+
+fn root_item(root: &FsRoot, active: bool, navigate_to: Callback<String>) -> Element {
+    let path = root.path.clone();
+    let name = root.name.clone();
+    let title = root.path.clone();
+    let icon = match root.kind.as_str() {
+        "drive" => IconKind::Server,
+        "workspace" => IconKind::Vault,
+        "pinned" => IconKind::Link,
+        _ => IconKind::Folder,
+    };
+    let free_label = root
+        .free_bytes
+        .map(|f| format!("{} free", format_bytes(f)))
+        .unwrap_or_default();
+    rsx! {
+        button {
+            key: "{root.id}",
+            class: if active { "fs-root-item active" } else { "fs-root-item" },
+            r#type: "button",
+            title: "{title}",
+            onclick: move |_| navigate_to.call(path.clone()),
+            Icon { kind: icon, size: 16 }
+            span { class: "fs-root-name", "{name}" }
+            if !free_label.is_empty() {
+                span { class: "fs-root-meta", "{free_label}" }
+            }
         }
     }
 }
 
-fn append_media_rows(files: &[MediaFile], out: &mut Vec<WorkspaceFileRow>) {
-    for f in files {
-        let ext = f.name.rsplit('.').next().unwrap_or("FILE").to_uppercase();
-        out.push(WorkspaceFileRow {
-            id: format!("m:{}", f.name),
-            name: f.name.clone(),
-            area: "Media",
-            size: f.size,
-            ext,
-            vault_path: String::new(),
-        });
-    }
-}
-
-fn append_converted_rows(files: &[ConvertedFile], out: &mut Vec<WorkspaceFileRow>) {
-    for f in files {
-        let ext = f.filename.rsplit('.').next().unwrap_or("OUT").to_uppercase();
-        out.push(WorkspaceFileRow {
-            id: format!("c:{}", f.filename),
-            name: f.filename.clone(),
-            area: "Converted",
-            size: f.size,
-            ext,
-            vault_path: String::new(),
-        });
-    }
-}
+// ---------------------------------------------------------------------------
+// Explorer page
+// ---------------------------------------------------------------------------
 
 #[component]
 pub fn Files() -> Element {
     let api = use_api_client();
     let mut toast = use_toast();
-    let mut handoff = use_context::<HandoffState>();
-    let nav = use_navigator();
 
-    let mut active_tab = use_signal(|| FileTab::All);
-    let mut query = use_signal(String::new);
-    let mut loading = use_signal(|| true);
-    let mut refresh_nonce = use_signal(|| 0u32);
+    let mut state = use_signal(ExplorerState::default);
+    let mut ui = use_signal(UiState::default);
+    let mut roots_nonce = use_signal(|| 0u32);
+    let mut initialized = use_signal(|| false);
 
-    let mut media_rows = use_signal(Vec::<WorkspaceFileRow>::new);
-    let mut converted_rows = use_signal(Vec::<WorkspaceFileRow>::new);
-    let mut vault_rows = use_signal(Vec::<WorkspaceFileRow>::new);
-    let mut folders = use_signal(Vec::<LocalMediaFolder>::new);
-    let mut active_folder = use_signal(|| Option::<(String, String)>::None);
-    let mut folder_items = use_signal(Vec::<LocalFolderItem>::new);
-    let mut folder_items_loading = use_signal(|| false);
-
-    let mut transfer_open = use_signal(|| false);
-    let mut transfer_busy = use_signal(|| false);
-    let mut transfer_session = use_signal(|| Option::<TransferCreateResponse>::None);
-    let mut transfer_files = use_signal(Vec::<TransferFileEntry>::new);
-
-    let api_load = api.clone();
+    // ---- roots loading / first-run tab ----
+    let api_roots = api.clone();
     use_effect(move || {
-        let _tick = refresh_nonce();
-        let api = api_load.clone();
-        loading.set(true);
+        let _tick = roots_nonce();
+        let api = api_roots.clone();
         spawn(async move {
-            let mut m_out = Vec::new();
-            if let Ok(ml) = api.list_media().await {
-                append_media_rows(&ml.video, &mut m_out);
-                append_media_rows(&ml.audio, &mut m_out);
-                append_media_rows(&ml.image, &mut m_out);
+            match api.fs_roots().await {
+                Ok(res) => {
+                    let start = if !res.default_path.trim().is_empty() {
+                        res.default_path.clone()
+                    } else {
+                        res.home.clone()
+                    };
+                    let already = *initialized.peek();
+                    {
+                        let mut st = state.write();
+                        st.roots = res.roots;
+                        if st.home_path.trim().is_empty() {
+                            st.home_path = res.home.clone();
+                        }
+                        if !already && !start.trim().is_empty() && st.tabs.is_empty() {
+                            let tab_id = st.alloc_id();
+                            let pane_id = st.alloc_id();
+                            let pane = Pane::new(pane_id, &start);
+                            st.tabs.push(Tab {
+                                id: tab_id,
+                                pinned: false,
+                                panes: vec![pane],
+                                active_pane: 0,
+                                split: false,
+                                sync_nav: false,
+                                compare_mode: CompareMode::Off,
+                            });
+                            st.active_tab = 0;
+                        }
+                    }
+                    if !already && !start.trim().is_empty() {
+                        initialized.set(true);
+                        load_pane(state, api.clone(), 0, 0, false);
+                    }
+                }
+                Err(err) => {
+                    if !*initialized.peek() {
+                        let mut st = state.write();
+                        if st.tabs.is_empty() {
+                            let tab_id = st.alloc_id();
+                            let pane_id = st.alloc_id();
+                            let mut pane = Pane::new(pane_id, "");
+                            pane.load_error = Some(err);
+                            st.tabs.push(Tab {
+                                id: tab_id,
+                                pinned: false,
+                                panes: vec![pane],
+                                active_pane: 0,
+                                split: false,
+                                sync_nav: false,
+                                compare_mode: CompareMode::Off,
+                            });
+                            st.active_tab = 0;
+                        }
+                    }
+                }
             }
-            media_rows.set(m_out);
-
-            let mut c_out = Vec::new();
-            if let Ok(conv) = api.list_converted().await {
-                append_converted_rows(&conv.files, &mut c_out);
-            }
-            converted_rows.set(c_out);
-
-            let mut v_out = Vec::new();
-            if let Ok(v) = api.list_vault().await {
-                flatten_vault(&v, &mut v_out);
-            }
-            vault_rows.set(v_out);
-
-            if let Ok(lf) = api.list_local_folders().await {
-                folders.set(lf.folders);
-            }
-            loading.set(false);
         });
     });
 
-    let media_bytes: u64 = media_rows.read().iter().map(|r| r.size).sum();
-    let converted_bytes: u64 = converted_rows.read().iter().map(|r| r.size).sum();
-    let total_bytes = media_bytes + converted_bytes;
-    let total_count = media_rows.read().len() + converted_rows.read().len() + vault_rows.read().len();
+    // ---- initial shelf + jobs fetch ----
+    let api_boot = api.clone();
+    use_effect(move || {
+        let api = api_boot.clone();
+        spawn(async move {
+            if let Ok(shelf) = api.fs_shelf_list().await {
+                state.write().shelf = shelf.items;
+            }
+            if let Ok(jobs) = api.fs_jobs_list().await {
+                let mut st = state.write();
+                st.jobs = jobs.jobs;
+                st.jobs_active_count = jobs.active_count;
+            }
+        });
+    });
 
-    let mut combined: Vec<WorkspaceFileRow> = Vec::with_capacity(total_count);
-    combined.extend(media_rows.read().iter().cloned());
-    combined.extend(converted_rows.read().iter().cloned());
-    combined.extend(vault_rows.read().iter().cloned());
+    // ---- background job polling ----
+    let api_poll = api.clone();
+    use_effect(move || {
+        let api = api_poll.clone();
+        spawn(async move {
+            loop {
+                let active_now = state.peek().jobs_active_count;
+                let delay = if active_now > 0 { 350 } else { 1500 };
+                let _ =
+                    document::eval(&format!("new Promise(r => setTimeout(r, {delay}))")).await;
+                let (prev_active, prev_finished, had_jobs) = {
+                    let st = state.peek();
+                    let finished = st
+                        .jobs
+                        .iter()
+                        .filter(|j| matches!(j.status.as_str(), "completed" | "cancelled" | "failed"))
+                        .count();
+                    (st.jobs_active_count, finished, !st.jobs.is_empty())
+                };
+                let Ok(res) = api.fs_jobs_list().await else {
+                    continue;
+                };
+                let now_active = res.active_count;
+                let now_finished = res
+                    .jobs
+                    .iter()
+                    .filter(|j| matches!(j.status.as_str(), "completed" | "cancelled" | "failed"))
+                    .count();
+                let needs_conflict = res
+                    .jobs
+                    .iter()
+                    .any(|j| j.status == "awaiting_conflict" && j.pending_conflict.is_some());
+                let changed = {
+                    let st = state.peek();
+                    st.jobs != res.jobs || st.jobs_active_count != now_active
+                };
+                if changed {
+                    let mut st = state.write();
+                    st.jobs = res.jobs;
+                    st.jobs_active_count = now_active;
+                }
+                if needs_conflict && !state.peek().jobs_drawer_open {
+                    state.write().jobs_drawer_open = true;
+                }
+                if had_jobs && prev_active > 0 && now_finished > prev_finished {
+                    refresh_all_panes(state, api.clone());
+                    if let Ok(j) = api.fs_journal().await {
+                        state.write().journal = j;
+                    }
+                    if let Ok(shelf) = api.fs_shelf_list().await {
+                        state.write().shelf = shelf.items;
+                    }
+                }
+            }
+        });
+    });
 
-    let q_lower = query.read().trim().to_lowercase();
-    let large_count = combined.iter().filter(|r| r.size >= 50 * 1024 * 1024).count();
+    // ---- navigation callbacks ----
+    let api_nav = api.clone();
+    let navigate_active = Callback::new(move |path: String| {
+        let (ti, pi) = active_indices(state);
+        navigate_pane(state, api_nav.clone(), ti, pi, path, true);
+    });
 
-    let filtered_rows: Vec<WorkspaceFileRow> = combined
-        .into_iter()
-        .filter(|r| {
-            let matches_tab = match active_tab() {
-                FileTab::All => true,
-                FileTab::Media => r.area == "Media",
-                FileTab::Converted => r.area == "Converted",
-                FileTab::Vault => r.area == "Vault",
-                FileTab::Large => r.size >= 50 * 1024 * 1024,
-                FileTab::Folders => false,
+    let api_hist = api.clone();
+    let go_history_cb = Callback::new(move |delta: i64| {
+        let (ti, pi) = active_indices(state);
+        go_history_pane(state, api_hist.clone(), ti, pi, delta);
+    });
+
+    let api_up = api.clone();
+    let go_up_cb = Callback::new(move |_: ()| {
+        let (ti, pi) = active_indices(state);
+        go_up_pane(state, api_up.clone(), ti, pi);
+    });
+
+    let api_refresh = api.clone();
+    let refresh_active = Callback::new(move |_: ()| {
+        let (ti, pi) = active_indices(state);
+        refresh_pane(state, api_refresh.clone(), ti, pi);
+    });
+
+    let api_hidden = api.clone();
+    let toggle_hidden_cb = Callback::new(move |_: ()| {
+        let (ti, pi) = active_indices(state);
+        toggle_pane_hidden(state, api_hidden.clone(), ti, pi);
+    });
+
+    let select_all_cb = Callback::new(move |_: ()| {
+        let (ti, pi) = active_indices(state);
+        select_all_pane(state, ti, pi);
+    });
+
+    let focus_active_address = Callback::new(move |_: ()| {
+        let pane_id = { state.read().active_pane().map(|p| p.id) };
+        if let Some(id) = pane_id {
+            focus_address_input(id);
+        }
+    });
+
+    let api_pin = api.clone();
+    let pin_folder = Callback::new(move |_: ()| {
+        let api = api_pin.clone();
+        spawn(async move {
+            match api.pick_folder().await {
+                Ok(picked)
+                    if picked.success && !picked.cancelled && !picked.path.trim().is_empty() =>
+                {
+                    match api.add_local_media_root(picked.path.trim()).await {
+                        Ok(_) => {
+                            roots_nonce.set(roots_nonce().wrapping_add(1));
+                            toast.success("Folder pinned to the sidebar");
+                        }
+                        Err(err) => toast.error(err),
+                    }
+                }
+                Ok(picked) if !picked.cancelled => {
+                    toast.info(
+                        picked
+                            .error
+                            .unwrap_or_else(|| "Folder picker unavailable".to_string()),
+                    );
+                }
+                Ok(_) => {}
+                Err(err) => toast.error(err),
+            }
+        });
+    });
+
+    // ---- clipboard ----
+    let copy_selected = Callback::new(move |cut: bool| {
+        let (paths, _) = active_pane_selection(state);
+        if paths.is_empty() {
+            toast.info("Select one or more items first");
+            return;
+        }
+        let count = paths.len();
+        state.write().clipboard = Some((paths, cut));
+        toast.info(if cut {
+            format!("Cut {count} item{}", if count == 1 { "" } else { "s" })
+        } else {
+            format!("Copied {count} item{}", if count == 1 { "" } else { "s" })
+        });
+    });
+
+    let api_paste = api.clone();
+    let paste_into_active = Callback::new(move |_: ()| {
+        let clip = state.read().clipboard.clone();
+        let Some((paths, is_cut)) = clip else {
+            toast.info("Clipboard is empty");
+            return;
+        };
+        let (_, dest) = active_pane_selection(state);
+        if dest.trim().is_empty() || paths.is_empty() {
+            return;
+        }
+        let api = api_paste.clone();
+        let count = paths.len();
+        spawn(async move {
+            let kind = if is_cut { "move" } else { "copy" };
+            match api
+                .fs_job_submit(kind, &paths, Some(&dest), true, "ask")
+                .await
+            {
+                Ok(job) => {
+                    upsert_job(state, job);
+                    if is_cut {
+                        state.write().clipboard = None;
+                    }
+                    toast.info(if is_cut {
+                        format!("Moving {count} item(s) to {dest}…")
+                    } else {
+                        format!("Copying {count} item(s) to {dest}…")
+                    });
+                }
+                Err(err) => toast.error(err),
+            }
+        });
+    });
+
+    // ---- delete / rename / new folder / batch rename ----
+    let open_new_folder = Callback::new(move |_: ()| {
+        let mut u = ui.write();
+        u.modal_input.clear();
+        u.modal_error = None;
+        u.modal_busy = false;
+        u.modal = Some(ModalKind::NewFolder);
+    });
+
+    let open_rename = Callback::new(move |_: ()| {
+        let target = {
+            let st = state.read();
+            st.active_pane().and_then(|p| {
+                p.entries
+                    .iter()
+                    .find(|e| p.selected.contains(&e.path))
+                    .map(|e| (e.path.clone(), e.name.clone()))
+            })
+        };
+        if let Some((path, current_name)) = target {
+            let mut u = ui.write();
+            u.modal_input = current_name.clone();
+            u.modal_error = None;
+            u.modal_busy = false;
+            u.modal = Some(ModalKind::Rename { path, current_name });
+        } else {
+            toast.info("Select an item to rename");
+        }
+    });
+
+    let api_delete = api.clone();
+    let delete_selected = Callback::new(move |permanent: bool| {
+        let (paths, _) = active_pane_selection(state);
+        if paths.is_empty() {
+            return;
+        }
+        if permanent {
+            let mut u = ui.write();
+            u.modal_error = None;
+            u.modal_busy = false;
+            u.modal = Some(ModalKind::Delete {
+                paths,
+                permanent: true,
+            });
+            return;
+        }
+        let count = paths.len();
+        submit_job(
+            state,
+            api_delete.clone(),
+            toast,
+            "delete",
+            paths,
+            None,
+            true,
+            "ask",
+            format!(
+                "Moving {count} item{} to the Recycle Bin…",
+                if count == 1 { "" } else { "s" }
+            ),
+        );
+    });
+
+    let api_batch = api.clone();
+    let open_batch_rename = Callback::new(move |_: ()| {
+        let (paths, _) = active_pane_selection(state);
+        if paths.is_empty() {
+            toast.info("Select one or more items to batch rename");
+            return;
+        }
+        {
+            let mut u = ui.write();
+            u.batch = Some(BatchState::new(paths));
+            u.modal = None;
+        }
+        run_batch_preview(ui, api_batch.clone());
+    });
+
+    let api_modal = api.clone();
+    let submit_modal = Callback::new(move |_: ()| {
+        if ui.peek().modal_busy {
+            return;
+        }
+        let Some(kind) = ui.peek().modal.clone() else {
+            return;
+        };
+        let value = ui.peek().modal_input.trim().to_string();
+        match kind {
+            ModalKind::NewFolder => {
+                if value.is_empty() {
+                    ui.write().modal_error = Some("Enter a folder name".to_string());
+                    return;
+                }
+                let (ti, pi) = active_indices(state);
+                let parent = {
+                    state
+                        .read()
+                        .active_pane()
+                        .map(|p| p.path.clone())
+                        .unwrap_or_default()
+                };
+                if parent.trim().is_empty() {
+                    return;
+                }
+                {
+                    let mut u = ui.write();
+                    u.modal_busy = true;
+                    u.modal_error = None;
+                }
+                let api = api_modal.clone();
+                spawn(async move {
+                    match api.fs_mkdir(&parent, &value).await {
+                        Ok(res) => {
+                            state.write().journal = res.journal.clone();
+                            {
+                                let mut u = ui.write();
+                                u.modal = None;
+                                u.modal_busy = false;
+                            }
+                            toast.success(format!("Created folder “{value}”"));
+                            refresh_pane(state, api, ti, pi);
+                        }
+                        Err(err) => {
+                            let mut u = ui.write();
+                            u.modal_error = Some(err);
+                            u.modal_busy = false;
+                        }
+                    }
+                });
+            }
+            ModalKind::Rename { path, current_name } => {
+                if value.is_empty() {
+                    ui.write().modal_error = Some("Enter a new name".to_string());
+                    return;
+                }
+                if value == current_name {
+                    ui.write().modal = None;
+                    return;
+                }
+                let (ti, pi) = active_indices(state);
+                {
+                    let mut u = ui.write();
+                    u.modal_busy = true;
+                    u.modal_error = None;
+                }
+                let api = api_modal.clone();
+                spawn(async move {
+                    match api.fs_rename(&path, &value).await {
+                        Ok(res) => {
+                            state.write().journal = res.journal.clone();
+                            {
+                                let mut u = ui.write();
+                                u.modal = None;
+                                u.modal_busy = false;
+                            }
+                            toast.success(format!("Renamed to “{value}”"));
+                            refresh_pane(state, api, ti, pi);
+                        }
+                        Err(err) => {
+                            let mut u = ui.write();
+                            u.modal_error = Some(err);
+                            u.modal_busy = false;
+                        }
+                    }
+                });
+            }
+            ModalKind::Delete { paths, permanent } => {
+                let count = paths.len();
+                {
+                    let mut u = ui.write();
+                    u.modal_busy = true;
+                    u.modal_error = None;
+                }
+                let api = api_modal.clone();
+                spawn(async move {
+                    match api
+                        .fs_job_submit("delete", &paths, None, !permanent, "ask")
+                        .await
+                    {
+                        Ok(job) => {
+                            upsert_job(state, job);
+                            {
+                                let mut u = ui.write();
+                                u.modal = None;
+                                u.modal_busy = false;
+                            }
+                            toast.info(if permanent {
+                                format!(
+                                    "Deleting {count} item{} permanently…",
+                                    if count == 1 { "" } else { "s" }
+                                )
+                            } else {
+                                format!(
+                                    "Moving {count} item{} to the Recycle Bin…",
+                                    if count == 1 { "" } else { "s" }
+                                )
+                            });
+                        }
+                        Err(err) => {
+                            let mut u = ui.write();
+                            u.modal_error = Some(err);
+                            u.modal_busy = false;
+                        }
+                    }
+                });
+            }
+        }
+    });
+
+    // ---- batch rename preview / apply callbacks ----
+    let api_bp = api.clone();
+    let preview_now = Callback::new(move |_: ()| {
+        run_batch_preview(ui, api_bp.clone());
+    });
+
+    let append_template = Callback::new(move |token: &'static str| {
+        {
+            let mut u = ui.write();
+            if let Some(b) = u.batch.as_mut() {
+                b.pattern.push_str(token);
+            }
+        }
+        preview_now.call(());
+    });
+
+    let api_batch_apply = api.clone();
+    let apply_batch = Callback::new(move |_: ()| {
+        let req = {
+            let mut u = ui.write();
+            let Some(b) = u.batch.as_mut() else {
+                return;
             };
-            matches_tab && (q_lower.is_empty() || r.name.to_lowercase().contains(&q_lower))
-        })
-        .collect();
+            if b.busy {
+                return;
+            }
+            let can_apply = b.preview.as_ref().map(|p| p.can_apply).unwrap_or(false);
+            if !can_apply {
+                if b.preview_error.is_none() && b.preview.is_some() {
+                    b.error = Some("Fix rename errors before applying".to_string());
+                }
+                return;
+            }
+            b.busy = true;
+            b.error = None;
+            FsBatchRenameRequest {
+                paths: b.paths.clone(),
+                pattern: b.pattern.clone(),
+                find: b.find.clone(),
+                replace: b.replace.clone(),
+                use_regex: b.use_regex,
+                case: b.case.clone(),
+                start: b.start,
+                step: b.step,
+                dry_run: false,
+                date: if b.date.trim().is_empty() {
+                    None
+                } else {
+                    Some(b.date.clone())
+                },
+            }
+        };
+        let api = api_batch_apply.clone();
+        spawn(async move {
+            let res = api.fs_batch_rename(&req).await;
+            match res {
+                Ok(done) => {
+                    {
+                        let mut st = state.write();
+                        st.journal = done.journal.clone();
+                        if let Some(p) = st.active_pane_mut() {
+                            p.selected.clear();
+                        }
+                    }
+                    ui.write().batch = None;
+                    toast.success(format!("Renamed {} item(s)", done.renamed.unwrap_or(0)));
+                    refresh_all_panes(state, api);
+                }
+                Err(err) => {
+                    let mut u = ui.write();
+                    if let Some(b) = u.batch.as_mut() {
+                        b.busy = false;
+                        b.error = Some(err);
+                    }
+                }
+            }
+        });
+    });
 
-    let folders_filtered: Vec<LocalMediaFolder> = folders
-        .read()
+    // ---- undo / redo ----
+    let api_undo = api.clone();
+    let do_undo = Callback::new(move |_: ()| {
+        if !state.peek().journal.can_undo {
+            return;
+        }
+        let api = api_undo.clone();
+        spawn(async move {
+            match api.fs_undo().await {
+                Ok(res) => {
+                    {
+                        let mut st = state.write();
+                        st.journal = res.journal.clone();
+                        if let Some(p) = st.active_pane_mut() {
+                            p.selected.clear();
+                        }
+                    }
+                    toast.success(format!(
+                        "Undid: {}",
+                        res.label.unwrap_or_else(|| "operation".to_string())
+                    ));
+                    refresh_all_panes(state, api);
+                }
+                Err(err) => toast.error(err),
+            }
+        });
+    });
+
+    let api_redo = api.clone();
+    let do_redo = Callback::new(move |_: ()| {
+        if !state.peek().journal.can_redo {
+            return;
+        }
+        let api = api_redo.clone();
+        spawn(async move {
+            match api.fs_redo().await {
+                Ok(res) => {
+                    {
+                        let mut st = state.write();
+                        st.journal = res.journal.clone();
+                        if let Some(p) = st.active_pane_mut() {
+                            p.selected.clear();
+                        }
+                    }
+                    toast.success(format!(
+                        "Redid: {}",
+                        res.label.unwrap_or_else(|| "operation".to_string())
+                    ));
+                    refresh_all_panes(state, api);
+                }
+                Err(err) => toast.error(err),
+            }
+        });
+    });
+
+    // ---- quick look ----
+    let toggle_quick_look = Callback::new(move |_: ()| {
+        if state.peek().quick_look.is_some() {
+            state.write().quick_look = None;
+            return;
+        }
+        let target = {
+            let st = state.read();
+            st.active_pane()
+                .and_then(|p| p.entries.iter().find(|e| p.selected.contains(&e.path)).cloned())
+        };
+        if let Some(entry) = target {
+            state.write().quick_look = Some(entry);
+        }
+    });
+
+    let api_open_selected = api.clone();
+    let open_selected = Callback::new(move |_: ()| {
+        let target = {
+            let st = state.read();
+            let Some(tab) = st.tabs.get(st.active_tab) else {
+                return;
+            };
+            let pi = tab.active_pane;
+            let Some(p) = tab.panes.get(pi) else {
+                return;
+            };
+            p.entries
+                .iter()
+                .find(|e| p.selected.contains(&e.path))
+                .cloned()
+                .map(|e| (st.active_tab, pi, e))
+        };
+        if let Some((ti, pi, entry)) = target {
+            if entry.is_dir {
+                navigate_pane(state, api_open_selected.clone(), ti, pi, entry.path, true);
+            } else {
+                state.write().quick_look = Some(entry);
+            }
+        }
+    });
+
+    // ---- shelf callbacks ----
+    let api_shelf_add = api.clone();
+    let add_to_shelf = Callback::new(move |_: ()| {
+        let (paths, dest) = active_pane_selection(state);
+        if paths.is_empty() {
+            toast.info("Select one or more items to add to the shelf");
+            return;
+        }
+        let count = paths.len();
+        let api = api_shelf_add.clone();
+        spawn(async move {
+            match api.fs_shelf_add(&paths).await {
+                Ok(res) => {
+                    {
+                        let mut st = state.write();
+                        st.shelf = res.items;
+                        st.shelf_open = true;
+                    }
+                    if !dest.trim().is_empty() {
+                        let mut u = ui.write();
+                        if u.shelf_dest.trim().is_empty() {
+                            u.shelf_dest = dest;
+                        }
+                    }
+                    toast.success(format!(
+                        "Added {count} item{} to the shelf",
+                        if count == 1 { "" } else { "s" }
+                    ));
+                }
+                Err(err) => toast.error(err),
+            }
+        });
+    });
+
+    let api_shelf_remove = api.clone();
+    let shelf_remove_one = Callback::new(move |path: String| {
+        let api = api_shelf_remove.clone();
+        spawn(async move {
+            match api.fs_shelf_remove(&[path]).await {
+                Ok(res) => {
+                    state.write().shelf = res.items;
+                }
+                Err(err) => toast.error(err),
+            }
+        });
+    });
+
+    let api_shelf_clear = api.clone();
+    let shelf_clear = Callback::new(move |_: ()| {
+        let api = api_shelf_clear.clone();
+        spawn(async move {
+            match api.fs_shelf_clear().await {
+                Ok(res) => {
+                    state.write().shelf = res.items;
+                }
+                Err(err) => toast.error(err),
+            }
+        });
+    });
+
+    let api_shelf_job = api.clone();
+    let shelf_copy_move = Callback::new(move |is_move: bool| {
+        let shelf_paths: Vec<String> = state.peek().shelf.iter().map(|s| s.path.clone()).collect();
+        if shelf_paths.is_empty() {
+            toast.info("The shelf is empty");
+            return;
+        }
+        let dest = ui.peek().shelf_dest.trim().to_string();
+        if dest.is_empty() {
+            toast.info("Enter a destination folder (or click “Use active folder”)");
+            return;
+        }
+        let count = shelf_paths.len();
+        let api = api_shelf_job.clone();
+        spawn(async move {
+            let res = if is_move {
+                api.fs_shelf_move(&dest, "ask").await
+            } else {
+                api.fs_shelf_copy(&dest, "ask").await
+            };
+            match res {
+                Ok(job) => {
+                    upsert_job(state, job);
+                    toast.info(if is_move {
+                        format!("Moving {count} shelf item(s) to {dest}…")
+                    } else {
+                        format!("Copying {count} shelf item(s) to {dest}…")
+                    });
+                }
+                Err(err) => toast.error(err),
+            }
+        });
+    });
+
+    let api_shelf_zip = api.clone();
+    let shelf_zip = Callback::new(move |_: ()| {
+        if state.peek().shelf.is_empty() {
+            toast.info("The shelf is empty");
+            return;
+        }
+        let dest = ui.peek().shelf_dest.trim().to_string();
+        if dest.is_empty() {
+            toast.info("Enter a destination folder for the ZIP archive");
+            return;
+        }
+        let name = ui.peek().shelf_zip_name.trim().to_string();
+        if ui.peek().shelf_busy {
+            return;
+        }
+        ui.write().shelf_busy = true;
+        let api = api_shelf_zip.clone();
+        spawn(async move {
+            let res = api.fs_shelf_zip(&dest, &name).await;
+            ui.write().shelf_busy = false;
+            match res {
+                Ok(zip) => {
+                    state.write().journal = zip.journal.clone();
+                    toast.success(format!(
+                        "Created {} ({} entries, {})",
+                        zip.name,
+                        zip.entries,
+                        format_bytes(zip.size)
+                    ));
+                    refresh_all_panes(state, api);
+                }
+                Err(err) => toast.error(err),
+            }
+        });
+    });
+
+    let api_shelf_convert = api.clone();
+    let shelf_convert = Callback::new(move |_: ()| {
+        if state.peek().shelf.is_empty() {
+            toast.info("The shelf is empty");
+            return;
+        }
+        if ui.peek().shelf_busy {
+            return;
+        }
+        let fmt = ui.peek().shelf_convert_format.trim().to_string();
+        let target = if fmt.is_empty() || fmt == "auto" {
+            None
+        } else {
+            Some(fmt)
+        };
+        ui.write().shelf_busy = true;
+        let api = api_shelf_convert.clone();
+        spawn(async move {
+            let res = api.fs_shelf_convert(target.as_deref()).await;
+            ui.write().shelf_busy = false;
+            match res {
+                Ok(conv) => {
+                    let converted = conv.converted;
+                    let failed = conv.failed;
+                    ui.write().shelf_convert_results = conv.results;
+                    if failed == 0 {
+                        toast.success(format!("Converted {converted} shelf file(s)"));
+                    } else if converted > 0 {
+                        toast.info(format!("Converted {converted} file(s), {failed} failed"));
+                    } else {
+                        toast.error(format!("Conversion failed for {failed} file(s)"));
+                    }
+                }
+                Err(err) => toast.error(err),
+            }
+        });
+    });
+
+    let api_shelf_transfer = api.clone();
+    let shelf_transfer = Callback::new(move |_: ()| {
+        if state.peek().shelf.is_empty() {
+            toast.info("The shelf is empty");
+            return;
+        }
+        if ui.peek().transfer_busy {
+            return;
+        }
+        ui.write().transfer_busy = true;
+        let api = api_shelf_transfer.clone();
+        spawn(async move {
+            let res = api.fs_shelf_transfer().await;
+            let mut u = ui.write();
+            u.transfer_busy = false;
+            match res {
+                Ok(sess) => {
+                    u.transfer = Some(sess);
+                }
+                Err(err) => {
+                    drop(u);
+                    toast.error(err);
+                }
+            }
+        });
+    });
+
+    let api_stop_transfer = api.clone();
+    let stop_transfer = Callback::new(move |_: ()| {
+        let Some(sess) = ui.peek().transfer.clone() else {
+            return;
+        };
+        let api = api_stop_transfer.clone();
+        ui.write().transfer_busy = true;
+        spawn(async move {
+            let res = api.stop_transfer(&sess.session_id).await;
+            {
+                let mut u = ui.write();
+                u.transfer_busy = false;
+                u.transfer = None;
+            }
+            match res {
+                Ok(()) => toast.success("Wi-Fi transfer session stopped"),
+                Err(err) => toast.error(err),
+            }
+        });
+    });
+
+    let use_active_dest = Callback::new(move |_: ()| {
+        let (_, path) = active_pane_selection(state);
+        if !path.trim().is_empty() {
+            ui.write().shelf_dest = path;
+        }
+    });
+
+    let toggle_shelf = Callback::new(move |_: ()| {
+        let open = !state.peek().shelf_open;
+        state.write().shelf_open = open;
+        if open && ui.peek().shelf_dest.trim().is_empty() {
+            let (_, path) = active_pane_selection(state);
+            if !path.trim().is_empty() {
+                ui.write().shelf_dest = path;
+            }
+        }
+    });
+
+    // ---- jobs drawer callbacks ----
+    let toggle_jobs = Callback::new(move |_: ()| {
+        let open = !state.peek().jobs_drawer_open;
+        state.write().jobs_drawer_open = open;
+    });
+
+    let api_job_pause = api.clone();
+    let job_pause = Callback::new(move |job_id: String| {
+        let api = api_job_pause.clone();
+        spawn(async move {
+            match api.fs_job_pause(&job_id).await {
+                Ok(job) => upsert_job(state, job),
+                Err(err) => toast.error(err),
+            }
+        });
+    });
+
+    let api_job_resume = api.clone();
+    let job_resume = Callback::new(move |job_id: String| {
+        let api = api_job_resume.clone();
+        spawn(async move {
+            match api.fs_job_resume(&job_id).await {
+                Ok(job) => upsert_job(state, job),
+                Err(err) => toast.error(err),
+            }
+        });
+    });
+
+    let api_job_cancel = api.clone();
+    let job_cancel = Callback::new(move |job_id: String| {
+        let api = api_job_cancel.clone();
+        spawn(async move {
+            match api.fs_job_cancel(&job_id).await {
+                Ok(job) => {
+                    upsert_job(state, job);
+                    toast.info("Job cancelled");
+                }
+                Err(err) => toast.error(err),
+            }
+        });
+    });
+
+    let api_job_resolve = api.clone();
+    let job_resolve = Callback::new(move |(job_id, action, apply_all): (String, String, bool)| {
+        let api = api_job_resolve.clone();
+        spawn(async move {
+            match api.fs_job_resolve(&job_id, &action, apply_all).await {
+                Ok(job) => upsert_job(state, job),
+                Err(err) => toast.error(err),
+            }
+        });
+    });
+
+    // ---- split view callbacks ----
+    let api_split = api.clone();
+    let toggle_split_cb = Callback::new(move |_: ()| {
+        toggle_split(state, api_split.clone());
+    });
+
+    let toggle_sync_nav = Callback::new(move |_: ()| {
+        let mut st = state.write();
+        let idx = st.active_tab;
+        if let Some(tab) = st.tabs.get_mut(idx) {
+            tab.sync_nav = !tab.sync_nav;
+        }
+    });
+
+    let set_compare = Callback::new(move |mode: CompareMode| {
+        let mut st = state.write();
+        let idx = st.active_tab;
+        if let Some(tab) = st.tabs.get_mut(idx) {
+            tab.compare_mode = mode;
+        }
+    });
+
+    let api_other = api.clone();
+    let copy_move_to_other = Callback::new(move |is_move: bool| {
+        let info = {
+            let st = state.read();
+            let Some(tab) = st.tabs.get(st.active_tab) else {
+                return;
+            };
+            if !tab.split || tab.panes.len() != 2 {
+                return;
+            }
+            let active = tab.active_pane.min(1);
+            let other = if active == 0 { 1 } else { 0 };
+            (
+                active,
+                tab.panes[other].path.clone(),
+                tab.panes[active].selected_paths(),
+            )
+        };
+        let (active, dest, paths) = info;
+        if paths.is_empty() {
+            toast.info("Select one or more items in the active pane first");
+            return;
+        }
+        if dest.trim().is_empty() {
+            return;
+        }
+        let count = paths.len();
+        if is_move {
+            let mut st = state.write();
+            let idx = st.active_tab;
+            if let Some(tab) = st.tabs.get_mut(idx) {
+                if let Some(p) = tab.panes.get_mut(active) {
+                    p.selected.clear();
+                }
+            }
+        }
+        let api = api_other.clone();
+        spawn(async move {
+            let kind = if is_move { "move" } else { "copy" };
+            match api
+                .fs_job_submit(kind, &paths, Some(&dest), true, "ask")
+                .await
+            {
+                Ok(job) => {
+                    upsert_job(state, job);
+                    toast.info(if is_move {
+                        format!("Moving {count} item(s) to the other pane…")
+                    } else {
+                        format!("Copying {count} item(s) to the other pane…")
+                    });
+                }
+                Err(err) => toast.error(err),
+            }
+        });
+    });
+
+    let activate_pane = Callback::new(move |pane_idx: usize| {
+        let mut st = state.write();
+        let idx = st.active_tab;
+        if let Some(tab) = st.tabs.get_mut(idx) {
+            if pane_idx < tab.panes.len() && tab.active_pane != pane_idx {
+                tab.active_pane = pane_idx;
+            }
+        }
+    });
+
+    let modal_keydown = move |e: KeyboardEvent| match e.key() {
+        Key::Enter => {
+            e.prevent_default();
+            e.stop_propagation();
+            submit_modal.call(());
+        }
+        Key::Escape => {
+            e.stop_propagation();
+            if !ui.peek().modal_busy {
+                ui.write().modal = None;
+            }
+        }
+        _ => e.stop_propagation(),
+    };
+
+    // ---- render snapshots ----
+    let ui_now = ui();
+    let (
+        tabs_snapshot,
+        active_tab_idx,
+        roots_snapshot,
+        journal_now,
+        shelf_now,
+        shelf_open_now,
+        jobs_now,
+        jobs_active_now,
+        jobs_drawer_open_now,
+        clipboard_now,
+        quick_look_now,
+    ) = {
+        let st = state.read();
+        (
+            st.tabs.clone(),
+            st.active_tab,
+            st.roots.clone(),
+            st.journal.clone(),
+            st.shelf.clone(),
+            st.shelf_open,
+            st.jobs.clone(),
+            st.jobs_active_count,
+            st.jobs_drawer_open,
+            st.clipboard.clone(),
+            st.quick_look.clone(),
+        )
+    };
+
+    let active_tab = tabs_snapshot.get(active_tab_idx);
+    let active_path = active_tab
+        .and_then(|t| t.panes.get(t.active_pane))
+        .map(|p| p.path.clone())
+        .unwrap_or_default();
+    let active_selected_count = active_tab
+        .and_then(|t| t.panes.get(t.active_pane))
+        .map(|p| p.selected.len())
+        .unwrap_or(0);
+    let is_split = active_tab
+        .map(|t| t.split && t.panes.len() == 2)
+        .unwrap_or(false);
+    let sync_nav_now = active_tab.map(|t| t.sync_nav).unwrap_or(false);
+    let compare_mode_now = active_tab
+        .map(|t| t.compare_mode)
+        .unwrap_or(CompareMode::Off);
+    let compare_result: CompareResult = if is_split {
+        match active_tab {
+            Some(tab) => compute_compare(&tab.panes[0], Some(&tab.panes[1]), compare_mode_now),
+            None => CompareResult::default(),
+        }
+    } else {
+        CompareResult::default()
+    };
+
+    let has_clipboard = clipboard_now.is_some();
+    let clip_label = clipboard_now
+        .as_ref()
+        .map(|(paths, cut)| {
+            format!(
+                "{} {} item(s) on clipboard",
+                if *cut { "Cut" } else { "Copied" },
+                paths.len()
+            )
+        })
+        .unwrap_or_default();
+    let shelf_count = shelf_now.len();
+    let shelf_bytes: u64 = shelf_now.iter().map(|s| s.size).sum();
+    let tab_pos = active_tab_idx + 1;
+    let tab_total = tabs_snapshot.len();
+
+    let drives: Vec<FsRoot> = roots_snapshot
         .iter()
-        .filter(|f| q_lower.is_empty() || f.name.to_lowercase().contains(&q_lower))
+        .filter(|r| r.kind == "drive")
+        .cloned()
+        .collect();
+    let user_roots: Vec<FsRoot> = roots_snapshot
+        .iter()
+        .filter(|r| r.kind == "user")
+        .cloned()
+        .collect();
+    let workspace_roots: Vec<FsRoot> = roots_snapshot
+        .iter()
+        .filter(|r| r.kind == "workspace" || r.kind == "pinned")
         .cloned()
         .collect();
 
+    let chip_name = "{name}";
+    let chip_n = "{n}";
+    let chip_n3 = "{n:03}";
+    let chip_date = "{date}";
+    let chip_ext = "{ext}";
+    let pattern_hint = "e.g. IMG_{n:03}_{date}";
+    let api_keys = api.clone();
+    let api_tab_add = api.clone();
+    let api_render_pane = api.clone();
+    let api_open_q = api.clone();
+
     rsx! {
-        section { class: "workspace-page",
-            div { class: "page-header-bar",
-                div { class: "page-header-left",
-                    h1 { "File Manager" }
-                    p { "Browse workspace uploads, converted outputs, Vault notes, device folders, and Wi-Fi transfers." }
-                }
-                div { class: "workspace-hero-actions",
-                    button {
-                        class: "btn-secondary",
-                        r#type: "button",
-                        onclick: {
-                            let api = api.clone();
-                            move |_| {
-                                let api = api.clone();
-                                spawn(async move {
-                                    match api.pick_folder().await {
-                                        Ok(picked) if picked.success && !picked.cancelled && !picked.path.trim().is_empty() => {
-                                            match api.add_local_media_root(picked.path.trim()).await {
-                                                Ok(res) => {
-                                                    folders.set(res.folders);
-                                                    active_tab.set(FileTab::Folders);
-                                                    toast.success("Folder added to File Manager");
-                                                }
-                                                Err(err) => toast.error(err),
-                                            }
-                                        }
-                                        Ok(picked) if !picked.cancelled => {
-                                            toast.info(picked.error.unwrap_or_else(|| "Folder picker unavailable".to_string()));
-                                        }
-                                        Ok(_) => {}
-                                        Err(err) => toast.error(err),
-                                    }
-                                });
+        section {
+            id: "fs-explorer-root",
+            class: "workspace-page fs-explorer",
+            tabindex: "0",
+            onmounted: move |e| {
+                spawn(async move {
+                    let _ = e.set_focus(true).await;
+                });
+            },
+            onmousemove: move |e: MouseEvent| {
+                update_resize(state, ui, e.client_coordinates().x);
+            },
+            onmouseup: move |_| {
+                finish_resize(state, ui);
+            },
+            onmouseleave: move |_| {
+                finish_resize(state, ui);
+            },
+            onkeydown: move |e: KeyboardEvent| {
+                let mods = e.modifiers();
+                let ctrl = mods.contains(Modifiers::CONTROL) || mods.contains(Modifiers::META);
+                let shift = mods.contains(Modifiers::SHIFT);
+                let alt = mods.contains(Modifiers::ALT);
+                let key = e.key();
+                if ctrl {
+                    if let Key::Character(c) = &key {
+                        match c.to_lowercase().as_str() {
+                            "c" => {
+                                e.prevent_default();
+                                copy_selected.call(false);
                             }
-                        },
-                        Icon { kind: IconKind::Folder, size: 16 }
-                        span { "+ Add Folder" }
-                    }
-                    button {
-                        class: "btn-primary",
-                        r#type: "button",
-                        onclick: {
-                            let api = api.clone();
-                            move |_| {
-                                transfer_open.set(true);
-                                if transfer_session.peek().is_none() {
-                                    transfer_busy.set(true);
-                                    let api = api.clone();
-                                    spawn(async move {
-                                        match api.create_transfer(&[]).await {
-                                            Ok(sess) => {
-                                                transfer_files.set(sess.files.clone());
-                                                transfer_session.set(Some(sess));
-                                            }
-                                            Err(err) => toast.error(format!("Transfer failed: {err}")),
-                                        }
-                                        transfer_busy.set(false);
-                                    });
+                            "x" => {
+                                e.prevent_default();
+                                copy_selected.call(true);
+                            }
+                            "v" => {
+                                e.prevent_default();
+                                paste_into_active.call(());
+                            }
+                            "z" => {
+                                e.prevent_default();
+                                if shift {
+                                    do_redo.call(());
+                                } else {
+                                    do_undo.call(());
                                 }
                             }
-                        },
-                        Icon { kind: IconKind::Share, size: 16 }
-                        span { "Wi-Fi Transfer" }
-                    }
-                    button {
-                        class: "btn-secondary",
-                        r#type: "button",
-                        onclick: move |_| refresh_nonce.set(refresh_nonce().wrapping_add(1)),
-                        Icon { kind: IconKind::Refresh, size: 16 }
-                        span { "Refresh" }
-                    }
-                }
-            }
-
-            div { class: "mm-storage-card", style: "margin-bottom: 16px;",
-                div { class: "mm-storage-top",
-                    span { "Workspace Storage ({total_count} files)" }
-                    span { class: "mm-storage-total", "{format_bytes(total_bytes)}" }
-                }
-                div { class: "mm-storage-breakdown",
-                    div { class: "mm-break-item",
-                        span { class: "mm-dot video" }
-                        div {
-                            strong { "Media ({media_rows.read().len()})" }
-                            span { "{format_bytes(media_bytes)}" }
+                            "y" => {
+                                e.prevent_default();
+                                do_redo.call(());
+                            }
+                            "a" => {
+                                e.prevent_default();
+                                select_all_cb.call(());
+                            }
+                            "l" => {
+                                e.prevent_default();
+                                focus_active_address.call(());
+                            }
+                            "t" => {
+                                e.prevent_default();
+                                new_tab(state, api_keys.clone(), None);
+                            }
+                            "w" => {
+                                e.prevent_default();
+                                let idx = state.peek().active_tab;
+                                close_tab(state, api_keys.clone(), idx);
+                            }
+                            "n" if shift => {
+                                e.prevent_default();
+                                open_new_folder.call(());
+                            }
+                            "h" if shift => {
+                                e.prevent_default();
+                                toggle_hidden_cb.call(());
+                            }
+                            _ => {}
                         }
                     }
-                    div { class: "mm-break-item",
-                        span { class: "mm-dot audio" }
-                        div {
-                            strong { "Converted ({converted_rows.read().len()})" }
-                            span { "{format_bytes(converted_bytes)}" }
-                        }
-                    }
-                    div { class: "mm-break-item",
-                        span { class: "mm-dot image" }
-                        div {
-                            strong { "Vault Notes ({vault_rows.read().len()})" }
-                            span { "{folders.read().len()} local folders" }
-                        }
-                    }
+                    return;
                 }
-            }
-
-            div { class: "media-controls",
-                div { class: "filter-tabs", role: "tablist",
-                    button {
-                        class: if active_tab() == FileTab::All { "filter-tab active" } else { "filter-tab" },
-                        onclick: move |_| active_tab.set(FileTab::All),
-                        span { "All Files" }
-                        span { class: "filter-count", "{total_count}" }
-                    }
-                    button {
-                        class: if active_tab() == FileTab::Media { "filter-tab active" } else { "filter-tab" },
-                        onclick: move |_| active_tab.set(FileTab::Media),
-                        span { "Media" }
-                        span { class: "filter-count", "{media_rows.read().len()}" }
-                    }
-                    button {
-                        class: if active_tab() == FileTab::Converted { "filter-tab active" } else { "filter-tab" },
-                        onclick: move |_| active_tab.set(FileTab::Converted),
-                        span { "Converted" }
-                        span { class: "filter-count", "{converted_rows.read().len()}" }
-                    }
-                    button {
-                        class: if active_tab() == FileTab::Vault { "filter-tab active" } else { "filter-tab" },
-                        onclick: move |_| active_tab.set(FileTab::Vault),
-                        span { "Vault" }
-                        span { class: "filter-count", "{vault_rows.read().len()}" }
-                    }
-                    button {
-                        class: if active_tab() == FileTab::Folders { "filter-tab active" } else { "filter-tab" },
-                        onclick: move |_| {
-                            active_folder.set(None);
-                            active_tab.set(FileTab::Folders);
-                        },
-                        span { "Device Folders" }
-                        span { class: "filter-count", "{folders.read().len()}" }
-                    }
-                    button {
-                        class: if active_tab() == FileTab::Large { "filter-tab active" } else { "filter-tab" },
-                        onclick: move |_| active_tab.set(FileTab::Large),
-                        span { "Large (≥50 MB)" }
-                        span { class: "filter-count", "{large_count}" }
-                    }
-                }
-
-                div { class: "search-group",
-                    div { class: "search-input-wrap",
-                        Icon { kind: IconKind::Search, size: 16, class: "search-icon".to_string() }
-                        input {
-                            class: "input search-input",
-                            r#type: "search",
-                            placeholder: "Search files or folders…",
-                            value: "{query}",
-                            oninput: move |e| query.set(e.value()),
+                if alt {
+                    match key {
+                        Key::ArrowLeft => {
+                            e.prevent_default();
+                            go_history_cb.call(-1);
                         }
-                    }
-                }
-            }
-
-            if loading() {
-                div { class: "empty-panel", p { "Scanning workspace & local folders…" } }
-            } else if active_tab() == FileTab::Folders {
-                if let Some((_, ref fname)) = active_folder() {
-                    div { style: "margin-bottom: 12px; display: flex; align-items: center; gap: 10px;",
-                        button {
-                            class: "btn-secondary sm",
-                            onclick: move |_| active_folder.set(None),
-                            Icon { kind: IconKind::ChevronLeft, size: 15 }
-                            span { "Back to Folders" }
+                        Key::ArrowRight => {
+                            e.prevent_default();
+                            go_history_cb.call(1);
                         }
-                        strong { "{fname}" }
+                        Key::ArrowUp => {
+                            e.prevent_default();
+                            go_up_cb.call(());
+                        }
+                        _ => {}
                     }
-                    if folder_items_loading() {
-                        div { class: "empty-panel", p { "Loading files in folder…" } }
-                    } else if folder_items.read().is_empty() {
-                        div { class: "empty-panel", p { "No media files found in this folder." } }
-                    } else {
-                        div { class: "media-table-view",
-                            table { class: "media-table",
-                                thead {
-                                    tr {
-                                        th { "Name" }
-                                        th { "Type" }
-                                        th { "Size" }
-                                        th { class: "align-right", "Actions" }
-                                    }
-                                }
-                                tbody {
-                                    for item in folder_items.read().iter().filter(|it| q_lower.is_empty() || it.name.to_lowercase().contains(&q_lower)).cloned() {
-                                        {
-                                            let sz = format_bytes(item.size);
-                                            let item_id = item.id.clone();
-                                            let nav_play = nav.clone();
-                                            let dl_url = api.local_stream_url(&item.url);
-                                            let item_name = item.name.clone();
-                                            rsx! {
-                                                tr { key: "{item.id}",
-                                                    td { class: "table-file-cell",
-                                                        Icon { kind: IconKind::File, size: 16 }
-                                                        span { class: "file-name-text", "{item.name}" }
-                                                    }
-                                                    td { "{item.category}" }
-                                                    td { "{sz}" }
-                                                    td { class: "align-right",
-                                                        div { class: "table-actions-row",
-                                                            button {
-                                                                class: "button primary sm",
-                                                                onclick: move |_| {
-                                                                    handoff.pending.write().open_local_item_id = Some(item_id.clone());
-                                                                    nav_play.push(Route::Media {});
-                                                                },
-                                                                Icon { kind: IconKind::Play, size: 14 }
-                                                                span { "Open" }
-                                                            }
-                                                            a {
-                                                                class: "icon-button sm",
-                                                                href: "{dl_url}",
-                                                                download: "{item_name}",
-                                                                title: "Save copy",
-                                                                Icon { kind: IconKind::Download, size: 14 }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                    return;
+                }
+                match key {
+                    Key::Character(ref c) if c == " " => {
+                        e.prevent_default();
+                        toggle_quick_look.call(());
+                    }
+                    Key::Delete => {
+                        e.prevent_default();
+                        delete_selected.call(shift);
+                    }
+                    Key::Backspace => {
+                        e.prevent_default();
+                        go_history_cb.call(-1);
+                    }
+                    Key::F2 => {
+                        e.prevent_default();
+                        open_rename.call(());
+                    }
+                    Key::F3 => {
+                        e.prevent_default();
+                        toggle_split_cb.call(());
+                    }
+                    Key::F5 => {
+                        e.prevent_default();
+                        refresh_active.call(());
+                    }
+                    Key::Escape => {
+                        let quick_open = state.peek().quick_look.is_some();
+                        let modal_open = ui.peek().modal.is_some();
+                        let modal_busy_now = ui.peek().modal_busy;
+                        let batch_open = ui.peek().batch.is_some();
+                        let batch_busy_now = ui
+                            .peek()
+                            .batch
+                            .as_ref()
+                            .map(|b| b.busy)
+                            .unwrap_or(false);
+                        let transfer_open = ui.peek().transfer.is_some();
+                        if quick_open {
+                            state.write().quick_look = None;
+                        } else if modal_open {
+                            if !modal_busy_now {
+                                ui.write().modal = None;
+                            }
+                        } else if batch_open {
+                            if !batch_busy_now {
+                                ui.write().batch = None;
+                            }
+                        } else if transfer_open {
+                            ui.write().transfer = None;
+                        } else {
+                            let mut st = state.write();
+                            if let Some(p) = st.active_pane_mut() {
+                                p.selected.clear();
                             }
                         }
                     }
-                } else if folders_filtered.is_empty() {
-                    div { class: "empty-panel",
-                        Icon { kind: IconKind::Folder, size: 32 }
-                        p { "No local device folders indexed yet. Click \"+ Add Folder\" above to mount any drive or folder." }
+                    Key::Enter => {
+                        e.prevent_default();
+                        open_selected.call(());
                     }
-                } else {
-                    div { class: "lf-folder-grid",
-                        for folder in folders_filtered {
-                            {
-                                let fid = folder.id.clone();
-                                let fname = folder.name.clone();
-                                let api_open = api.clone();
-                                let sz = format_bytes(folder.total_size);
-                                rsx! {
+                    _ => {}
+                }
+            },
+
+            // ---- Tab strip ----
+            div { class: "fs-tabs-bar",
+                div { class: "fs-tabs",
+                    for (i, tab) in tabs_snapshot.iter().enumerate() {
+                        {
+                            let title = tab.title();
+                            let pinned = tab.pinned;
+                            let is_active = i == active_tab_idx;
+                            let tab_cls = match (is_active, pinned) {
+                                (true, true) => "fs-tab active pinned",
+                                (true, false) => "fs-tab active",
+                                (false, true) => "fs-tab pinned",
+                                (false, false) => "fs-tab",
+                            };
+                            let api_tab_mid = api.clone();
+                            let api_tab_close = api.clone();
+                            rsx! {
+                                div {
+                                    key: "tab-{tab.id}",
+                                    class: "{tab_cls}",
+                                    title: "{title}",
+                                    onclick: move |_| activate_tab(state, i),
+                                    onmousedown: move |e: MouseEvent| {
+                                        if e.trigger_button() == Some(MouseButton::Auxiliary) {
+                                            e.prevent_default();
+                                            e.stop_propagation();
+                                            close_tab(state, api_tab_mid.clone(), i);
+                                        }
+                                    },
                                     button {
-                                        key: "fm-{fid}",
-                                        class: "lf-folder-row",
+                                        class: if pinned { "fs-tab-pin active" } else { "fs-tab-pin" },
                                         r#type: "button",
-                                        onclick: move |_| {
-                                            let f_id = fid.clone();
-                                            let f_name = fname.clone();
-                                            active_folder.set(Some((f_id.clone(), f_name)));
-                                            folder_items_loading.set(true);
-                                            let api_c = api_open.clone();
-                                            spawn(async move {
-                                                if let Ok(res) = api_c.list_local_folder_items(&f_id).await {
-                                                    folder_items.set(res.items);
-                                                } else {
-                                                    folder_items.set(Vec::new());
-                                                }
-                                                folder_items_loading.set(false);
-                                            });
+                                        title: if pinned { "Unpin tab" } else { "Pin tab" },
+                                        onclick: move |e: MouseEvent| {
+                                            e.stop_propagation();
+                                            toggle_tab_pin(state, i);
                                         },
-                                        div { class: "lf-folder-icon",
-                                            Icon { kind: IconKind::Folder, size: 28 }
-                                        }
-                                        div { class: "lf-folder-meta",
-                                            span { class: "lf-folder-name", "{folder.name}" }
-                                            div { class: "lf-folder-sub",
-                                                span { "{folder.count} items" }
-                                                span { class: "lf-size-pill", "{sz}" }
-                                            }
-                                        }
+                                        Icon { kind: IconKind::Link, size: 12 }
+                                    }
+                                    span { class: "fs-tab-title", "{title}" }
+                                    button {
+                                        class: "fs-tab-close",
+                                        r#type: "button",
+                                        title: "Close tab (Ctrl+W)",
+                                        onclick: move |e: MouseEvent| {
+                                            e.stop_propagation();
+                                            close_tab(state, api_tab_close.clone(), i);
+                                        },
+                                        Icon { kind: IconKind::Close, size: 12 }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            } else if filtered_rows.is_empty() {
-                div { class: "empty-panel",
-                    Icon { kind: IconKind::File, size: 32 }
-                    p { "No files match this filter." }
+                button {
+                    class: "fs-tab-add",
+                    r#type: "button",
+                    title: "New tab (Ctrl+T)",
+                    onclick: move |_| new_tab(state, api_tab_add.clone(), None),
+                    Icon { kind: IconKind::Plus, size: 14 }
                 }
-            } else {
-                div { class: "media-table-view",
-                    table { class: "media-table",
-                        thead {
-                            tr {
-                                th { "Name" }
-                                th { "Workspace" }
-                                th { "Format" }
-                                th { "Size" }
-                                th { class: "align-right", "Actions" }
-                            }
+                span { class: "fs-tabs-spacer" }
+            }
+
+            // ---- Title row ----
+            div { class: "fs-title-row",
+                div { class: "fs-title-left",
+                    h1 { "File Manager" }
+                    span { class: "fs-title-path", "{active_path}" }
+                }
+                div { class: "fs-title-actions",
+                    button {
+                        class: "btn-secondary fs-btn",
+                        r#type: "button",
+                        disabled: !journal_now.can_undo,
+                        title: journal_now.undo_label.clone().unwrap_or_else(|| "Nothing to undo".to_string()),
+                        onclick: move |_| do_undo.call(()),
+                        Icon { kind: IconKind::ChevronLeft, size: 15 }
+                        span { "Undo" }
+                    }
+                    button {
+                        class: "btn-secondary fs-btn",
+                        r#type: "button",
+                        disabled: !journal_now.can_redo,
+                        title: journal_now.redo_label.clone().unwrap_or_else(|| "Nothing to redo".to_string()),
+                        onclick: move |_| do_redo.call(()),
+                        span { "Redo" }
+                        Icon { kind: IconKind::ChevronRight, size: 15 }
+                    }
+                    button {
+                        class: "btn-primary fs-btn",
+                        r#type: "button",
+                        onclick: move |_| open_new_folder.call(()),
+                        Icon { kind: IconKind::Plus, size: 15 }
+                        span { "New Folder" }
+                    }
+                    button {
+                        class: if shelf_open_now { "btn-secondary fs-btn active" } else { "btn-secondary fs-btn" },
+                        r#type: "button",
+                        title: "Toggle File Shelf staging tray",
+                        onclick: move |_| toggle_shelf.call(()),
+                        Icon { kind: IconKind::Archive, size: 15 }
+                        span { "Shelf" }
+                        if shelf_count > 0 {
+                            span { class: "fs-badge", "{shelf_count}" }
                         }
-                        tbody {
-                            for row in filtered_rows {
-                                {
-                                    let r_name = row.name.clone();
-                                    let r_area = row.area;
-                                    let r_vpath = row.vault_path.clone();
-                                    let sz = format_bytes(row.size);
-                                    let dl_url = if r_area == "Media" {
-                                        api.media_url(&r_name)
-                                    } else {
-                                        api.convert_download_url(&r_name)
-                                    };
-                                    let nav_row = nav.clone();
-                                    let api_del = api.clone();
-                                    rsx! {
-                                        tr { key: "{row.id}",
-                                            td { class: "table-file-cell",
-                                                Icon {
-                                                    kind: if r_area == "Media" { IconKind::Media } else if r_area == "Vault" { IconKind::Vault } else { IconKind::File },
-                                                    size: 16,
-                                                }
-                                                span { class: "file-name-text", "{row.name}" }
-                                            }
-                                            td { "{r_area}" }
-                                            td { "{row.ext}" }
-                                            td { "{sz}" }
-                                            td { class: "align-right",
-                                                div { class: "table-actions-row",
-                                                    if r_area == "Vault" {
-                                                        button {
-                                                            class: "button secondary sm",
-                                                            onclick: move |_| {
-                                                                handoff.pending.write().vault_open_path = Some(r_vpath.clone());
-                                                                nav_row.push(Route::Vault {});
-                                                            },
-                                                            "Open Note"
-                                                        }
-                                                    } else {
-                                                        a {
-                                                            class: "button secondary sm",
-                                                            href: "{dl_url}",
-                                                            download: "{r_name}",
-                                                            Icon { kind: IconKind::Download, size: 14 }
-                                                            span { "Save" }
-                                                        }
-                                                    }
-                                                    if r_area != "Vault" {
-                                                        button {
-                                                            class: "icon-button sm danger",
-                                                            title: "Delete file",
-                                                            onclick: {
-                                                                let del_name = row.name.clone();
-                                                                let del_area = row.area;
-                                                                move |_| {
-                                                                    let api_c = api_del.clone();
-                                                                    let dn = del_name.clone();
-                                                                    spawn(async move {
-                                                                        let res = if del_area == "Media" {
-                                                                            api_c.delete_media(&dn).await
-                                                                        } else {
-                                                                            api_c.delete_converted(&dn).await
-                                                                        };
-                                                                        match res {
-                                                                            Ok(_) => {
-                                                                                toast.success(format!("Deleted {dn}"));
-                                                                                refresh_nonce.set(refresh_nonce().wrapping_add(1));
-                                                                            }
-                                                                            Err(err) => toast.error(err),
-                                                                        }
-                                                                    });
-                                                                }
-                                                            },
-                                                            Icon { kind: IconKind::Trash, size: 14 }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                    }
+                    button {
+                        class: if jobs_active_now > 0 { "btn-secondary fs-btn fs-jobs-btn active" } else { "btn-secondary fs-btn fs-jobs-btn" },
+                        r#type: "button",
+                        title: "Toggle Background Jobs drawer",
+                        onclick: move |_| toggle_jobs.call(()),
+                        Icon { kind: IconKind::Layers, size: 15 }
+                        span { "Jobs" }
+                        if jobs_active_now > 0 {
+                            span { class: "fs-badge active", "{jobs_active_now}" }
                         }
                     }
                 }
             }
 
-            if transfer_open() {
-                div {
-                    class: "modal-backdrop",
-                    onclick: move |_| transfer_open.set(false),
-                    div {
-                        class: "modal-dialog",
-                        onclick: move |e| e.stop_propagation(),
-                        div { class: "modal-header",
-                            h3 { "Direct Wi-Fi File Transfer" }
+            // ---- Sidebar + main ----
+            div { class: "fs-layout",
+                aside { class: "fs-sidebar",
+                    div { class: "fs-sidebar-head",
+                        span { "Places" }
+                        button {
+                            class: "fs-link-btn",
+                            r#type: "button",
+                            title: "Pin a folder to the sidebar",
+                            onclick: move |_| pin_folder.call(()),
+                            "+ Pin"
+                        }
+                    }
+                    if !drives.is_empty() {
+                        div { class: "fs-sidebar-section",
+                            div { class: "fs-sidebar-title", "Drives" }
+                            for root in drives.iter() {
+                                { root_item(root, active_path == root.path, navigate_active) }
+                            }
+                        }
+                    }
+                    if !user_roots.is_empty() {
+                        div { class: "fs-sidebar-section",
+                            div { class: "fs-sidebar-title", "User Folders" }
+                            for root in user_roots.iter() {
+                                { root_item(root, active_path == root.path, navigate_active) }
+                            }
+                        }
+                    }
+                    if !workspace_roots.is_empty() {
+                        div { class: "fs-sidebar-section",
+                            div { class: "fs-sidebar-title", "Workspaces" }
+                            for root in workspace_roots.iter() {
+                                { root_item(root, active_path == root.path, navigate_active) }
+                            }
+                        }
+                    }
+                }
+
+                div { class: "fs-main",
+                    // ---- Split view bar ----
+                    if is_split {
+                        div { class: "fs-split-bar",
+                            button {
+                                class: if sync_nav_now { "fs-view-btn active" } else { "fs-view-btn" },
+                                r#type: "button",
+                                title: "Sync navigation between both panes",
+                                onclick: move |_| toggle_sync_nav.call(()),
+                                Icon { kind: IconKind::Link, size: 14 }
+                                span { "Sync Nav" }
+                            }
+                            div { class: "fs-compare-group",
+                                span { class: "fs-compare-label", "Compare" }
+                                select {
+                                    class: "input fs-compare-select",
+                                    title: "Folder compare highlight mode",
+                                    value: "{compare_mode_now.as_str()}",
+                                    onchange: move |e| {
+                                        let mode = match e.value().as_str() {
+                                            "only_left" => CompareMode::OnlyLeft,
+                                            "only_right" => CompareMode::OnlyRight,
+                                            "newer" => CompareMode::Newer,
+                                            "size_differs" => CompareMode::SizeDiffers,
+                                            _ => CompareMode::Off,
+                                        };
+                                        set_compare.call(mode);
+                                    },
+                                    option { value: "off", "Off" }
+                                    option { value: "only_left", "Only in left" }
+                                    option { value: "only_right", "Only in right" }
+                                    option { value: "newer", "Newer" }
+                                    option { value: "size_differs", "Size differs" }
+                                }
+                            }
+                            if compare_mode_now != CompareMode::Off {
+                                span { class: "fs-compare-counts",
+                                    "Only left {compare_result.only_left} · Only right {compare_result.only_right} · Newer {compare_result.newer} · Size differs {compare_result.size_differs}"
+                                }
+                            }
+                            span { class: "fs-status-spacer" }
+                            button {
+                                class: "fs-action-btn",
+                                r#type: "button",
+                                disabled: active_selected_count == 0,
+                                title: "Copy selected items to the other pane",
+                                onclick: move |_| copy_move_to_other.call(false),
+                                Icon { kind: IconKind::Layers, size: 14 }
+                                span { "Copy → Other" }
+                            }
+                            button {
+                                class: "fs-action-btn",
+                                r#type: "button",
+                                disabled: active_selected_count == 0,
+                                title: "Move selected items to the other pane",
+                                onclick: move |_| copy_move_to_other.call(true),
+                                Icon { kind: IconKind::ArrowUpRight, size: 14 }
+                                span { "Move → Other" }
+                            }
                             button {
                                 class: "icon-button sm",
-                                onclick: move |_| transfer_open.set(false),
+                                r#type: "button",
+                                title: "Close split view (F3)",
+                                onclick: move |_| toggle_split_cb.call(()),
+                                Icon { kind: IconKind::Close, size: 15 }
+                            }
+                        }
+                    }
+
+                    // ---- Action toolbar ----
+                    div { class: "fs-action-row",
+                        button {
+                            class: "fs-action-btn",
+                            r#type: "button",
+                            disabled: active_selected_count == 0,
+                            title: "Rename (F2)",
+                            onclick: move |_| open_rename.call(()),
+                            Icon { kind: IconKind::Edit, size: 15 }
+                            span { "Rename" }
+                        }
+                        button {
+                            class: "fs-action-btn",
+                            r#type: "button",
+                            disabled: active_selected_count == 0,
+                            title: "Batch Rename selected items",
+                            onclick: move |_| open_batch_rename.call(()),
+                            Icon { kind: IconKind::Sliders, size: 15 }
+                            span { "Batch Rename" }
+                        }
+                        button {
+                            class: "fs-action-btn",
+                            r#type: "button",
+                            disabled: active_selected_count == 0,
+                            title: "Copy (Ctrl+C)",
+                            onclick: move |_| copy_selected.call(false),
+                            Icon { kind: IconKind::File, size: 15 }
+                            span { "Copy" }
+                        }
+                        button {
+                            class: "fs-action-btn",
+                            r#type: "button",
+                            disabled: active_selected_count == 0,
+                            title: "Cut (Ctrl+X)",
+                            onclick: move |_| copy_selected.call(true),
+                            Icon { kind: IconKind::Scissors, size: 15 }
+                            span { "Cut" }
+                        }
+                        button {
+                            class: "fs-action-btn",
+                            r#type: "button",
+                            disabled: !has_clipboard,
+                            title: "Paste (Ctrl+V)",
+                            onclick: move |_| paste_into_active.call(()),
+                            Icon { kind: IconKind::Layers, size: 15 }
+                            span { "Paste" }
+                        }
+                        button {
+                            class: "fs-action-btn danger",
+                            r#type: "button",
+                            disabled: active_selected_count == 0,
+                            title: "Move to Recycle Bin (Delete) · Shift+Delete for permanent",
+                            onclick: move |_| delete_selected.call(false),
+                            Icon { kind: IconKind::Trash, size: 15 }
+                            span { "Delete" }
+                        }
+                        button {
+                            class: "fs-action-btn",
+                            r#type: "button",
+                            disabled: active_selected_count == 0,
+                            title: "Quick Look (Space)",
+                            onclick: move |_| toggle_quick_look.call(()),
+                            Icon { kind: IconKind::Eye, size: 15 }
+                            span { "Quick Look" }
+                        }
+                        button {
+                            class: "fs-action-btn",
+                            r#type: "button",
+                            disabled: active_selected_count == 0,
+                            title: "Add selected items to the File Shelf",
+                            onclick: move |_| add_to_shelf.call(()),
+                            Icon { kind: IconKind::Archive, size: 15 }
+                            span { "Add to Shelf" }
+                        }
+                    }
+
+                    // ---- Panes ----
+                    div { class: if is_split { "fs-panes split" } else { "fs-panes" },
+                        if let Some(tab) = active_tab {
+                            for (pi, pane) in tab.panes.iter().enumerate() {
+                                {
+                                    let is_active = pi == tab.active_pane;
+                                    let pane_cls = if is_split {
+                                        if is_active { "fs-pane active" } else { "fs-pane" }
+                                    } else {
+                                        "fs-pane"
+                                    };
+                                    rsx! {
+                                        div {
+                                            key: "pane-{pane.id}",
+                                            class: "{pane_cls}",
+                                            onclick: move |_| activate_pane.call(pi),
+                                            {
+                                                render_pane(
+                                                    state,
+                                                    ui,
+                                                    api_render_pane.clone(),
+                                                    active_tab_idx,
+                                                    pi,
+                                                    pane,
+                                                    &compare_result,
+                                                    is_active,
+                                                    is_split,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            div { class: "empty-panel",
+                                p { "Loading…" }
+                            }
+                        }
+                    }
+
+                    // ---- Global status bar ----
+                    div { class: "fs-status-bar fs-global-status",
+                        span { "Tab {tab_pos} / {tab_total}" }
+                        if !clip_label.is_empty() {
+                            span { class: "fs-status-sep", "·" }
+                            span { "{clip_label}" }
+                        }
+                        if shelf_count > 0 {
+                            span { class: "fs-status-sep", "·" }
+                            span { "Shelf: {shelf_count} item(s)" }
+                        }
+                        if jobs_active_now > 0 {
+                            span { class: "fs-status-sep", "·" }
+                            span { "{jobs_active_now} active job(s)" }
+                        }
+                        span { class: "fs-status-spacer" }
+                        span { class: "fs-status-hint",
+                            "Ctrl+T new tab · Ctrl+W close · F3 split · Ctrl+L address · Space Quick Look"
+                        }
+                    }
+                }
+            }
+
+            // ---- File Shelf staging tray ----
+            if shelf_open_now {
+                div { class: "fs-shelf",
+                    onkeydown: move |e: KeyboardEvent| e.stop_propagation(),
+                    div { class: "fs-shelf-head",
+                        div { class: "fs-shelf-title",
+                            Icon { kind: IconKind::Archive, size: 16 }
+                            span { "File Shelf" }
+                            span { class: "fs-badge", "{shelf_count}" }
+                            if shelf_bytes > 0 {
+                                span { class: "fs-shelf-meta", "{format_bytes(shelf_bytes)}" }
+                            }
+                        }
+                        span { class: "fs-status-spacer" }
+                        button {
+                            class: "fs-link-btn",
+                            r#type: "button",
+                            disabled: shelf_count == 0,
+                            onclick: move |_| shelf_clear.call(()),
+                            "Clear all"
+                        }
+                        button {
+                            class: "icon-button sm",
+                            r#type: "button",
+                            title: "Close shelf",
+                            onclick: move |_| {
+                                state.write().shelf_open = false;
+                            },
+                            Icon { kind: IconKind::Close, size: 15 }
+                        }
+                    }
+                    if shelf_now.is_empty() {
+                        div { class: "fs-shelf-empty",
+                            "Shelf is empty. Select files in any folder and click “Add to Shelf” to stage them here."
+                        }
+                    } else {
+                        div { class: "fs-shelf-items",
+                            for item in shelf_now.iter() {
+                                {
+                                    let item = item.clone();
+                                    let path_for_remove = item.path.clone();
+                                    let cls = if item.exists {
+                                        "fs-shelf-item"
+                                    } else {
+                                        "fs-shelf-item missing"
+                                    };
+                                    let meta = if !item.exists {
+                                        "Missing".to_string()
+                                    } else if item.is_dir {
+                                        "Folder".to_string()
+                                    } else {
+                                        format_bytes(item.size)
+                                    };
+                                    rsx! {
+                                        div { key: "{item.path}", class: "{cls}", title: "{item.path}",
+                                            Icon {
+                                                kind: if item.is_dir { IconKind::Folder } else { IconKind::File },
+                                                size: 14
+                                            }
+                                            span { class: "fs-shelf-name", "{item.name}" }
+                                            span { class: "fs-shelf-size", "{meta}" }
+                                            button {
+                                                class: "fs-shelf-remove",
+                                                r#type: "button",
+                                                title: "Remove from shelf",
+                                                onclick: move |_| shelf_remove_one.call(path_for_remove.clone()),
+                                                Icon { kind: IconKind::Close, size: 11 }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    div { class: "fs-shelf-controls",
+                        div { class: "fs-shelf-dest",
+                            input {
+                                class: "input fs-shelf-input",
+                                r#type: "text",
+                                spellcheck: "false",
+                                autocomplete: "off",
+                                placeholder: "Destination folder for Copy / Move / ZIP",
+                                value: "{ui_now.shelf_dest}",
+                                oninput: move |e| ui.write().shelf_dest = e.value(),
+                                onkeydown: move |e: KeyboardEvent| e.stop_propagation(),
+                            }
+                            button {
+                                class: "fs-link-btn",
+                                r#type: "button",
+                                title: "Use the active pane's folder as destination",
+                                onclick: move |_| use_active_dest.call(()),
+                                "Use active folder"
+                            }
+                        }
+                        div { class: "fs-shelf-actions",
+                            button {
+                                class: "btn-secondary fs-btn",
+                                r#type: "button",
+                                disabled: shelf_count == 0 || ui_now.shelf_busy,
+                                title: "Copy shelf items to the destination",
+                                onclick: move |_| shelf_copy_move.call(false),
+                                Icon { kind: IconKind::Layers, size: 14 }
+                                span { "Copy" }
+                            }
+                            button {
+                                class: "btn-secondary fs-btn",
+                                r#type: "button",
+                                disabled: shelf_count == 0 || ui_now.shelf_busy,
+                                title: "Move shelf items to the destination",
+                                onclick: move |_| shelf_copy_move.call(true),
+                                Icon { kind: IconKind::ArrowUpRight, size: 14 }
+                                span { "Move" }
+                            }
+                            input {
+                                class: "input fs-shelf-zip-name",
+                                r#type: "text",
+                                spellcheck: "false",
+                                autocomplete: "off",
+                                placeholder: "ZIP name (optional)",
+                                value: "{ui_now.shelf_zip_name}",
+                                oninput: move |e| ui.write().shelf_zip_name = e.value(),
+                                onkeydown: move |e: KeyboardEvent| e.stop_propagation(),
+                            }
+                            button {
+                                class: "btn-secondary fs-btn",
+                                r#type: "button",
+                                disabled: shelf_count == 0 || ui_now.shelf_busy,
+                                title: "Create a ZIP archive of the shelf in the destination folder",
+                                onclick: move |_| shelf_zip.call(()),
+                                Icon { kind: IconKind::Archive, size: 14 }
+                                span { "ZIP" }
+                            }
+                            select {
+                                class: "input fs-shelf-format",
+                                title: "Convert shelf files",
+                                value: "{ui_now.shelf_convert_format}",
+                                onchange: move |e| ui.write().shelf_convert_format = e.value(),
+                                onkeydown: move |e: KeyboardEvent| e.stop_propagation(),
+                                option { value: "", "Convert: Auto" }
+                                option { value: "pdf", "→ PDF" }
+                                option { value: "docx", "→ DOCX" }
+                                option { value: "txt", "→ TXT" }
+                                option { value: "md", "→ Markdown" }
+                                option { value: "html", "→ HTML" }
+                                option { value: "pptx", "→ PPTX" }
+                                option { value: "xlsx", "→ XLSX" }
+                                option { value: "csv", "→ CSV" }
+                                option { value: "json", "→ JSON" }
+                                option { value: "mp3", "→ MP3" }
+                                option { value: "wav", "→ WAV" }
+                                option { value: "mp4", "→ MP4" }
+                                option { value: "png", "→ PNG" }
+                                option { value: "jpg", "→ JPG" }
+                                option { value: "zip", "→ ZIP" }
+                            }
+                            button {
+                                class: "btn-secondary fs-btn",
+                                r#type: "button",
+                                disabled: shelf_count == 0 || ui_now.shelf_busy,
+                                title: "Convert shelf files with the Converter pipeline",
+                                onclick: move |_| shelf_convert.call(()),
+                                Icon { kind: IconKind::Convert, size: 14 }
+                                span { if ui_now.shelf_busy { "Working…" } else { "Convert" } }
+                            }
+                            button {
+                                class: "btn-primary fs-btn",
+                                r#type: "button",
+                                disabled: shelf_count == 0 || ui_now.transfer_busy,
+                                title: "Share shelf files over Wi-Fi Transfer (QR / PIN)",
+                                onclick: move |_| shelf_transfer.call(()),
+                                Icon { kind: IconKind::Share, size: 14 }
+                                span { if ui_now.transfer_busy { "Preparing…" } else { "Transfer" } }
+                            }
+                        }
+                    }
+                    if !ui_now.shelf_convert_results.is_empty() {
+                        div { class: "fs-shelf-results",
+                            for item in ui_now.shelf_convert_results.iter() {
+                                {
+                                    let cls = if item.success {
+                                        "fs-shelf-result ok"
+                                    } else {
+                                        "fs-shelf-result err"
+                                    };
+                                    let text = if item.success {
+                                        format!(
+                                            "{} → {}",
+                                            item.name,
+                                            item.filename
+                                                .clone()
+                                                .unwrap_or_else(|| "converted".to_string())
+                                        )
+                                    } else {
+                                        format!(
+                                            "{}: {}",
+                                            item.name,
+                                            item.error
+                                                .clone()
+                                                .unwrap_or_else(|| "failed".to_string())
+                                        )
+                                    };
+                                    rsx! {
+                                        span { key: "{item.source}", class: "{cls}", "{text}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- Background Jobs drawer ----
+            if jobs_drawer_open_now {
+                FsJobsDrawer {
+                    jobs: jobs_now.clone(),
+                    active_count: jobs_active_now,
+                    on_close: move |_| {
+                        state.write().jobs_drawer_open = false;
+                    },
+                    on_pause: move |id: String| job_pause.call(id),
+                    on_resume: move |id: String| job_resume.call(id),
+                    on_cancel: move |id: String| job_cancel.call(id),
+                    on_resolve: move |args: (String, String, bool)| job_resolve.call(args),
+                }
+            }
+
+            // ---- New Folder / Rename / Delete modal ----
+            if let Some(modal_kind) = ui_now.modal.clone() {
+                div {
+                    class: "modal-backdrop",
+                    onclick: move |_| {
+                        if !ui.peek().modal_busy {
+                            ui.write().modal = None;
+                        }
+                    },
+                    div {
+                        class: "modal-dialog fs-modal",
+                        onclick: move |e| e.stop_propagation(),
+                        onkeydown: move |e: KeyboardEvent| {
+                            e.stop_propagation();
+                            if e.key() == Key::Escape && !ui.peek().modal_busy {
+                                ui.write().modal = None;
+                            }
+                        },
+                        div { class: "modal-header",
+                            h3 {
+                                { match &modal_kind {
+                                    ModalKind::NewFolder => "New Folder",
+                                    ModalKind::Rename { .. } => "Rename",
+                                    ModalKind::Delete { permanent: true, .. } => "Delete Permanently",
+                                    ModalKind::Delete { .. } => "Move to Recycle Bin",
+                                } }
+                            }
+                            button {
+                                class: "icon-button sm",
+                                r#type: "button",
+                                disabled: ui_now.modal_busy,
+                                onclick: move |_| ui.write().modal = None,
                                 Icon { kind: IconKind::Close, size: 16 }
                             }
                         }
                         div { class: "modal-body",
-                            if let Some(sess) = transfer_session.read().clone() {
-                                div { class: "transfer-card",
-                                    div { class: "transfer-pin-box",
-                                        span { class: "muted", "6-Digit Transfer PIN" }
-                                        strong { class: "transfer-pin", "{sess.pin}" }
+                            { match &modal_kind {
+                                ModalKind::NewFolder => rsx! {
+                                    p { class: "fs-modal-hint", "Create a new folder inside the active directory." }
+                                    input {
+                                        class: "input fs-modal-input",
+                                        r#type: "text",
+                                        autofocus: true,
+                                        placeholder: "Folder name",
+                                        value: "{ui_now.modal_input}",
+                                        oninput: move |e| ui.write().modal_input = e.value(),
+                                        onkeydown: modal_keydown,
+                                        onmounted: move |e| {
+                                            spawn(async move {
+                                                let _ = e.set_focus(true).await;
+                                            });
+                                        },
                                     }
-                                    if !sess.qr_svg.is_empty() {
-                                        div { class: "transfer-qr", dangerous_inner_html: "{sess.qr_svg}" }
+                                },
+                                ModalKind::Rename { current_name, .. } => rsx! {
+                                    p { class: "fs-modal-hint", "Rename “{current_name}”." }
+                                    input {
+                                        class: "input fs-modal-input",
+                                        r#type: "text",
+                                        autofocus: true,
+                                        value: "{ui_now.modal_input}",
+                                        oninput: move |e| ui.write().modal_input = e.value(),
+                                        onkeydown: modal_keydown,
+                                        onmounted: move |e| {
+                                            spawn(async move {
+                                                let _ = e.set_focus(true).await;
+                                            });
+                                        },
                                     }
-                                    code { class: "diag-code", "{sess.join_url}" }
-                                }
-                                div { class: "transfer-file-list",
-                                    for f in transfer_files.read().iter() {
-                                        {
-                                            let dl = api.transfer_download_url(&sess.session_id, &f.id, &sess.session_token);
-                                            let sz = format_bytes(f.size);
-                                            rsx! {
-                                                div { key: "ft-{f.id}", class: "transfer-file-row",
-                                                    span { "{f.name} ({sz})" }
-                                                    a { class: "button secondary sm", href: "{dl}", download: "{f.name}", "Save" }
-                                                }
-                                            }
+                                },
+                                ModalKind::Delete { paths, permanent } => rsx! {
+                                    p { class: "fs-modal-hint",
+                                        if *permanent {
+                                            "Permanently delete {paths.len()} item(s)? This cannot be undone."
+                                        } else {
+                                            "Move {paths.len()} item(s) to the Recycle Bin? You can undo this with Ctrl+Z."
                                         }
                                     }
-                                }
-                            } else if transfer_busy() {
-                                p { "Starting transfer session…" }
-                            } else {
-                                p { "Unable to start transfer session." }
+                                    ul { class: "fs-modal-list",
+                                        for p in paths.iter().take(8) {
+                                            li { key: "{p}", "{p}" }
+                                        }
+                                        if paths.len() > 8 {
+                                            li { "… and {paths.len() - 8} more" }
+                                        }
+                                    }
+                                },
+                            } }
+                            if let Some(err) = ui_now.modal_error.clone() {
+                                div { class: "fs-modal-error", "{err}" }
                             }
                         }
                         div { class: "modal-footer",
                             button {
-                                class: "button secondary",
-                                onclick: {
-                                    let api = api.clone();
-                                    move |_| {
-                                        if let Some(sess) = transfer_session.peek().clone() {
-                                            let api_c = api.clone();
-                                            spawn(async move {
-                                                let _ = api_c.stop_transfer(&sess.session_id).await;
-                                            });
-                                        }
-                                        transfer_session.set(None);
-                                        transfer_files.set(Vec::new());
-                                        transfer_open.set(false);
+                                class: "btn-secondary",
+                                r#type: "button",
+                                disabled: ui_now.modal_busy,
+                                onclick: move |_| ui.write().modal = None,
+                                "Cancel"
+                            }
+                            button {
+                                class: if matches!(&modal_kind, ModalKind::Delete { .. }) { "btn-primary fs-danger-btn" } else { "btn-primary" },
+                                r#type: "button",
+                                disabled: ui_now.modal_busy,
+                                onclick: move |_| submit_modal.call(()),
+                                {
+                                    match &modal_kind {
+                                        ModalKind::NewFolder => "Create",
+                                        ModalKind::Rename { .. } => "Rename",
+                                        ModalKind::Delete { permanent: true, .. } => "Delete Permanently",
+                                        ModalKind::Delete { .. } => "Move to Recycle Bin",
                                     }
-                                },
-                                "Stop Transfer"
+                                }
                             }
                         }
                     }
+                }
+            }
+
+            // ---- Batch Rename modal ----
+            if let Some(batch) = ui_now.batch.clone() {
+                div {
+                    class: "modal-backdrop",
+                    onclick: move |_| {
+                        let busy = ui.peek().batch.as_ref().map(|b| b.busy).unwrap_or(false);
+                        if !busy {
+                            ui.write().batch = None;
+                        }
+                    },
+                    div {
+                        class: "modal-dialog fs-modal fs-batch-modal",
+                        onclick: move |e| e.stop_propagation(),
+                        onkeydown: move |e: KeyboardEvent| {
+                            e.stop_propagation();
+                            if e.key() == Key::Escape {
+                                let busy = ui
+                                    .peek()
+                                    .batch
+                                    .as_ref()
+                                    .map(|b| b.busy)
+                                    .unwrap_or(false);
+                                if !busy {
+                                    ui.write().batch = None;
+                                }
+                            }
+                        },
+                        div { class: "modal-header",
+                            h3 { "Batch Rename" }
+                            span { class: "fs-batch-count", "{batch.paths.len()} item(s)" }
+                            button {
+                                class: "icon-button sm",
+                                r#type: "button",
+                                disabled: batch.busy,
+                                onclick: move |_| ui.write().batch = None,
+                                Icon { kind: IconKind::Close, size: 16 }
+                            }
+                        }
+                        div { class: "modal-body fs-batch-body",
+                            div { class: "fs-batch-form",
+                                div { class: "fs-batch-field fs-batch-field-wide",
+                                    label { "Pattern" }
+                                    input {
+                                        class: "input",
+                                        r#type: "text",
+                                        spellcheck: "false",
+                                        autocomplete: "off",
+                                        placeholder: "{pattern_hint}",
+                                        value: "{batch.pattern}",
+                                        oninput: move |e| {
+                                            let val = e.value();
+                                            if let Some(b) = ui.write().batch.as_mut() {
+                                                b.pattern = val;
+                                            }
+                                            preview_now.call(());
+                                        },
+                                    }
+                                    div { class: "fs-batch-chips",
+                                        button {
+                                            class: "fs-chip",
+                                            r#type: "button",
+                                            title: "Original file name without extension",
+                                            onclick: move |_| append_template.call("{name}"),
+                                            "{chip_name}"
+                                        }
+                                        button {
+                                            class: "fs-chip",
+                                            r#type: "button",
+                                            title: "Sequential number",
+                                            onclick: move |_| append_template.call("{n}"),
+                                            "{chip_n}"
+                                        }
+                                        button {
+                                            class: "fs-chip",
+                                            r#type: "button",
+                                            title: "Zero-padded sequential number (3 digits)",
+                                            onclick: move |_| append_template.call("{n:03}"),
+                                            "{chip_n3}"
+                                        }
+                                        button {
+                                            class: "fs-chip",
+                                            r#type: "button",
+                                            title: "Date (YYYY-MM-DD)",
+                                            onclick: move |_| append_template.call("{date}"),
+                                            "{chip_date}"
+                                        }
+                                        button {
+                                            class: "fs-chip",
+                                            r#type: "button",
+                                            title: "File extension (without dot)",
+                                            onclick: move |_| append_template.call("{ext}"),
+                                            "{chip_ext}"
+                                        }
+                                    }
+                                }
+                                div { class: "fs-batch-field",
+                                    label { "Find" }
+                                    input {
+                                        class: "input",
+                                        r#type: "text",
+                                        spellcheck: "false",
+                                        autocomplete: "off",
+                                        placeholder: "Text or regex to find",
+                                        value: "{batch.find}",
+                                        oninput: move |e| {
+                                            let val = e.value();
+                                            if let Some(b) = ui.write().batch.as_mut() {
+                                                b.find = val;
+                                            }
+                                            preview_now.call(());
+                                        },
+                                    }
+                                }
+                                div { class: "fs-batch-field",
+                                    label { "Replace with" }
+                                    input {
+                                        class: "input",
+                                        r#type: "text",
+                                        spellcheck: "false",
+                                        autocomplete: "off",
+                                        placeholder: "Replacement",
+                                        value: "{batch.replace}",
+                                        oninput: move |e| {
+                                            let val = e.value();
+                                            if let Some(b) = ui.write().batch.as_mut() {
+                                                b.replace = val;
+                                            }
+                                            preview_now.call(());
+                                        },
+                                    }
+                                }
+                                div { class: "fs-batch-field",
+                                    label { "Case" }
+                                    select {
+                                        class: "input",
+                                        value: "{batch.case}",
+                                        onchange: move |e| {
+                                            let val = e.value();
+                                            if let Some(b) = ui.write().batch.as_mut() {
+                                                b.case = val;
+                                            }
+                                            preview_now.call(());
+                                        },
+                                        option { value: "none", "No change" }
+                                        option { value: "lower", "lowercase" }
+                                        option { value: "upper", "UPPERCASE" }
+                                        option { value: "title", "Title Case" }
+                                    }
+                                }
+                                div { class: "fs-batch-field fs-batch-inline",
+                                    label { class: "fs-batch-check",
+                                        input {
+                                            r#type: "checkbox",
+                                            checked: batch.use_regex,
+                                            onchange: move |e| {
+                                                let val = e.checked();
+                                                if let Some(b) = ui.write().batch.as_mut() {
+                                                    b.use_regex = val;
+                                                }
+                                                preview_now.call(());
+                                            },
+                                        }
+                                        span { "Use regular expression" }
+                                    }
+                                }
+                                div { class: "fs-batch-field fs-batch-num",
+                                    label { "Start" }
+                                    input {
+                                        class: "input",
+                                        r#type: "number",
+                                        value: "{batch.start}",
+                                        oninput: move |e| {
+                                            let val = e.value().parse::<i64>().unwrap_or(1);
+                                            if let Some(b) = ui.write().batch.as_mut() {
+                                                b.start = val;
+                                            }
+                                            preview_now.call(());
+                                        },
+                                    }
+                                }
+                                div { class: "fs-batch-field fs-batch-num",
+                                    label { "Step" }
+                                    input {
+                                        class: "input",
+                                        r#type: "number",
+                                        value: "{batch.step}",
+                                        oninput: move |e| {
+                                            let val = e.value().parse::<i64>().unwrap_or(1);
+                                            if let Some(b) = ui.write().batch.as_mut() {
+                                                b.step = val;
+                                            }
+                                            preview_now.call(());
+                                        },
+                                    }
+                                }
+                                div { class: "fs-batch-field",
+                                    label { "Date (YYYY-MM-DD, blank = today)" }
+                                    input {
+                                        class: "input",
+                                        r#type: "date",
+                                        value: "{batch.date}",
+                                        oninput: move |e| {
+                                            let val = e.value();
+                                            if let Some(b) = ui.write().batch.as_mut() {
+                                                b.date = val;
+                                            }
+                                            preview_now.call(());
+                                        },
+                                    }
+                                }
+                            }
+                            div { class: "fs-batch-status",
+                                if batch.previewing {
+                                    span { class: "fs-batch-previewing", "Updating preview…" }
+                                } else if let Some(err) = batch.preview_error.clone() {
+                                    span { class: "fs-batch-err", "{err}" }
+                                } else if let Some(preview) = batch.preview.clone() {
+                                    span { class: "fs-batch-summary",
+                                        "{preview.changed_count} will be renamed · {preview.error_count} error(s)"
+                                    }
+                                } else {
+                                    span { class: "fs-batch-previewing", "Preview will appear here…" }
+                                }
+                            }
+                            if let Some(preview) = batch.preview.clone() {
+                                div { class: "fs-batch-preview",
+                                    for item in preview.items.iter().take(250) {
+                                        {
+                                            let row_cls = if item.error.is_some() {
+                                                "fs-batch-row err"
+                                            } else if item.changed {
+                                                "fs-batch-row changed"
+                                            } else {
+                                                "fs-batch-row"
+                                            };
+                                            rsx! {
+                                                div { key: "{item.path}", class: "{row_cls}",
+                                                    span { class: "fs-batch-old", title: "{item.old_name}", "{item.old_name}" }
+                                                    span { class: "fs-batch-arrow", "→" }
+                                                    span { class: "fs-batch-new", title: "{item.new_name}", "{item.new_name}" }
+                                                    if let Some(err) = item.error.clone() {
+                                                        span { class: "fs-batch-err", "{err}" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if preview.items.len() > 250 {
+                                        div { class: "fs-batch-more",
+                                            "… and {preview.items.len() - 250} more item(s)"
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(err) = batch.error.clone() {
+                                div { class: "fs-modal-error", "{err}" }
+                            }
+                        }
+                        div { class: "modal-footer",
+                            button {
+                                class: "btn-secondary",
+                                r#type: "button",
+                                disabled: batch.busy,
+                                onclick: move |_| ui.write().batch = None,
+                                "Cancel"
+                            }
+                            button {
+                                class: "btn-primary",
+                                r#type: "button",
+                                disabled: batch.busy || batch.previewing || !batch.preview.as_ref().map(|p| p.can_apply).unwrap_or(false),
+                                onclick: move |_| apply_batch.call(()),
+                                if batch.busy { "Renaming…" } else { "Apply Rename" }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- Wi-Fi Transfer modal (File Shelf) ----
+            if let Some(sess) = ui_now.transfer.clone() {
+                div {
+                    class: "modal-backdrop",
+                    onclick: move |_| {
+                        if !ui.peek().transfer_busy {
+                            ui.write().transfer = None;
+                        }
+                    },
+                    div {
+                        class: "modal-dialog fs-modal fs-transfer-modal",
+                        onclick: move |e| e.stop_propagation(),
+                        onkeydown: move |e: KeyboardEvent| {
+                            e.stop_propagation();
+                            if e.key() == Key::Escape && !ui.peek().transfer_busy {
+                                ui.write().transfer = None;
+                            }
+                        },
+                        div { class: "modal-header",
+                            h3 { "Share Shelf over Wi-Fi" }
+                            button {
+                                class: "icon-button sm",
+                                r#type: "button",
+                                disabled: ui_now.transfer_busy,
+                                onclick: move |_| ui.write().transfer = None,
+                                Icon { kind: IconKind::Close, size: 16 }
+                            }
+                        }
+                        div { class: "modal-body fs-transfer-body",
+                            div { class: "party-qr-box fs-transfer-qr", dangerous_inner_html: "{sess.qr_svg}" }
+                            div { class: "fs-transfer-info",
+                                div { class: "fs-transfer-row",
+                                    span { class: "fs-transfer-label", "PIN" }
+                                    span { class: "fs-transfer-pin", "{sess.pin}" }
+                                }
+                                div { class: "fs-transfer-row",
+                                    span { class: "fs-transfer-label", "Join URL" }
+                                    code { class: "fs-transfer-url", "{sess.join_url}" }
+                                }
+                                div { class: "fs-transfer-row",
+                                    span { class: "fs-transfer-label", "Shared" }
+                                    span { "{sess.staged.len()} shelf item(s) · session {sess.session_id}" }
+                                }
+                                div { class: "fs-transfer-row",
+                                    span { class: "fs-transfer-label", "Expires" }
+                                    span { "in {sess.expires_in_sec}s" }
+                                }
+                            }
+                            p { class: "fs-modal-hint",
+                                "Scan the QR code or open the join URL on another device on the same network and enter the PIN."
+                            }
+                        }
+                        div { class: "modal-footer",
+                            button {
+                                class: "btn-secondary",
+                                r#type: "button",
+                                disabled: ui_now.transfer_busy,
+                                onclick: move |_| ui.write().transfer = None,
+                                "Close"
+                            }
+                            button {
+                                class: "btn-primary fs-danger-btn",
+                                r#type: "button",
+                                disabled: ui_now.transfer_busy,
+                                onclick: move |_| stop_transfer.call(()),
+                                if ui_now.transfer_busy { "Stopping…" } else { "Stop Sharing" }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- Quick Look overlay ----
+            if let Some(entry) = quick_look_now {
+                FsQuickLook {
+                    key: "{entry.path}",
+                    entry: entry.clone(),
+                    on_close: move |_| state.write().quick_look = None,
+                    on_open: move |entry: FsEntry| {
+                        state.write().quick_look = None;
+                        if entry.is_dir {
+                            let (ti, pi) = active_indices(state);
+                            navigate_pane(state, api_open_q.clone(), ti, pi, entry.path, true);
+                        }
+                    },
                 }
             }
         }
     }
 }
+
+// Keep unused imports referenced if features are trimmed later.
+#[allow(dead_code)]
+fn _unused_refs() {}

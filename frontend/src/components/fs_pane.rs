@@ -1,0 +1,2188 @@
+//! File Manager pane model, per-folder preferences, folder comparison and pane renderer (Phase B).
+//!
+//! `files.rs` owns the top-level explorer component (tabs, sidebar, toolbar, shelf, jobs drawer and
+//! modals); this module holds the shared state types plus everything needed to render one pane.
+
+use std::collections::{HashMap, HashSet};
+
+use dioxus::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use crate::api::types::{
+    FsBatchRenameResponse, FsEntry, FsJournalInfo, FsRoot, FsShelfConvertItem, FsShelfItem,
+    FsShelfTransferResponse, FsJob,
+};
+use crate::api::ApiClient;
+use crate::components::icons::{Icon, IconKind};
+use crate::components::update_modal::{read_local_pref, write_local_pref};
+
+pub const DETAILS_ROW_H: f64 = 30.0;
+pub const LIST_ROW_H: f64 = 38.0;
+pub const ICON_CELL_W: f64 = 118.0;
+pub const ICON_CELL_H: f64 = 108.0;
+pub const OVERSCAN: usize = 8;
+pub const PAGE_LIMIT: usize = 500;
+pub const DEFAULT_COL_WIDTHS: [f64; 4] = [340.0, 110.0, 130.0, 170.0];
+pub const MIN_COL_WIDTH: f64 = 72.0;
+pub const MAX_COL_WIDTH: f64 = 900.0;
+const PREFS_KEY_PREFIX: &str = "fma.fs.view:";
+
+// ---------------------------------------------------------------------------
+// Small enums
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ViewMode {
+    Details,
+    List,
+    Icons,
+}
+
+impl ViewMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ViewMode::Details => "details",
+            ViewMode::List => "list",
+            ViewMode::Icons => "icons",
+        }
+    }
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "list" => ViewMode::List,
+            "icons" => ViewMode::Icons,
+            _ => ViewMode::Details,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum GroupBy {
+    None,
+    Type,
+    Modified,
+}
+
+impl GroupBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GroupBy::None => "none",
+            GroupBy::Type => "type",
+            GroupBy::Modified => "modified",
+        }
+    }
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "type" => GroupBy::Type,
+            "modified" => GroupBy::Modified,
+            _ => GroupBy::None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CompareMode {
+    Off,
+    OnlyLeft,
+    OnlyRight,
+    Newer,
+    SizeDiffers,
+}
+
+impl CompareMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CompareMode::Off => "off",
+            CompareMode::OnlyLeft => "only_left",
+            CompareMode::OnlyRight => "only_right",
+            CompareMode::Newer => "newer",
+            CompareMode::SizeDiffers => "size_differs",
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Per-folder preferences (localStorage)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct ColumnPrefs {
+    #[serde(default)]
+    pub name: f64,
+    #[serde(default)]
+    pub size: f64,
+    #[serde(default)]
+    pub r#type: f64,
+    #[serde(default)]
+    pub modified: f64,
+}
+
+impl ColumnPrefs {
+    fn to_widths(&self) -> [f64; 4] {
+        let pick = |v: f64, def: f64| {
+            if v.is_finite() && v >= MIN_COL_WIDTH {
+                v.min(MAX_COL_WIDTH)
+            } else {
+                def
+            }
+        };
+        [
+            pick(self.name, DEFAULT_COL_WIDTHS[0]),
+            pick(self.size, DEFAULT_COL_WIDTHS[1]),
+            pick(self.r#type, DEFAULT_COL_WIDTHS[2]),
+            pick(self.modified, DEFAULT_COL_WIDTHS[3]),
+        ]
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct FolderPrefs {
+    #[serde(default)]
+    pub view_mode: String,
+    #[serde(default)]
+    pub sort_by: String,
+    #[serde(default)]
+    pub sort_order: String,
+    #[serde(default)]
+    pub group_by: String,
+    #[serde(default)]
+    pub columns: ColumnPrefs,
+    #[serde(default)]
+    pub show_hidden: bool,
+}
+
+pub fn prefs_key(path: &str) -> String {
+    format!("{PREFS_KEY_PREFIX}{path}")
+}
+
+pub fn load_folder_prefs(path: &str) -> FolderPrefs {
+    read_local_pref(&prefs_key(path))
+        .and_then(|raw| serde_json::from_str::<FolderPrefs>(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_folder_prefs(path: &str, prefs: &FolderPrefs) {
+    if path.trim().is_empty() {
+        return;
+    }
+    if let Ok(raw) = serde_json::to_string(prefs) {
+        write_local_pref(&prefs_key(path), &raw);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pane / tab / explorer state
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, PartialEq)]
+pub struct Pane {
+    pub id: u64,
+    pub path: String,
+    pub history: Vec<String>,
+    pub history_idx: usize,
+    pub address_input: String,
+    pub entries: Vec<FsEntry>,
+    pub total: usize,
+    pub next_cursor: Option<String>,
+    pub loading: bool,
+    pub loading_more: bool,
+    pub load_error: Option<String>,
+    pub refresh_nonce: u32,
+    pub list_seq: u64,
+    pub sort_by: String,
+    pub sort_order: String,
+    pub show_hidden: bool,
+    pub view_mode: ViewMode,
+    pub group_by: GroupBy,
+    pub col_widths: [f64; 4],
+    pub selected: HashSet<String>,
+    pub last_anchor: Option<usize>,
+    pub scroll_top: f64,
+    pub viewport_h: f64,
+    pub viewport_w: f64,
+}
+
+impl Pane {
+    pub fn new(id: u64, path: &str) -> Self {
+        let mut pane = Pane {
+            id,
+            path: path.to_string(),
+            history: if path.trim().is_empty() {
+                Vec::new()
+            } else {
+                vec![path.to_string()]
+            },
+            history_idx: 0,
+            address_input: path.to_string(),
+            entries: Vec::new(),
+            total: 0,
+            next_cursor: None,
+            loading: false,
+            loading_more: false,
+            load_error: None,
+            refresh_nonce: 0,
+            list_seq: 0,
+            sort_by: "name".to_string(),
+            sort_order: "asc".to_string(),
+            show_hidden: false,
+            view_mode: ViewMode::Details,
+            group_by: GroupBy::None,
+            col_widths: DEFAULT_COL_WIDTHS,
+            selected: HashSet::new(),
+            last_anchor: None,
+            scroll_top: 0.0,
+            viewport_h: 520.0,
+            viewport_w: 900.0,
+        };
+        pane.apply_prefs();
+        pane
+    }
+
+    pub fn apply_prefs(&mut self) {
+        let prefs = load_folder_prefs(&self.path);
+        self.view_mode = ViewMode::from_str(&prefs.view_mode);
+        self.sort_by = match prefs.sort_by.as_str() {
+            "name" | "size" | "type" | "modified" => prefs.sort_by.clone(),
+            _ => "name".to_string(),
+        };
+        self.sort_order = match prefs.sort_order.as_str() {
+            "desc" => "desc".to_string(),
+            _ => "asc".to_string(),
+        };
+        self.group_by = GroupBy::from_str(&prefs.group_by);
+        self.show_hidden = prefs.show_hidden;
+        self.col_widths = prefs.columns.to_widths();
+    }
+
+    pub fn to_prefs(&self) -> FolderPrefs {
+        FolderPrefs {
+            view_mode: self.view_mode.as_str().to_string(),
+            sort_by: self.sort_by.clone(),
+            sort_order: self.sort_order.clone(),
+            group_by: self.group_by.as_str().to_string(),
+            columns: ColumnPrefs {
+                name: self.col_widths[0],
+                size: self.col_widths[1],
+                r#type: self.col_widths[2],
+                modified: self.col_widths[3],
+            },
+            show_hidden: self.show_hidden,
+        }
+    }
+
+    pub fn persist(&self) {
+        save_folder_prefs(&self.path, &self.to_prefs());
+    }
+
+    pub fn selected_paths(&self) -> Vec<String> {
+        self.entries
+            .iter()
+            .filter(|e| self.selected.contains(&e.path))
+            .map(|e| e.path.clone())
+            .collect()
+    }
+
+    pub fn col_style(&self) -> String {
+        format!(
+            "grid-template-columns: {}px {}px {}px {}px;",
+            self.col_widths[0], self.col_widths[1], self.col_widths[2], self.col_widths[3]
+        )
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Tab {
+    pub id: u64,
+    pub pinned: bool,
+    pub panes: Vec<Pane>,
+    pub active_pane: usize,
+    pub split: bool,
+    pub sync_nav: bool,
+    pub compare_mode: CompareMode,
+}
+
+impl Tab {
+    pub fn title(&self) -> String {
+        let idx = self.active_pane.min(self.panes.len().saturating_sub(1));
+        let path = self.panes.get(idx).map(|p| p.path.as_str()).unwrap_or("");
+        if path.is_empty() {
+            return "New Tab".to_string();
+        }
+        let trimmed = path.trim_end_matches(['/', '\\']);
+        let last = trimmed.rsplit(['/', '\\']).find(|s| !s.is_empty());
+        match last {
+            Some(seg) if seg.len() >= 2 && seg.ends_with(':') => seg.to_string(),
+            Some(seg) => seg.to_string(),
+            None => path.to_string(),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct ExplorerState {
+    pub tabs: Vec<Tab>,
+    pub active_tab: usize,
+    pub next_id: u64,
+    pub roots: Vec<FsRoot>,
+    pub journal: FsJournalInfo,
+    pub clipboard: Option<(Vec<String>, bool)>,
+    pub shelf: Vec<FsShelfItem>,
+    pub shelf_open: bool,
+    pub jobs: Vec<FsJob>,
+    pub jobs_active_count: usize,
+    pub jobs_drawer_open: bool,
+    pub quick_look: Option<FsEntry>,
+    pub home_path: String,
+}
+
+impl Default for ExplorerState {
+    fn default() -> Self {
+        ExplorerState {
+            tabs: Vec::new(),
+            active_tab: 0,
+            next_id: 1,
+            roots: Vec::new(),
+            journal: FsJournalInfo::default(),
+            clipboard: None,
+            shelf: Vec::new(),
+            shelf_open: false,
+            jobs: Vec::new(),
+            jobs_active_count: 0,
+            jobs_drawer_open: false,
+            quick_look: None,
+            home_path: String::new(),
+        }
+    }
+}
+
+impl ExplorerState {
+    pub fn active_tab(&self) -> Option<&Tab> {
+        self.tabs.get(self.active_tab)
+    }
+
+    pub fn active_tab_mut(&mut self) -> Option<&mut Tab> {
+        self.tabs.get_mut(self.active_tab)
+    }
+
+    pub fn active_pane(&self) -> Option<&Pane> {
+        let tab = self.active_tab()?;
+        tab.panes.get(tab.active_pane)
+    }
+
+    pub fn active_pane_mut(&mut self) -> Option<&mut Pane> {
+        let tab = self.active_tab_mut()?;
+        let idx = tab.active_pane;
+        tab.panes.get_mut(idx)
+    }
+
+    pub fn find_pane_mut(&mut self, pane_id: u64) -> Option<&mut Pane> {
+        for tab in self.tabs.iter_mut() {
+            for pane in tab.panes.iter_mut() {
+                if pane.id == pane_id {
+                    return Some(pane);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn alloc_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+}
+
+// ---------------------------------------------------------------------------
+// UI-only state (modals, batch rename, shelf controls, resize drag)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, PartialEq)]
+pub enum ModalKind {
+    NewFolder,
+    Rename { path: String, current_name: String },
+    Delete { paths: Vec<String>, permanent: bool },
+}
+
+#[derive(Clone, PartialEq)]
+pub struct BatchState {
+    pub paths: Vec<String>,
+    pub pattern: String,
+    pub find: String,
+    pub replace: String,
+    pub use_regex: bool,
+    pub case: String,
+    pub start: i64,
+    pub step: i64,
+    pub date: String,
+    pub preview: Option<FsBatchRenameResponse>,
+    pub preview_error: Option<String>,
+    pub preview_seq: u64,
+    pub previewing: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+impl BatchState {
+    pub fn new(paths: Vec<String>) -> Self {
+        BatchState {
+            paths,
+            pattern: "{name}".to_string(),
+            find: String::new(),
+            replace: String::new(),
+            use_regex: false,
+            case: "none".to_string(),
+            start: 1,
+            step: 1,
+            date: String::new(),
+            preview: None,
+            preview_error: None,
+            preview_seq: 0,
+            previewing: false,
+            busy: false,
+            error: None,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct ResizeState {
+    pub pane_id: u64,
+    pub col: usize,
+    pub start_x: f64,
+    pub start_w: f64,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct UiState {
+    pub modal: Option<ModalKind>,
+    pub modal_input: String,
+    pub modal_error: Option<String>,
+    pub modal_busy: bool,
+    pub batch: Option<BatchState>,
+    pub transfer: Option<FsShelfTransferResponse>,
+    pub transfer_busy: bool,
+    pub shelf_dest: String,
+    pub shelf_zip_name: String,
+    pub shelf_convert_format: String,
+    pub shelf_convert_results: Vec<FsShelfConvertItem>,
+    pub shelf_busy: bool,
+    pub resizing: Option<ResizeState>,
+}
+
+impl Default for UiState {
+    fn default() -> Self {
+        UiState {
+            modal: None,
+            modal_input: String::new(),
+            modal_error: None,
+            modal_busy: false,
+            batch: None,
+            transfer: None,
+            transfer_busy: false,
+            shelf_dest: String::new(),
+            shelf_zip_name: String::new(),
+            shelf_convert_format: String::new(),
+            shelf_convert_results: Vec::new(),
+            shelf_busy: false,
+            resizing: None,
+        }
+    }
+}
+
+/// Updates the width of the column currently being dragged.
+pub fn update_resize(mut state: Signal<ExplorerState>, ui: Signal<UiState>, client_x: f64) {
+    let Some(r) = ui.peek().resizing.clone() else {
+        return;
+    };
+    let w = (r.start_w + (client_x - r.start_x)).clamp(MIN_COL_WIDTH, MAX_COL_WIDTH);
+    let mut st = state.write();
+    if let Some(p) = st.find_pane_mut(r.pane_id) {
+        if r.col < 4 {
+            p.col_widths[r.col] = w;
+        }
+    }
+}
+
+/// Ends a column resize drag and persists the new widths for that folder.
+pub fn finish_resize(state: Signal<ExplorerState>, mut ui: Signal<UiState>) {
+    let Some(r) = ui.peek().resizing.clone() else {
+        return;
+    };
+    {
+        let st = state.read();
+        if let Some(p) = pane_by_id(&st, r.pane_id) {
+            p.persist();
+        }
+    }
+    ui.write().resizing = None;
+}
+
+// ---------------------------------------------------------------------------
+// Formatting / path helpers
+// ---------------------------------------------------------------------------
+
+pub fn format_bytes(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else if bytes < 1024 * 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
+pub fn format_modified(ms: u64) -> String {
+    if ms == 0 {
+        return "—".to_string();
+    }
+    let secs = (ms / 1000) as i64;
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (h, m) = (rem / 3600, (rem % 3600) / 60);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if mo <= 2 { y + 1 } else { y };
+    format!("{year:04}-{mo:02}-{d:02} {h:02}:{m:02}")
+}
+
+pub fn kind_icon(kind: &str, is_dir: bool) -> IconKind {
+    if is_dir {
+        return IconKind::Folder;
+    }
+    match kind {
+        "image" => IconKind::Image,
+        "video" => IconKind::Media,
+        "audio" => IconKind::Music,
+        "archive" => IconKind::Archive,
+        "text" => IconKind::Edit,
+        _ => IconKind::File,
+    }
+}
+
+pub fn type_label(entry: &FsEntry) -> String {
+    if entry.is_dir {
+        "Folder".to_string()
+    } else if !entry.ext.is_empty() {
+        format!("{} file", entry.ext.to_uppercase())
+    } else {
+        match entry.kind.as_str() {
+            "pdf" => "PDF file".to_string(),
+            "text" => "Text file".to_string(),
+            "image" => "Image".to_string(),
+            "video" => "Video".to_string(),
+            "audio" => "Audio".to_string(),
+            "archive" => "Archive".to_string(),
+            _ => "File".to_string(),
+        }
+    }
+}
+
+fn group_label_for(entry: &FsEntry, group_by: GroupBy) -> String {
+    match group_by {
+        GroupBy::None => String::new(),
+        GroupBy::Type => {
+            if entry.is_dir {
+                "Folders".to_string()
+            } else {
+                match entry.kind.as_str() {
+                    "image" => "Images".to_string(),
+                    "video" => "Videos".to_string(),
+                    "audio" => "Audio".to_string(),
+                    "archive" => "Archives".to_string(),
+                    "pdf" => "PDF documents".to_string(),
+                    "text" => "Text files".to_string(),
+                    _ => "Other files".to_string(),
+                }
+            }
+        }
+        GroupBy::Modified => {
+            if entry.modified_ms == 0 {
+                "Unknown date".to_string()
+            } else {
+                let s = format_modified(entry.modified_ms);
+                s.chars().take(10).collect()
+            }
+        }
+    }
+}
+
+/// Splits an absolute path into clickable `(label, absolute_path)` breadcrumb segments.
+pub fn path_breadcrumbs(path: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    if path.is_empty() {
+        return out;
+    }
+    if path.starts_with("\\\\") {
+        let parts: Vec<&str> = path
+            .trim_start_matches('\\')
+            .split('\\')
+            .filter(|s| !s.is_empty())
+            .collect();
+        if parts.len() >= 2 {
+            let root = format!("\\\\{}\\{}", parts[0], parts[1]);
+            out.push((root.clone(), root.clone()));
+            let mut acc = root;
+            for seg in parts.iter().skip(2) {
+                acc = format!("{acc}\\{seg}");
+                out.push((seg.to_string(), acc.clone()));
+            }
+        }
+        return out;
+    }
+    let sep = if path.contains('\\') { '\\' } else { '/' };
+    let bytes = path.as_bytes();
+    let rest: &str;
+    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        let root = format!("{}:\\", (bytes[0] as char).to_ascii_uppercase());
+        out.push((root.clone(), root));
+        rest = &path[2..];
+    } else if let Some(stripped) = path.strip_prefix('/') {
+        out.push(("/".to_string(), "/".to_string()));
+        rest = stripped;
+    } else {
+        rest = path;
+    }
+    let mut acc = out.last().map(|(_, p)| p.clone()).unwrap_or_default();
+    for seg in rest.split(sep).filter(|s| !s.is_empty() && *s != ".") {
+        if acc.ends_with(sep) || acc.is_empty() {
+            acc = format!("{acc}{seg}");
+        } else {
+            acc = format!("{acc}{sep}{seg}");
+        }
+        out.push((seg.to_string(), acc.clone()));
+    }
+    out
+}
+
+pub fn parent_path(path: &str) -> Option<String> {
+    let crumbs = path_breadcrumbs(path);
+    if crumbs.len() > 1 {
+        crumbs.get(crumbs.len() - 2).map(|(_, p)| p.clone())
+    } else {
+        None
+    }
+}
+
+/// Splits a path into its root prefix (`C:\`, `/`, `\\server\share\` or empty) and segments.
+fn split_path(path: &str) -> (String, Vec<String>) {
+    let sep = if path.contains('\\') { '\\' } else { '/' };
+    if let Some(rest) = path.strip_prefix("\\\\") {
+        let parts: Vec<&str> = rest.split(['\\', '/']).filter(|s| !s.is_empty()).collect();
+        if parts.len() >= 2 {
+            let root = format!("\\\\{}\\{}\\", parts[0], parts[1]);
+            let segs = parts[2..].iter().map(|s| s.to_string()).collect();
+            return (root, segs);
+        }
+    }
+    let bytes = path.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        let root = format!("{}:\\", (bytes[0] as char).to_ascii_uppercase());
+        let rest = &path[2..];
+        let segs = rest
+            .split(['\\', '/'])
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .collect();
+        return (root, segs);
+    }
+    if path.starts_with('/') {
+        let segs = path
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .collect();
+        return ("/".to_string(), segs);
+    }
+    let _ = sep;
+    let segs = path
+        .split(['\\', '/'])
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect();
+    (String::new(), segs)
+}
+
+fn join_path(root: &str, segs: &[String], sep: char) -> String {
+    let mut out = root.to_string();
+    if !out.is_empty() && !out.ends_with(sep) && !out.ends_with(['\\', '/']) {
+        out.push(sep);
+    }
+    let joined = segs.join(&sep.to_string());
+    out.push_str(&joined);
+    if out.is_empty() {
+        sep.to_string()
+    } else {
+        out
+    }
+}
+
+/// Computes the matching relative path for the other pane when sync navigation is enabled.
+pub fn sync_target(old: &str, new: &str, other_old: &str) -> String {
+    let sep = if old.contains('\\') { '\\' } else { '/' };
+    let (_, old_segs) = split_path(old);
+    let (_, new_segs) = split_path(new);
+    let common = old_segs
+        .iter()
+        .zip(new_segs.iter())
+        .take_while(|(a, b)| a.eq_ignore_ascii_case(b))
+        .count();
+    if common == old_segs.len() && new_segs.len() > old_segs.len() {
+        let (root, mut osegs) = split_path(other_old);
+        for s in &new_segs[common..] {
+            osegs.push(s.clone());
+        }
+        join_path(&root, &osegs, sep)
+    } else if common == new_segs.len() && old_segs.len() > new_segs.len() {
+        let drop_n = old_segs.len() - new_segs.len();
+        let (root, osegs) = split_path(other_old);
+        let keep = osegs.len().saturating_sub(drop_n);
+        join_path(&root, &osegs[..keep], sep)
+    } else {
+        new.to_string()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Folder comparison
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Default, PartialEq)]
+pub struct CompareResult {
+    pub active: bool,
+    pub only_left: usize,
+    pub only_right: usize,
+    pub newer: usize,
+    pub size_differs: usize,
+    pub left_marks: HashMap<String, &'static str>,
+    pub right_marks: HashMap<String, &'static str>,
+}
+
+pub fn compute_compare(left: &Pane, right: Option<&Pane>, mode: CompareMode) -> CompareResult {
+    let Some(right) = right else {
+        return CompareResult::default();
+    };
+    let mut res = CompareResult {
+        active: true,
+        ..Default::default()
+    };
+    let rmap: HashMap<String, &FsEntry> = right
+        .entries
+        .iter()
+        .map(|e| (e.name.to_lowercase(), e))
+        .collect();
+    let lmap: HashMap<String, &FsEntry> = left
+        .entries
+        .iter()
+        .map(|e| (e.name.to_lowercase(), e))
+        .collect();
+    for e in &left.entries {
+        let key = e.name.to_lowercase();
+        match rmap.get(&key) {
+            None => {
+                res.only_left += 1;
+                if mode == CompareMode::OnlyLeft {
+                    res.left_marks.insert(e.path.clone(), "cmp-only-left");
+                }
+            }
+            Some(r) => {
+                let l_newer = e.modified_ms > r.modified_ms;
+                let r_newer = r.modified_ms > e.modified_ms;
+                if l_newer || r_newer {
+                    res.newer += 1;
+                }
+                if l_newer && mode == CompareMode::Newer {
+                    res.left_marks.insert(e.path.clone(), "cmp-newer");
+                }
+                if !e.is_dir && !r.is_dir && e.size != r.size {
+                    res.size_differs += 1;
+                    if mode == CompareMode::SizeDiffers {
+                        res.left_marks.insert(e.path.clone(), "cmp-size");
+                        res.right_marks.insert(r.path.clone(), "cmp-size");
+                    }
+                }
+            }
+        }
+    }
+    for r in &right.entries {
+        let key = r.name.to_lowercase();
+        match lmap.get(&key) {
+            None => {
+                res.only_right += 1;
+                if mode == CompareMode::OnlyRight {
+                    res.right_marks.insert(r.path.clone(), "cmp-only-right");
+                }
+            }
+            Some(l) => {
+                if r.modified_ms > l.modified_ms && mode == CompareMode::Newer {
+                    res.right_marks.insert(r.path.clone(), "cmp-newer");
+                }
+            }
+        }
+    }
+    res
+}
+
+// ---------------------------------------------------------------------------
+// Focus helpers
+// ---------------------------------------------------------------------------
+
+#[cfg(target_arch = "wasm32")]
+pub fn focus_element_by_id(id: &str) {
+    use wasm_bindgen::JsCast;
+    if let Some(el) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id(id))
+        .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+    {
+        let _ = el.focus();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn focus_element_by_id(_id: &str) {}
+
+pub fn focus_explorer() {
+    focus_element_by_id("fs-explorer-root");
+}
+
+/// Scrolls a pane's content back to the top after navigating to a different folder.
+pub fn reset_pane_scroll(pane_id: u64) {
+    let js = format!(
+        "(() => {{ const el = document.getElementById('fs-content-{pane_id}'); if (el) el.scrollTop = 0; }})()"
+    );
+    spawn(async move {
+        let _ = document::eval(&js).await;
+    });
+}
+
+pub fn focus_address_input(pane_id: u64) {
+    let id = format!("fs-address-input-{pane_id}");
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsCast;
+        if let Some(input) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.get_element_by_id(&id))
+            .and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok())
+        {
+            let _ = input.focus();
+            input.select();
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = id;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pane operations (loading, navigation, selection, sorting)
+// ---------------------------------------------------------------------------
+
+pub fn update_pane_by_id<F: FnOnce(&mut Pane)>(mut state: Signal<ExplorerState>, pane_id: u64, f: F) {
+    let mut st = state.write();
+    if let Some(pane) = st.find_pane_mut(pane_id) {
+        f(pane);
+    }
+}
+
+/// Loads (or reloads/appends) a pane's directory listing from the backend.
+pub fn load_pane(
+    mut state: Signal<ExplorerState>,
+    api: ApiClient,
+    tab_idx: usize,
+    pane_idx: usize,
+    append: bool,
+) {
+    let (path, sort_by, sort_order, show_hidden, cursor, seq, pane_id) = {
+        let mut st = state.write();
+        let Some(tab) = st.tabs.get_mut(tab_idx) else {
+            return;
+        };
+        let Some(pane) = tab.panes.get_mut(pane_idx) else {
+            return;
+        };
+        pane.list_seq += 1;
+        let seq = pane.list_seq;
+        if append {
+            let Some(cur) = pane.next_cursor.clone() else {
+                return;
+            };
+            pane.loading_more = true;
+            (
+                pane.path.clone(),
+                pane.sort_by.clone(),
+                pane.sort_order.clone(),
+                pane.show_hidden,
+                Some(cur),
+                seq,
+                pane.id,
+            )
+        } else {
+            pane.loading = true;
+            pane.load_error = None;
+            pane.loading_more = false;
+            pane.address_input = pane.path.clone();
+            (
+                pane.path.clone(),
+                pane.sort_by.clone(),
+                pane.sort_order.clone(),
+                pane.show_hidden,
+                None,
+                seq,
+                pane.id,
+            )
+        }
+    };
+    if path.trim().is_empty() {
+        update_pane_by_id(state, pane_id, |p| p.loading = false);
+        return;
+    }
+    spawn(async move {
+        let result = api
+            .fs_list(
+                &path,
+                &sort_by,
+                &sort_order,
+                show_hidden,
+                cursor.as_deref(),
+                PAGE_LIMIT,
+            )
+            .await;
+        let journal_res = if append {
+            None
+        } else {
+            Some(api.fs_journal().await)
+        };
+        let mut st = state.write();
+        let Some(pane) = st.find_pane_mut(pane_id) else {
+            return;
+        };
+        if pane.list_seq != seq {
+            return;
+        }
+        match result {
+            Ok(res) => {
+                if append {
+                    let mut seen: HashSet<String> =
+                        pane.entries.iter().map(|e| e.path.clone()).collect();
+                    for entry in res.entries {
+                        if seen.insert(entry.path.clone()) {
+                            pane.entries.push(entry);
+                        }
+                    }
+                    pane.loading_more = false;
+                } else {
+                    pane.entries = res.entries;
+                    pane.selected.clear();
+                    pane.last_anchor = None;
+                    pane.scroll_top = 0.0;
+                    pane.loading = false;
+                    pane.load_error = None;
+                }
+                pane.total = res.total;
+                pane.next_cursor = res.next_cursor;
+                if let Some(Ok(j)) = journal_res {
+                    st.journal = j;
+                }
+            }
+            Err(err) => {
+                if append {
+                    pane.loading_more = false;
+                } else {
+                    pane.entries.clear();
+                    pane.total = 0;
+                    pane.next_cursor = None;
+                    pane.loading = false;
+                    pane.load_error = Some(err);
+                }
+            }
+        }
+    });
+}
+
+pub fn refresh_pane(
+    state: Signal<ExplorerState>,
+    api: ApiClient,
+    tab_idx: usize,
+    pane_idx: usize,
+) {
+    load_pane(state, api, tab_idx, pane_idx, false);
+}
+
+/// Reloads every loaded pane across all tabs (after background jobs finish or undo/redo).
+pub fn refresh_all_panes(state: Signal<ExplorerState>, api: ApiClient) {
+    let targets: Vec<(usize, usize)> = {
+        let st = state.read();
+        let mut out = Vec::new();
+        for (ti, tab) in st.tabs.iter().enumerate() {
+            for (pi, pane) in tab.panes.iter().enumerate() {
+                if !pane.path.trim().is_empty() {
+                    out.push((ti, pi));
+                }
+            }
+        }
+        out
+    };
+    for (ti, pi) in targets {
+        load_pane(state, api.clone(), ti, pi, false);
+    }
+}
+
+pub fn navigate_pane(
+    mut state: Signal<ExplorerState>,
+    api: ApiClient,
+    tab_idx: usize,
+    pane_idx: usize,
+    path: String,
+    sync: bool,
+) {
+    let target = path.trim().to_string();
+    if target.is_empty() {
+        return;
+    }
+    let (other_target, moved_pane_id): (Option<(usize, String)>, u64) = {
+        let mut st = state.write();
+        let Some(tab) = st.tabs.get_mut(tab_idx) else {
+            return;
+        };
+        if pane_idx >= tab.panes.len() {
+            return;
+        }
+        let moved_pane_id = tab.panes[pane_idx].id;
+        let old_path = tab.panes[pane_idx].path.clone();
+        if old_path == target {
+            drop(st);
+            load_pane(state, api, tab_idx, pane_idx, false);
+            return;
+        }
+        {
+            let pane = &mut tab.panes[pane_idx];
+            let idx = pane.history_idx;
+            if idx + 1 < pane.history.len() {
+                pane.history.truncate(idx + 1);
+            }
+            if !pane.history.last().map(|p| p == &target).unwrap_or(false) {
+                pane.history.push(target.clone());
+            }
+            pane.history_idx = pane.history.len().saturating_sub(1);
+        }
+        let other = if sync && tab.split && tab.sync_nav && tab.panes.len() == 2 {
+            let other_idx = if pane_idx == 0 { 1 } else { 0 };
+            let other_old = tab.panes[other_idx].path.clone();
+            let candidate = sync_target(&old_path, &target, &other_old);
+            if candidate != other_old && !candidate.trim().is_empty() {
+                Some((other_idx, candidate))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        {
+            let pane = &mut tab.panes[pane_idx];
+            pane.path = target.clone();
+            pane.address_input = target.clone();
+            pane.selected.clear();
+            pane.last_anchor = None;
+            pane.scroll_top = 0.0;
+            pane.next_cursor = None;
+            pane.load_error = None;
+            pane.apply_prefs();
+        }
+        st.quick_look = None;
+        (other, moved_pane_id)
+    };
+    load_pane(state, api.clone(), tab_idx, pane_idx, false);
+    reset_pane_scroll(moved_pane_id);
+    if let Some((other_idx, other_path)) = other_target {
+        // Update the synced pane's history and path without recursing back into sync.
+        navigate_pane(state, api, tab_idx, other_idx, other_path, false);
+    }
+}
+
+pub fn go_history_pane(
+    mut state: Signal<ExplorerState>,
+    api: ApiClient,
+    tab_idx: usize,
+    pane_idx: usize,
+    delta: i64,
+) {
+    let (target, moved_pane_id) = {
+        let mut st = state.write();
+        let Some(tab) = st.tabs.get_mut(tab_idx) else {
+            return;
+        };
+        let Some(pane) = tab.panes.get_mut(pane_idx) else {
+            return;
+        };
+        let next = pane.history_idx as i64 + delta;
+        if next < 0 || next as usize >= pane.history.len() {
+            return;
+        }
+        let moved_pane_id = pane.id;
+        pane.history_idx = next as usize;
+        let path = pane.history[next as usize].clone();
+        pane.path = path.clone();
+        pane.address_input = path.clone();
+        pane.selected.clear();
+        pane.last_anchor = None;
+        pane.scroll_top = 0.0;
+        pane.next_cursor = None;
+        pane.load_error = None;
+        pane.apply_prefs();
+        st.quick_look = None;
+        (path, moved_pane_id)
+    };
+    load_pane(state, api, tab_idx, pane_idx, false);
+    reset_pane_scroll(moved_pane_id);
+    let _ = target;
+}
+
+pub fn go_up_pane(state: Signal<ExplorerState>, api: ApiClient, tab_idx: usize, pane_idx: usize) {
+    let path = {
+        let st = state.read();
+        st.tabs
+            .get(tab_idx)
+            .and_then(|t| t.panes.get(pane_idx))
+            .map(|p| p.path.clone())
+            .unwrap_or_default()
+    };
+    if let Some(parent) = parent_path(&path) {
+        navigate_pane(state, api, tab_idx, pane_idx, parent, true);
+    }
+}
+
+pub fn entry_click_pane(
+    mut state: Signal<ExplorerState>,
+    tab_idx: usize,
+    pane_idx: usize,
+    idx: usize,
+    ctrl: bool,
+    shift: bool,
+) {
+    focus_explorer();
+    let mut st = state.write();
+    let Some(tab) = st.tabs.get_mut(tab_idx) else {
+        return;
+    };
+    let Some(pane) = tab.panes.get_mut(pane_idx) else {
+        return;
+    };
+    let paths: Vec<String> = pane.entries.iter().map(|e| e.path.clone()).collect();
+    if idx >= paths.len() {
+        return;
+    }
+    if shift {
+        if let Some(anchor) = pane.last_anchor {
+            let lo = anchor.min(idx);
+            let hi = anchor.max(idx).min(paths.len() - 1);
+            pane.selected.clear();
+            for p in &paths[lo..=hi] {
+                pane.selected.insert(p.clone());
+            }
+        } else {
+            pane.selected.clear();
+            pane.selected.insert(paths[idx].clone());
+            pane.last_anchor = Some(idx);
+        }
+    } else if ctrl {
+        let p = paths[idx].clone();
+        if !pane.selected.remove(&p) {
+            pane.selected.insert(p);
+        }
+        pane.last_anchor = Some(idx);
+    } else {
+        pane.selected.clear();
+        pane.selected.insert(paths[idx].clone());
+        pane.last_anchor = Some(idx);
+    }
+}
+
+pub fn entry_open_pane(
+    mut state: Signal<ExplorerState>,
+    api: ApiClient,
+    tab_idx: usize,
+    pane_idx: usize,
+    idx: usize,
+) {
+    let entry = {
+        let st = state.read();
+        st.tabs
+            .get(tab_idx)
+            .and_then(|t| t.panes.get(pane_idx))
+            .and_then(|p| p.entries.get(idx))
+            .cloned()
+    };
+    if let Some(entry) = entry {
+        if entry.is_dir {
+            navigate_pane(state, api, tab_idx, pane_idx, entry.path, true);
+        } else {
+            state.write().quick_look = Some(entry);
+        }
+    }
+}
+
+pub fn select_all_pane(mut state: Signal<ExplorerState>, tab_idx: usize, pane_idx: usize) {
+    let mut st = state.write();
+    if let Some(tab) = st.tabs.get_mut(tab_idx) {
+        if let Some(pane) = tab.panes.get_mut(pane_idx) {
+            let paths: Vec<String> = pane.entries.iter().map(|e| e.path.clone()).collect();
+            pane.selected.clear();
+            pane.selected.extend(paths);
+        }
+    }
+}
+
+pub fn set_pane_view(
+    mut state: Signal<ExplorerState>,
+    tab_idx: usize,
+    pane_idx: usize,
+    mode: ViewMode,
+) {
+    let mut st = state.write();
+    if let Some(tab) = st.tabs.get_mut(tab_idx) {
+        if let Some(pane) = tab.panes.get_mut(pane_idx) {
+            pane.view_mode = mode;
+            pane.persist();
+        }
+    }
+}
+
+pub fn set_pane_group(
+    mut state: Signal<ExplorerState>,
+    tab_idx: usize,
+    pane_idx: usize,
+    group: GroupBy,
+) {
+    let mut st = state.write();
+    if let Some(tab) = st.tabs.get_mut(tab_idx) {
+        if let Some(pane) = tab.panes.get_mut(pane_idx) {
+            pane.group_by = group;
+            pane.persist();
+        }
+    }
+}
+
+pub fn set_pane_sort(
+    mut state: Signal<ExplorerState>,
+    api: ApiClient,
+    tab_idx: usize,
+    pane_idx: usize,
+    col: &str,
+) {
+    let mut changed = false;
+    {
+        let mut st = state.write();
+        if let Some(tab) = st.tabs.get_mut(tab_idx) {
+            if let Some(pane) = tab.panes.get_mut(pane_idx) {
+                if pane.sort_by == col {
+                    pane.sort_order = if pane.sort_order == "asc" {
+                        "desc".to_string()
+                    } else {
+                        "asc".to_string()
+                    };
+                } else {
+                    pane.sort_by = col.to_string();
+                    pane.sort_order = "asc".to_string();
+                }
+                pane.persist();
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        load_pane(state, api, tab_idx, pane_idx, false);
+    }
+}
+
+pub fn toggle_pane_hidden(
+    mut state: Signal<ExplorerState>,
+    api: ApiClient,
+    tab_idx: usize,
+    pane_idx: usize,
+) {
+    let mut changed = false;
+    {
+        let mut st = state.write();
+        if let Some(tab) = st.tabs.get_mut(tab_idx) {
+            if let Some(pane) = tab.panes.get_mut(pane_idx) {
+                pane.show_hidden = !pane.show_hidden;
+                pane.persist();
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        load_pane(state, api, tab_idx, pane_idx, false);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tab operations
+// ---------------------------------------------------------------------------
+
+pub fn new_tab(mut state: Signal<ExplorerState>, api: ApiClient, path: Option<String>) {
+    let start_path = path
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or_else(|| {
+            let st = state.read();
+            st.active_pane()
+                .map(|p| p.path.clone())
+                .filter(|p| !p.trim().is_empty())
+                .unwrap_or_else(|| st.home_path.clone())
+        });
+    let tab_idx = {
+        let mut st = state.write();
+        let tab_id = st.alloc_id();
+        let pane_id = st.alloc_id();
+        let pane = Pane::new(pane_id, &start_path);
+        let tab = Tab {
+            id: tab_id,
+            pinned: false,
+            panes: vec![pane],
+            active_pane: 0,
+            split: false,
+            sync_nav: false,
+            compare_mode: CompareMode::Off,
+        };
+        st.tabs.push(tab);
+        st.active_tab = st.tabs.len() - 1;
+        st.active_tab
+    };
+    if !start_path.trim().is_empty() {
+        load_pane(state, api, tab_idx, 0, false);
+    }
+}
+
+pub fn close_tab(mut state: Signal<ExplorerState>, api: ApiClient, idx: usize) {
+    let need_new = {
+        let mut st = state.write();
+        if idx >= st.tabs.len() {
+            return;
+        }
+        st.tabs.remove(idx);
+        if st.tabs.is_empty() {
+            true
+        } else {
+            if st.active_tab >= st.tabs.len() {
+                st.active_tab = st.tabs.len() - 1;
+            } else if idx < st.active_tab {
+                st.active_tab -= 1;
+            }
+            false
+        }
+    };
+    if need_new {
+        let home = {
+            let st = state.read();
+            st.home_path.clone()
+        };
+        new_tab(state, api, Some(home));
+    }
+}
+
+pub fn activate_tab(mut state: Signal<ExplorerState>, idx: usize) {
+    let mut st = state.write();
+    if idx < st.tabs.len() {
+        st.active_tab = idx;
+        st.quick_look = None;
+    }
+}
+
+pub fn toggle_tab_pin(mut state: Signal<ExplorerState>, idx: usize) {
+    let mut st = state.write();
+    if let Some(tab) = st.tabs.get_mut(idx) {
+        tab.pinned = !tab.pinned;
+    }
+}
+
+pub fn toggle_split(mut state: Signal<ExplorerState>, api: ApiClient) {
+    let (to_load, to_clear) = {
+        let mut st = state.write();
+        let active_tab_idx = st.active_tab;
+        if active_tab_idx >= st.tabs.len() {
+            return;
+        }
+        let is_split = {
+            let tab = &st.tabs[active_tab_idx];
+            tab.split && tab.panes.len() == 2
+        };
+        if is_split {
+            let tab = &mut st.tabs[active_tab_idx];
+            tab.panes.truncate(1);
+            tab.split = false;
+            tab.active_pane = 0;
+            tab.compare_mode = CompareMode::Off;
+            (None, true)
+        } else {
+            let base_path = st.tabs[active_tab_idx]
+                .panes
+                .first()
+                .map(|p| p.path.clone())
+                .unwrap_or_default();
+            let pane_id = st.next_id;
+            st.next_id += 1;
+            let pane = Pane::new(pane_id, &base_path);
+            let tab = &mut st.tabs[active_tab_idx];
+            tab.panes.push(pane);
+            tab.split = true;
+            tab.compare_mode = CompareMode::OnlyLeft;
+            tab.active_pane = 1;
+            (Some((active_tab_idx, base_path)), false)
+        }
+    };
+    if to_clear {
+        state.write().quick_look = None;
+    }
+    if let Some((tab_idx, path)) = to_load {
+        if !path.trim().is_empty() {
+            load_pane(state, api, tab_idx, 1, false);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pane renderer
+// ---------------------------------------------------------------------------
+
+pub fn pane_by_id(st: &ExplorerState, pane_id: u64) -> Option<&Pane> {
+    for tab in st.tabs.iter() {
+        for pane in tab.panes.iter() {
+            if pane.id == pane_id {
+                return Some(pane);
+            }
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_pane(
+    mut state: Signal<ExplorerState>,
+    mut ui: Signal<UiState>,
+    api: ApiClient,
+    tab_idx: usize,
+    pane_idx: usize,
+    pane: &Pane,
+    compare: &CompareResult,
+    is_active: bool,
+    is_split: bool,
+) -> Element {
+    let pane_id = pane.id;
+    let path_now = pane.path.clone();
+    let crumbs = path_breadcrumbs(&path_now);
+    let entries_snapshot: Vec<FsEntry> = pane.entries.clone();
+    let selected_snapshot: HashSet<String> = pane.selected.clone();
+    let loaded = entries_snapshot.len();
+    let total_now = pane.total;
+    let selected_count = selected_snapshot.len();
+    let selected_bytes: u64 = entries_snapshot
+        .iter()
+        .filter(|e| selected_snapshot.contains(&e.path))
+        .map(|e| e.size)
+        .sum();
+    let can_back = pane.history_idx > 0;
+    let can_forward = pane.history_idx + 1 < pane.history.len();
+    let can_up = parent_path(&path_now).is_some();
+    let is_loading = pane.loading;
+    let is_loading_more = pane.loading_more;
+    let error_now = pane.load_error.clone();
+    let view_now = pane.view_mode;
+    let sort_now = pane.sort_by.clone();
+    let order_now = pane.sort_order.clone();
+    let hidden_now = pane.show_hidden;
+    let group_now = pane.group_by;
+    let scroll_y = pane.scroll_top;
+    let vh = pane.viewport_h;
+    let vw = pane.viewport_w;
+    let cols_style = pane.col_style();
+    let col_widths = pane.col_widths;
+    let address_id = format!("fs-address-input-{pane_id}");
+    let content_id = format!("fs-content-{pane_id}");
+    let address_value = pane.address_input.clone();
+    let next_cursor_now = pane.next_cursor.clone();
+    let marks: &HashMap<String, &'static str> = if pane_idx == 0 {
+        &compare.left_marks
+    } else {
+        &compare.right_marks
+    };
+
+    // ---- callbacks ----
+    let api_nav = api.clone();
+    let navigate = Callback::new(move |target: String| {
+        navigate_pane(state, api_nav.clone(), tab_idx, pane_idx, target, true);
+    });
+    let api_hist = api.clone();
+    let go_history = Callback::new(move |delta: i64| {
+        go_history_pane(state, api_hist.clone(), tab_idx, pane_idx, delta);
+    });
+    let api_up = api.clone();
+    let go_up = Callback::new(move |_: ()| {
+        go_up_pane(state, api_up.clone(), tab_idx, pane_idx);
+    });
+    let api_refresh = api.clone();
+    let refresh_cb = Callback::new(move |_: ()| {
+        refresh_pane(state, api_refresh.clone(), tab_idx, pane_idx);
+    });
+    let api_sort = api.clone();
+    let sort_click = Callback::new(move |col: String| {
+        set_pane_sort(state, api_sort.clone(), tab_idx, pane_idx, &col);
+    });
+    let api_hidden = api.clone();
+    let toggle_hidden_cb = Callback::new(move |_: ()| {
+        toggle_pane_hidden(state, api_hidden.clone(), tab_idx, pane_idx);
+    });
+    let set_view = Callback::new(move |mode: ViewMode| {
+        set_pane_view(state, tab_idx, pane_idx, mode);
+    });
+    let set_group = Callback::new(move |group: GroupBy| {
+        set_pane_group(state, tab_idx, pane_idx, group);
+    });
+    let entry_click = Callback::new(move |(idx, ctrl, shift): (usize, bool, bool)| {
+        entry_click_pane(state, tab_idx, pane_idx, idx, ctrl, shift);
+    });
+    let api_open = api.clone();
+    let entry_open = Callback::new(move |idx: usize| {
+        entry_open_pane(state, api_open.clone(), tab_idx, pane_idx, idx);
+    });
+    let api_more = api.clone();
+    let load_more_cb = Callback::new(move |_: ()| {
+        load_pane(state, api_more.clone(), tab_idx, pane_idx, true);
+    });
+    let set_address = Callback::new(move |val: String| {
+        update_pane_by_id(state, pane_id, |p| p.address_input = val);
+    });
+    let start_resize = Callback::new(move |(col, start_x, start_w): (usize, f64, f64)| {
+        ui.write().resizing = Some(ResizeState {
+            pane_id,
+            col,
+            start_x,
+            start_w,
+        });
+    });
+
+    // ---- virtualization window ----
+    let details_start = (((scroll_y / DETAILS_ROW_H).floor() as isize) - OVERSCAN as isize)
+        .max(0) as usize;
+    let details_count = ((vh / DETAILS_ROW_H).ceil() as usize).max(1) + OVERSCAN * 2;
+    let details_end = (details_start + details_count).min(loaded);
+    let details_height = loaded as f64 * DETAILS_ROW_H;
+
+    let list_start =
+        (((scroll_y / LIST_ROW_H).floor() as isize) - OVERSCAN as isize).max(0) as usize;
+    let list_count = ((vh / LIST_ROW_H).ceil() as usize).max(1) + OVERSCAN * 2;
+    let list_end = (list_start + list_count).min(loaded);
+    let list_height = loaded as f64 * LIST_ROW_H;
+
+    let icon_cols = ((vw.max(ICON_CELL_W) / ICON_CELL_W).floor() as usize).max(1);
+    let icon_rows = (loaded + icon_cols - 1) / icon_cols;
+    let icon_row_start = (((scroll_y / ICON_CELL_H).floor() as isize) - 2).max(0) as usize;
+    let icon_row_count = ((vh / ICON_CELL_H).ceil() as usize).max(1) + 4;
+    let icon_row_end = (icon_row_start + icon_row_count).min(icon_rows);
+    let icon_start_idx = (icon_row_start * icon_cols).min(loaded);
+    let icon_end_idx = (icon_row_end * icon_cols).min(loaded);
+    let icon_height = icon_rows as f64 * ICON_CELL_H;
+
+    let sort_arrow = |col: &str| -> &'static str {
+        if sort_now == col {
+            if order_now == "desc" {
+                " ▼"
+            } else {
+                " ▲"
+            }
+        } else {
+            ""
+        }
+    };
+    let name_arrow = sort_arrow("name");
+    let size_arrow = sort_arrow("size");
+    let type_arrow = sort_arrow("type");
+    let modified_arrow = sort_arrow("modified");
+
+    // ---- grouped rows (non-virtualized; only when a grouping is selected) ----
+    let grouped = group_now != GroupBy::None && view_now != ViewMode::Icons;
+    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    if grouped {
+        for (i, e) in entries_snapshot.iter().enumerate() {
+            let label = group_label_for(e, group_now);
+            if let Some((_, list)) = groups.iter_mut().find(|(l, _)| *l == label) {
+                list.push(i);
+            } else {
+                groups.push((label, vec![i]));
+            }
+        }
+    }
+
+    let row_class = |entry: &FsEntry, base: &str| -> String {
+        let mut c = base.to_string();
+        if selected_snapshot.contains(&entry.path) {
+            c.push_str(" selected");
+        }
+        if let Some(m) = marks.get(&entry.path) {
+            c.push(' ');
+            c.push_str(m);
+        }
+        c
+    };
+
+    let pane_tag = if pane_idx == 0 { "Left" } else { "Right" };
+    let api_scroll = api.clone();
+
+    rsx! {
+        // Navigation + breadcrumbs
+        div { class: "fs-nav-row",
+            div { class: "fs-nav-buttons",
+                if is_split {
+                    span {
+                        class: if is_active { "fs-pane-tag active" } else { "fs-pane-tag" },
+                        "{pane_tag}"
+                    }
+                }
+                button {
+                    class: "icon-button sm",
+                    r#type: "button",
+                    title: "Back (Alt+Left)",
+                    disabled: !can_back,
+                    onclick: move |_| go_history.call(-1),
+                    Icon { kind: IconKind::ChevronLeft, size: 16 }
+                }
+                button {
+                    class: "icon-button sm",
+                    r#type: "button",
+                    title: "Forward (Alt+Right)",
+                    disabled: !can_forward,
+                    onclick: move |_| go_history.call(1),
+                    Icon { kind: IconKind::ChevronRight, size: 16 }
+                }
+                button {
+                    class: "icon-button sm",
+                    r#type: "button",
+                    title: "Up (Alt+Up)",
+                    disabled: !can_up,
+                    onclick: move |_| go_up.call(()),
+                    Icon { kind: IconKind::ArrowUp, size: 16 }
+                }
+                button {
+                    class: "icon-button sm",
+                    r#type: "button",
+                    title: "Refresh (F5)",
+                    onclick: move |_| refresh_cb.call(()),
+                    Icon { kind: IconKind::Refresh, size: 16 }
+                }
+            }
+            div { class: "fs-breadcrumbs",
+                for (i, (label, target)) in crumbs.iter().enumerate() {
+                    {
+                        let label = label.clone();
+                        let target = target.clone();
+                        let is_last = i + 1 == crumbs.len();
+                        rsx! {
+                            span { key: "crumb-{pane_id}-{i}-{target}", class: "fs-crumb-wrap",
+                                if i > 0 {
+                                    Icon { kind: IconKind::ChevronRight, size: 13, class: "fs-crumb-sep".to_string() }
+                                }
+                                button {
+                                    class: if is_last { "fs-crumb current" } else { "fs-crumb" },
+                                    r#type: "button",
+                                    title: "{target}",
+                                    onclick: move |_| navigate.call(target.clone()),
+                                    "{label}"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Address bar + view controls
+        div { class: "fs-address-row",
+            div { class: "fs-address-wrap",
+                Icon { kind: IconKind::Folder, size: 15, class: "fs-address-icon".to_string() }
+                input {
+                    id: "{address_id}",
+                    class: "input fs-address-input",
+                    r#type: "text",
+                    spellcheck: "false",
+                    autocomplete: "off",
+                    placeholder: "Type a path and press Enter (Ctrl+L)",
+                    value: "{address_value}",
+                    oninput: move |e| set_address.call(e.value()),
+                    onkeydown: move |e: KeyboardEvent| {
+                        match e.key() {
+                            Key::Enter => {
+                                e.prevent_default();
+                                e.stop_propagation();
+                                let target = {
+                                    let st = state.read();
+                                    pane_by_id(&st, pane_id)
+                                        .map(|p| p.address_input.trim().to_string())
+                                        .unwrap_or_default()
+                                };
+                                if !target.is_empty() {
+                                    navigate.call(target);
+                                }
+                            }
+                            Key::Escape => {
+                                e.stop_propagation();
+                                let path = {
+                                    let st = state.read();
+                                    pane_by_id(&st, pane_id).map(|p| p.path.clone()).unwrap_or_default()
+                                };
+                                set_address.call(path);
+                                focus_explorer();
+                            }
+                            _ => e.stop_propagation(),
+                        }
+                    },
+                }
+                button {
+                    class: "fs-go-btn",
+                    r#type: "button",
+                    title: "Go to path",
+                    onclick: move |_| {
+                        let target = {
+                            let st = state.read();
+                            pane_by_id(&st, pane_id)
+                                .map(|p| p.address_input.trim().to_string())
+                                .unwrap_or_default()
+                        };
+                        if !target.is_empty() {
+                            navigate.call(target);
+                        }
+                    },
+                    "Go"
+                }
+            }
+            div { class: "fs-view-toggle",
+                button {
+                    class: if view_now == ViewMode::Details { "fs-view-btn active" } else { "fs-view-btn" },
+                    r#type: "button",
+                    title: "Details view",
+                    onclick: move |_| set_view.call(ViewMode::Details),
+                    Icon { kind: IconKind::List, size: 15 }
+                    span { "Details" }
+                }
+                button {
+                    class: if view_now == ViewMode::List { "fs-view-btn active" } else { "fs-view-btn" },
+                    r#type: "button",
+                    title: "List view",
+                    onclick: move |_| set_view.call(ViewMode::List),
+                    Icon { kind: IconKind::Menu, size: 15 }
+                    span { "List" }
+                }
+                button {
+                    class: if view_now == ViewMode::Icons { "fs-view-btn active" } else { "fs-view-btn" },
+                    r#type: "button",
+                    title: "Icons view",
+                    onclick: move |_| set_view.call(ViewMode::Icons),
+                    Icon { kind: IconKind::Grid, size: 15 }
+                    span { "Icons" }
+                }
+            }
+            select {
+                class: "input fs-group-select",
+                title: "Group by",
+                value: "{group_now.as_str()}",
+                onchange: move |e| set_group.call(GroupBy::from_str(&e.value())),
+                option { value: "none", "Group: None" }
+                option { value: "type", "Group: Type" }
+                option { value: "modified", "Group: Date" }
+            }
+            button {
+                class: if hidden_now { "fs-view-btn active" } else { "fs-view-btn" },
+                r#type: "button",
+                title: "Show hidden files (Ctrl+Shift+H)",
+                onclick: move |_| toggle_hidden_cb.call(()),
+                Icon { kind: IconKind::Eye, size: 15 }
+                span { "Hidden" }
+            }
+        }
+
+        // Content area (virtualized)
+        div {
+            id: "{content_id}",
+            class: "fs-content",
+            onmounted: move |e| {
+                spawn(async move {
+                    if let Ok(rect) = e.get_client_rect().await {
+                        let (h, w) = (rect.size.height, rect.size.width);
+                        update_pane_by_id(state, pane_id, |p| {
+                            if h > 0.0 {
+                                p.viewport_h = h;
+                            }
+                            if w > 0.0 {
+                                p.viewport_w = w;
+                            }
+                        });
+                    }
+                });
+            },
+            onscroll: move |e: ScrollEvent| {
+                let top = e.scroll_top();
+                let ch = e.client_height() as f64;
+                let cw = e.client_width() as f64;
+                let near_bottom = top + ch >= e.scroll_height() as f64 - 400.0;
+                let mut should_more = false;
+                {
+                    let mut st = state.write();
+                    if let Some(p) = st.find_pane_mut(pane_id) {
+                        p.scroll_top = top;
+                        if ch > 0.0 {
+                            p.viewport_h = ch;
+                        }
+                        if cw > 0.0 {
+                            p.viewport_w = cw;
+                        }
+                        if near_bottom && p.next_cursor.is_some() && !p.loading && !p.loading_more {
+                            should_more = true;
+                        }
+                    }
+                }
+                if should_more {
+                    load_pane(state, api_scroll.clone(), tab_idx, pane_idx, true);
+                }
+            },
+            if let Some(err) = error_now {
+                div { class: "empty-panel fs-error-panel",
+                    Icon { kind: IconKind::Alert, size: 32 }
+                    p { "{err}" }
+                    button {
+                        class: "btn-secondary",
+                        r#type: "button",
+                        onclick: move |_| refresh_cb.call(()),
+                        "Retry"
+                    }
+                }
+            } else if is_loading && loaded == 0 {
+                div { class: "empty-panel",
+                    p { "Loading folder…" }
+                }
+            } else if loaded == 0 {
+                div { class: "empty-panel",
+                    Icon { kind: IconKind::Folder, size: 32 }
+                    p { "This folder is empty." }
+                    p { class: "fs-empty-hint", "Use Ctrl+Shift+N to create a folder or Ctrl+V to paste items here." }
+                }
+            } else if grouped {
+                match view_now {
+                    ViewMode::Details => rsx! {
+                        div { class: "fs-details-head", style: "{cols_style}",
+                            div { class: "fs-col-head",
+                                button { class: "fs-col fs-col-name", r#type: "button", onclick: move |_| sort_click.call("name".to_string()), "Name{name_arrow}" }
+                                div { class: "fs-col-resizer", title: "Drag to resize column",
+                                    onmousedown: move |e: MouseEvent| {
+                                        e.stop_propagation();
+                                        start_resize.call((0usize, e.client_coordinates().x, col_widths[0]));
+                                    }
+                                }
+                            }
+                            div { class: "fs-col-head",
+                                button { class: "fs-col fs-col-size", r#type: "button", onclick: move |_| sort_click.call("size".to_string()), "Size{size_arrow}" }
+                                div { class: "fs-col-resizer", title: "Drag to resize column",
+                                    onmousedown: move |e: MouseEvent| {
+                                        e.stop_propagation();
+                                        start_resize.call((1usize, e.client_coordinates().x, col_widths[1]));
+                                    }
+                                }
+                            }
+                            div { class: "fs-col-head",
+                                button { class: "fs-col fs-col-type", r#type: "button", onclick: move |_| sort_click.call("type".to_string()), "Type{type_arrow}" }
+                                div { class: "fs-col-resizer", title: "Drag to resize column",
+                                    onmousedown: move |e: MouseEvent| {
+                                        e.stop_propagation();
+                                        start_resize.call((2usize, e.client_coordinates().x, col_widths[2]));
+                                    }
+                                }
+                            }
+                            div { class: "fs-col-head",
+                                button { class: "fs-col fs-col-modified", r#type: "button", onclick: move |_| sort_click.call("modified".to_string()), "Modified{modified_arrow}" }
+                                div { class: "fs-col-resizer", title: "Drag to resize column",
+                                    onmousedown: move |e: MouseEvent| {
+                                        e.stop_propagation();
+                                        start_resize.call((3usize, e.client_coordinates().x, col_widths[3]));
+                                    }
+                                }
+                            }
+                        }
+                        div { class: "fs-grouped",
+                            for (label, idxs) in groups.iter() {
+                                div { key: "grp-{pane_id}-{label}", class: "fs-group-head",
+                                    span { "{label}" }
+                                    span { class: "fs-group-count", "{idxs.len()}" }
+                                }
+                                for idx in idxs.iter() {
+                                    {
+                                        let idx = *idx;
+                                        let entry = entries_snapshot[idx].clone();
+                                        let cls = row_class(&entry, "fs-row fs-row-static");
+                                        let row_style = format!("height: {DETAILS_ROW_H}px; {cols_style}");
+                                        let size_txt = if entry.is_dir { "—".to_string() } else { format_bytes(entry.size) };
+                                        let type_txt = type_label(&entry);
+                                        let modified_txt = format_modified(entry.modified_ms);
+                                        rsx! {
+                                            div {
+                                                key: "{entry.path}",
+                                                class: "{cls}",
+                                                style: "{row_style}",
+                                                onclick: move |e: MouseEvent| {
+                                                    let ctrl = e.modifiers().contains(Modifiers::CONTROL) || e.modifiers().contains(Modifiers::META);
+                                                    let shift = e.modifiers().contains(Modifiers::SHIFT);
+                                                    entry_click.call((idx, ctrl, shift));
+                                                },
+                                                ondoubleclick: move |_| entry_open.call(idx),
+                                                div { class: "fs-col fs-col-name",
+                                                    Icon { kind: kind_icon(&entry.kind, entry.is_dir), size: 16 }
+                                                    span { class: "fs-entry-name", "{entry.name}" }
+                                                }
+                                                div { class: "fs-col fs-col-size", "{size_txt}" }
+                                                div { class: "fs-col fs-col-type", "{type_txt}" }
+                                                div { class: "fs-col fs-col-modified", "{modified_txt}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    ViewMode::List => rsx! {
+                        div { class: "fs-grouped",
+                            for (label, idxs) in groups.iter() {
+                                div { key: "grp-{pane_id}-{label}", class: "fs-group-head",
+                                    span { "{label}" }
+                                    span { class: "fs-group-count", "{idxs.len()}" }
+                                }
+                                for idx in idxs.iter() {
+                                    {
+                                        let idx = *idx;
+                                        let entry = entries_snapshot[idx].clone();
+                                        let cls = row_class(&entry, "fs-list-row fs-row-static");
+                                        let row_style = format!("height: {LIST_ROW_H}px;");
+                                        let size_txt = if entry.is_dir { "—".to_string() } else { format_bytes(entry.size) };
+                                        let modified_txt = format_modified(entry.modified_ms);
+                                        rsx! {
+                                            div {
+                                                key: "{entry.path}",
+                                                class: "{cls}",
+                                                style: "{row_style}",
+                                                onclick: move |e: MouseEvent| {
+                                                    let ctrl = e.modifiers().contains(Modifiers::CONTROL) || e.modifiers().contains(Modifiers::META);
+                                                    let shift = e.modifiers().contains(Modifiers::SHIFT);
+                                                    entry_click.call((idx, ctrl, shift));
+                                                },
+                                                ondoubleclick: move |_| entry_open.call(idx),
+                                                div { class: "fs-list-name",
+                                                    Icon { kind: kind_icon(&entry.kind, entry.is_dir), size: 17 }
+                                                    span { class: "fs-entry-name", "{entry.name}" }
+                                                }
+                                                div { class: "fs-list-size", "{size_txt}" }
+                                                div { class: "fs-list-modified", "{modified_txt}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    ViewMode::Icons => rsx! {},
+                }
+            } else {
+                match view_now {
+                    ViewMode::Details => rsx! {
+                        div { class: "fs-details-head", style: "{cols_style}",
+                            div { class: "fs-col-head",
+                                button { class: "fs-col fs-col-name", r#type: "button", onclick: move |_| sort_click.call("name".to_string()), "Name{name_arrow}" }
+                                div { class: "fs-col-resizer", title: "Drag to resize column",
+                                    onmousedown: move |e: MouseEvent| {
+                                        e.stop_propagation();
+                                        start_resize.call((0usize, e.client_coordinates().x, col_widths[0]));
+                                    }
+                                }
+                            }
+                            div { class: "fs-col-head",
+                                button { class: "fs-col fs-col-size", r#type: "button", onclick: move |_| sort_click.call("size".to_string()), "Size{size_arrow}" }
+                                div { class: "fs-col-resizer", title: "Drag to resize column",
+                                    onmousedown: move |e: MouseEvent| {
+                                        e.stop_propagation();
+                                        start_resize.call((1usize, e.client_coordinates().x, col_widths[1]));
+                                    }
+                                }
+                            }
+                            div { class: "fs-col-head",
+                                button { class: "fs-col fs-col-type", r#type: "button", onclick: move |_| sort_click.call("type".to_string()), "Type{type_arrow}" }
+                                div { class: "fs-col-resizer", title: "Drag to resize column",
+                                    onmousedown: move |e: MouseEvent| {
+                                        e.stop_propagation();
+                                        start_resize.call((2usize, e.client_coordinates().x, col_widths[2]));
+                                    }
+                                }
+                            }
+                            div { class: "fs-col-head",
+                                button { class: "fs-col fs-col-modified", r#type: "button", onclick: move |_| sort_click.call("modified".to_string()), "Modified{modified_arrow}" }
+                                div { class: "fs-col-resizer", title: "Drag to resize column",
+                                    onmousedown: move |e: MouseEvent| {
+                                        e.stop_propagation();
+                                        start_resize.call((3usize, e.client_coordinates().x, col_widths[3]));
+                                    }
+                                }
+                            }
+                        }
+                        div { class: "fs-vscroll", style: "height: {details_height}px;",
+                            for idx in details_start..details_end {
+                                {
+                                    let entry = entries_snapshot[idx].clone();
+                                    let cls = row_class(&entry, "fs-row");
+                                    let row_style = format!(
+                                        "transform: translateY({}px); height: {DETAILS_ROW_H}px; {cols_style}",
+                                        idx as f64 * DETAILS_ROW_H
+                                    );
+                                    let size_txt = if entry.is_dir { "—".to_string() } else { format_bytes(entry.size) };
+                                    let type_txt = type_label(&entry);
+                                    let modified_txt = format_modified(entry.modified_ms);
+                                    rsx! {
+                                        div {
+                                            key: "{entry.path}",
+                                            class: "{cls}",
+                                            style: "{row_style}",
+                                            onclick: move |e: MouseEvent| {
+                                                let ctrl = e.modifiers().contains(Modifiers::CONTROL) || e.modifiers().contains(Modifiers::META);
+                                                let shift = e.modifiers().contains(Modifiers::SHIFT);
+                                                entry_click.call((idx, ctrl, shift));
+                                            },
+                                            ondoubleclick: move |_| entry_open.call(idx),
+                                            div { class: "fs-col fs-col-name",
+                                                Icon { kind: kind_icon(&entry.kind, entry.is_dir), size: 16 }
+                                                span { class: "fs-entry-name", "{entry.name}" }
+                                            }
+                                            div { class: "fs-col fs-col-size", "{size_txt}" }
+                                            div { class: "fs-col fs-col-type", "{type_txt}" }
+                                            div { class: "fs-col fs-col-modified", "{modified_txt}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    ViewMode::List => rsx! {
+                        div { class: "fs-vscroll", style: "height: {list_height}px;",
+                            for idx in list_start..list_end {
+                                {
+                                    let entry = entries_snapshot[idx].clone();
+                                    let cls = row_class(&entry, "fs-list-row");
+                                    let row_style = format!(
+                                        "transform: translateY({}px); height: {LIST_ROW_H}px;",
+                                        idx as f64 * LIST_ROW_H
+                                    );
+                                    let size_txt = if entry.is_dir { "—".to_string() } else { format_bytes(entry.size) };
+                                    let modified_txt = format_modified(entry.modified_ms);
+                                    rsx! {
+                                        div {
+                                            key: "{entry.path}",
+                                            class: "{cls}",
+                                            style: "{row_style}",
+                                            onclick: move |e: MouseEvent| {
+                                                let ctrl = e.modifiers().contains(Modifiers::CONTROL) || e.modifiers().contains(Modifiers::META);
+                                                let shift = e.modifiers().contains(Modifiers::SHIFT);
+                                                entry_click.call((idx, ctrl, shift));
+                                            },
+                                            ondoubleclick: move |_| entry_open.call(idx),
+                                            div { class: "fs-list-name",
+                                                Icon { kind: kind_icon(&entry.kind, entry.is_dir), size: 17 }
+                                                span { class: "fs-entry-name", "{entry.name}" }
+                                            }
+                                            div { class: "fs-list-size", "{size_txt}" }
+                                            div { class: "fs-list-modified", "{modified_txt}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    ViewMode::Icons => rsx! {
+                        div { class: "fs-vscroll fs-icons-canvas", style: "height: {icon_height}px;",
+                            for idx in icon_start_idx..icon_end_idx {
+                                {
+                                    let entry = entries_snapshot[idx].clone();
+                                    let cls = row_class(&entry, "fs-icon-cell");
+                                    let col = idx % icon_cols;
+                                    let row = idx / icon_cols;
+                                    let cell_style = format!(
+                                        "left: {}px; top: {}px; width: {}px; height: {}px;",
+                                        col as f64 * ICON_CELL_W,
+                                        row as f64 * ICON_CELL_H,
+                                        ICON_CELL_W - 8.0,
+                                        ICON_CELL_H - 8.0
+                                    );
+                                    let size_txt = if entry.is_dir { String::new() } else { format_bytes(entry.size) };
+                                    rsx! {
+                                        div {
+                                            key: "{entry.path}",
+                                            class: "{cls}",
+                                            style: "{cell_style}",
+                                            title: "{entry.path}",
+                                            onclick: move |e: MouseEvent| {
+                                                let ctrl = e.modifiers().contains(Modifiers::CONTROL) || e.modifiers().contains(Modifiers::META);
+                                                let shift = e.modifiers().contains(Modifiers::SHIFT);
+                                                entry_click.call((idx, ctrl, shift));
+                                            },
+                                            ondoubleclick: move |_| entry_open.call(idx),
+                                            div { class: "fs-icon-glyph",
+                                                Icon { kind: kind_icon(&entry.kind, entry.is_dir), size: 34 }
+                                            }
+                                            div { class: "fs-icon-name", "{entry.name}" }
+                                            if !size_txt.is_empty() {
+                                                div { class: "fs-icon-size", "{size_txt}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+            if is_loading_more {
+                div { class: "fs-load-more", "Loading more items…" }
+            }
+        }
+
+        // Status bar
+        div { class: "fs-status-bar",
+            span {
+                if is_loading {
+                    "Loading…"
+                } else if loaded < total_now {
+                    "{loaded} of {total_now} items"
+                } else {
+                    "{total_now} item(s)"
+                }
+            }
+            if selected_count > 0 {
+                span { class: "fs-status-sep", "·" }
+                span { "{selected_count} selected ({format_bytes(selected_bytes)})" }
+            }
+            span { class: "fs-status-spacer" }
+            if let Some(cursor) = next_cursor_now {
+                button {
+                    class: "fs-link-btn",
+                    r#type: "button",
+                    disabled: is_loading_more,
+                    onclick: move |_| load_more_cb.call(()),
+                    if is_loading_more { "Loading…" } else { "Load more" }
+                }
+                span { class: "fs-status-hint", "cursor {cursor}" }
+            }
+        }
+    }
+}
+

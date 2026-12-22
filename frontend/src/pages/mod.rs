@@ -21,3 +21,4 @@ pub use transfer::TransferView;
 pub use tutorial::Tutorial;
 pub use vault::Vault;
 pub use watch_party::{MoviePartyView, WatchStream};
+pub(crate) use vault::render_safe_markdown;

@@ -2283,6 +2283,431 @@ impl ApiClient {
         }
         Ok(())
     }
+
+    // ---- File Manager (Phase A) ----
+
+    pub fn fs_raw_url(&self, path: &str) -> String {
+        self.url(&format!(
+            "/api/fs/raw?path={}",
+            encode_uri_component(path)
+        ))
+    }
+
+    pub fn fs_download_url(&self, path: &str) -> String {
+        self.fs_raw_url(path)
+    }
+
+    pub async fn fs_fetch_bytes(&self, path: &str) -> Result<Vec<u8>, String> {
+        let resp = self
+            .client
+            .get(self.fs_raw_url(path))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(fs_error_detail(resp).await);
+        }
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| format!("Read error: {e}"))?;
+        Ok(bytes.to_vec())
+    }
+
+    pub async fn fs_roots(&self) -> Result<FsRootsResponse, String> {
+        let resp = self
+            .client
+            .get(self.url("/api/fs/roots"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_list(
+        &self,
+        path: &str,
+        sort: &str,
+        order: &str,
+        show_hidden: bool,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<FsListResponse, String> {
+        let mut url = format!(
+            "/api/fs/list?path={}&sort={}&order={}&show_hidden={}&limit={}",
+            encode_uri_component(path),
+            encode_uri_component(sort),
+            encode_uri_component(order),
+            if show_hidden { "true" } else { "false" },
+            limit
+        );
+        if let Some(c) = cursor {
+            url.push_str(&format!("&cursor={}", encode_uri_component(c)));
+        }
+        let resp = self
+            .client
+            .get(self.url(&url))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_stat(&self, path: &str, recursive: bool) -> Result<FsStatResponse, String> {
+        let url = format!(
+            "/api/fs/stat?path={}&recursive={}",
+            encode_uri_component(path),
+            if recursive { "true" } else { "false" }
+        );
+        let resp = self
+            .client
+            .get(self.url(&url))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_mkdir(&self, parent: &str, name: &str) -> Result<FsOpResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/fs/mkdir"))
+            .json(&serde_json::json!({ "parent": parent, "name": name }))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_rename(&self, path: &str, new_name: &str) -> Result<FsOpResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/fs/rename"))
+            .json(&serde_json::json!({ "path": path, "new_name": new_name }))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_copy(&self, sources: &[String], dest: &str) -> Result<FsOpResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/fs/copy"))
+            .json(&serde_json::json!({ "sources": sources, "dest": dest }))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_move(&self, sources: &[String], dest: &str) -> Result<FsOpResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/fs/move"))
+            .json(&serde_json::json!({ "sources": sources, "dest": dest }))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_delete(&self, paths: &[String], trash: bool) -> Result<FsOpResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/fs/delete"))
+            .json(&serde_json::json!({ "paths": paths, "trash": trash }))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_journal(&self) -> Result<FsJournalInfo, String> {
+        let resp = self
+            .client
+            .get(self.url("/api/fs/journal"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_undo(&self) -> Result<FsOpResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/fs/undo"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_redo(&self) -> Result<FsOpResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/fs/redo"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_text(&self, path: &str, max_bytes: usize) -> Result<FsTextResponse, String> {
+        let url = format!(
+            "/api/fs/text?path={}&max_bytes={}",
+            encode_uri_component(path),
+            max_bytes
+        );
+        let resp = self
+            .client
+            .get(self.url(&url))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_open_local_media(
+        &self,
+        path: &str,
+    ) -> Result<FsOpenLocalMediaResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/media/open-local-file"))
+            .json(&serde_json::json!({ "path": path }))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    // ---- File Manager (Phase B): job queue, batch rename & shelf ----
+
+    pub async fn fs_jobs_list(&self) -> Result<FsJobsResponse, String> {
+        let resp = self
+            .client
+            .get(self.url("/api/fs/jobs"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_job_submit(
+        &self,
+        kind: &str,
+        sources: &[String],
+        dest: Option<&str>,
+        trash: bool,
+        conflict_policy: &str,
+    ) -> Result<FsJob, String> {
+        let url = format!("/api/fs/jobs/{}", kind);
+        let resp = self
+            .client
+            .post(self.url(&url))
+            .json(&serde_json::json!({
+                "sources": sources,
+                "dest": dest,
+                "trash": trash,
+                "conflict_policy": conflict_policy,
+            }))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_job_pause(&self, job_id: &str) -> Result<FsJob, String> {
+        self.fs_job_action(job_id, "pause").await
+    }
+
+    pub async fn fs_job_resume(&self, job_id: &str) -> Result<FsJob, String> {
+        self.fs_job_action(job_id, "resume").await
+    }
+
+    pub async fn fs_job_cancel(&self, job_id: &str) -> Result<FsJob, String> {
+        self.fs_job_action(job_id, "cancel").await
+    }
+
+    async fn fs_job_action(&self, job_id: &str, action: &str) -> Result<FsJob, String> {
+        let url = format!(
+            "/api/fs/jobs/{}/{}",
+            encode_uri_component(job_id),
+            action
+        );
+        let resp = self
+            .client
+            .post(self.url(&url))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_job_resolve(
+        &self,
+        job_id: &str,
+        action: &str,
+        apply_to_all: bool,
+    ) -> Result<FsJob, String> {
+        let url = format!("/api/fs/jobs/{}/resolve", encode_uri_component(job_id));
+        let resp = self
+            .client
+            .post(self.url(&url))
+            .json(&serde_json::json!({ "action": action, "apply_to_all": apply_to_all }))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_batch_rename(
+        &self,
+        req: &FsBatchRenameRequest,
+    ) -> Result<FsBatchRenameResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/fs/batch-rename"))
+            .json(req)
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_shelf_list(&self) -> Result<FsShelfResponse, String> {
+        let resp = self
+            .client
+            .get(self.url("/api/fs/shelf"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_shelf_add(&self, paths: &[String]) -> Result<FsShelfResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/fs/shelf/add"))
+            .json(&serde_json::json!({ "paths": paths }))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_shelf_remove(&self, paths: &[String]) -> Result<FsShelfResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/fs/shelf/remove"))
+            .json(&serde_json::json!({ "paths": paths }))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_shelf_clear(&self) -> Result<FsShelfResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/fs/shelf/clear"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_shelf_copy(
+        &self,
+        dest: &str,
+        conflict_policy: &str,
+    ) -> Result<FsJob, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/fs/shelf/copy"))
+            .json(&serde_json::json!({ "dest": dest, "conflict_policy": conflict_policy }))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_shelf_move(
+        &self,
+        dest: &str,
+        conflict_policy: &str,
+    ) -> Result<FsJob, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/fs/shelf/move"))
+            .json(&serde_json::json!({ "dest": dest, "conflict_policy": conflict_policy }))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_shelf_zip(&self, dest: &str, name: &str) -> Result<FsZipResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/fs/shelf/zip"))
+            .json(&serde_json::json!({ "dest": dest, "name": name }))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_shelf_convert(
+        &self,
+        target_format: Option<&str>,
+    ) -> Result<FsShelfConvertResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/fs/shelf/convert"))
+            .json(&serde_json::json!({ "target_format": target_format }))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_shelf_transfer(&self) -> Result<FsShelfTransferResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/fs/shelf/transfer"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+}
+
+async fn fs_error_detail(resp: reqwest::Response) -> String {
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| {
+            v.get("detail")
+                .and_then(|d| d.as_str())
+                .map(|s| s.to_string())
+        })
+        .unwrap_or_else(|| format!("HTTP error: {status}"))
+}
+
+async fn fs_parse_json<T: serde::de::DeserializeOwned>(
+    resp: reqwest::Response,
+) -> Result<T, String> {
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(fs_error_detail(resp).await);
+    }
+    resp.json::<T>()
+        .await
+        .map_err(|e| format!("JSON parse error: {e}"))
 }
 
 /// Percent-encode a URI path segment or query value (RFC 3986 unreserved set).

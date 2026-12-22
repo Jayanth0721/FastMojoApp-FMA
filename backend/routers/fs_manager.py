@@ -1,0 +1,345 @@
+"""Filesystem explorer API (Phase A): roots, listing, stat, mutations, undo/redo, Quick Look helpers."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import Response
+from pydantic import BaseModel
+
+from backend.services import fs_jobs, fs_manager
+from backend.services.storage_db import get_settings
+
+router = APIRouter()
+
+
+class MkdirRequest(BaseModel):
+    parent: str
+    name: str
+
+
+class RenameRequest(BaseModel):
+    path: str
+    new_name: str
+
+
+class CopyMoveRequest(BaseModel):
+    sources: list[str]
+    dest: str
+
+
+class DeleteRequest(BaseModel):
+    paths: list[str]
+    trash: bool = True
+
+
+def _is_remote_locked(request: Request) -> bool:
+    if os.environ.get("FASTMOJO_DESKTOP_LAN_LOCK") != "1":
+        return False
+    if get_settings().get("lan_full_access", False):
+        return False
+    client_host = request.client.host if request.client else ""
+    return client_host not in ("127.0.0.1", "::1", "localhost", "testclient", "")
+
+
+def _require_local(request: Request) -> None:
+    if _is_remote_locked(request):
+        raise HTTPException(
+            status_code=403,
+            detail="Local file manager is only accessible on this device.",
+        )
+
+
+async def _run_bounded(func, *args, **kwargs):
+    """Run blocking filesystem work off the event loop with a short timeout."""
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(func, *args, **kwargs),
+            timeout=fs_manager.FS_OP_TIMEOUT_SEC,
+        )
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(
+            status_code=504,
+            detail="Filesystem operation timed out (path may be offline or unreachable)",
+        ) from exc
+
+
+@router.get("/api/fs/roots")
+def fs_roots(request: Request) -> dict[str, Any]:
+    _require_local(request)
+    return fs_manager.list_roots()
+
+
+@router.get("/api/fs/list")
+async def fs_list(
+    request: Request,
+    path: str,
+    sort: str = "name",
+    order: str = "asc",
+    show_hidden: bool = False,
+    cursor: str | None = None,
+    limit: int = fs_manager.DEFAULT_LIST_LIMIT,
+) -> dict[str, Any]:
+    _require_local(request)
+    return await _run_bounded(
+        fs_manager.list_directory,
+        path,
+        sort=sort,
+        order=order,
+        show_hidden=show_hidden,
+        cursor=cursor,
+        limit=limit,
+    )
+
+
+@router.get("/api/fs/stat")
+async def fs_stat(request: Request, path: str, recursive: bool = False) -> dict[str, Any]:
+    _require_local(request)
+    return await _run_bounded(fs_manager.stat_path, path, recursive=recursive)
+
+
+@router.post("/api/fs/mkdir")
+async def fs_mkdir(request: Request, payload: MkdirRequest) -> dict[str, Any]:
+    _require_local(request)
+    return await asyncio.to_thread(fs_manager.make_directory, payload.parent, payload.name)
+
+
+@router.post("/api/fs/rename")
+async def fs_rename(request: Request, payload: RenameRequest) -> dict[str, Any]:
+    _require_local(request)
+    return await asyncio.to_thread(fs_manager.rename_path, payload.path, payload.new_name)
+
+
+@router.post("/api/fs/copy")
+async def fs_copy(request: Request, payload: CopyMoveRequest) -> dict[str, Any]:
+    _require_local(request)
+    return await asyncio.to_thread(fs_manager.copy_paths, payload.sources, payload.dest)
+
+
+@router.post("/api/fs/move")
+async def fs_move(request: Request, payload: CopyMoveRequest) -> dict[str, Any]:
+    _require_local(request)
+    return await asyncio.to_thread(fs_manager.move_paths, payload.sources, payload.dest)
+
+
+@router.post("/api/fs/delete")
+async def fs_delete(request: Request, payload: DeleteRequest) -> dict[str, Any]:
+    _require_local(request)
+    return await asyncio.to_thread(fs_manager.delete_paths, payload.paths, payload.trash)
+
+
+@router.get("/api/fs/journal")
+def fs_journal(request: Request) -> dict[str, Any]:
+    _require_local(request)
+    return fs_manager.journal_state()
+
+
+@router.post("/api/fs/undo")
+async def fs_undo(request: Request) -> dict[str, Any]:
+    _require_local(request)
+    return await asyncio.to_thread(fs_manager.undo_last)
+
+
+@router.post("/api/fs/redo")
+async def fs_redo(request: Request) -> dict[str, Any]:
+    _require_local(request)
+    return await asyncio.to_thread(fs_manager.redo_last)
+
+
+@router.get("/api/fs/raw")
+def fs_raw(request: Request, path: str) -> Response:
+    _require_local(request)
+    return fs_manager.build_raw_file_response(path, request)
+
+
+@router.get("/api/fs/text")
+async def fs_text(request: Request, path: str, max_bytes: int = fs_manager.MAX_TEXT_PREVIEW_BYTES) -> dict[str, Any]:
+    _require_local(request)
+    return await _run_bounded(fs_manager.read_text_preview, path, max_bytes=max_bytes)
+
+
+# ---------------------------------------------------------------------------
+# Phase B: background jobs, batch rename and File Shelf
+# ---------------------------------------------------------------------------
+
+
+class JobRequest(BaseModel):
+    sources: list[str]
+    dest: str | None = None
+    trash: bool = True
+    conflict_policy: str = "ask"
+
+
+class ConflictResolveRequest(BaseModel):
+    action: str
+    apply_to_all: bool = False
+
+
+class BatchRenameRequest(BaseModel):
+    paths: list[str]
+    pattern: str = "{name}"
+    find: str = ""
+    replace: str = ""
+    use_regex: bool = False
+    case: str = "none"
+    start: int = 1
+    step: int = 1
+    dry_run: bool = True
+    date: str | None = None
+
+
+class ShelfPathsRequest(BaseModel):
+    paths: list[str]
+
+
+class ShelfDestRequest(BaseModel):
+    dest: str
+    conflict_policy: str = "ask"
+
+
+class ShelfZipRequest(BaseModel):
+    dest: str
+    name: str = ""
+
+
+class ShelfConvertRequest(BaseModel):
+    target_format: str | None = None
+
+
+@router.post("/api/fs/jobs/copy")
+async def fs_jobs_copy(request: Request, payload: JobRequest) -> dict[str, Any]:
+    _require_local(request)
+    return await asyncio.to_thread(
+        fs_jobs.submit_job, "copy", payload.sources, payload.dest, True, payload.conflict_policy
+    )
+
+
+@router.post("/api/fs/jobs/move")
+async def fs_jobs_move(request: Request, payload: JobRequest) -> dict[str, Any]:
+    _require_local(request)
+    return await asyncio.to_thread(
+        fs_jobs.submit_job, "move", payload.sources, payload.dest, True, payload.conflict_policy
+    )
+
+
+@router.post("/api/fs/jobs/delete")
+async def fs_jobs_delete(request: Request, payload: JobRequest) -> dict[str, Any]:
+    _require_local(request)
+    return await asyncio.to_thread(
+        fs_jobs.submit_job, "delete", payload.sources, None, payload.trash, "ask"
+    )
+
+
+@router.get("/api/fs/jobs")
+def fs_jobs_list(request: Request) -> dict[str, Any]:
+    _require_local(request)
+    return fs_jobs.list_jobs()
+
+
+@router.get("/api/fs/jobs/{job_id}")
+def fs_jobs_get(request: Request, job_id: str) -> dict[str, Any]:
+    _require_local(request)
+    return fs_jobs.get_job(job_id)
+
+
+@router.post("/api/fs/jobs/{job_id}/pause")
+def fs_jobs_pause(request: Request, job_id: str) -> dict[str, Any]:
+    _require_local(request)
+    return fs_jobs.pause_job(job_id)
+
+
+@router.post("/api/fs/jobs/{job_id}/resume")
+def fs_jobs_resume(request: Request, job_id: str) -> dict[str, Any]:
+    _require_local(request)
+    return fs_jobs.resume_job(job_id)
+
+
+@router.post("/api/fs/jobs/{job_id}/cancel")
+def fs_jobs_cancel(request: Request, job_id: str) -> dict[str, Any]:
+    _require_local(request)
+    return fs_jobs.cancel_job(job_id)
+
+
+@router.post("/api/fs/jobs/{job_id}/resolve")
+def fs_jobs_resolve(request: Request, job_id: str, payload: ConflictResolveRequest) -> dict[str, Any]:
+    _require_local(request)
+    return fs_jobs.resolve_job_conflict(job_id, payload.action, payload.apply_to_all)
+
+
+@router.post("/api/fs/batch-rename")
+async def fs_batch_rename(request: Request, payload: BatchRenameRequest) -> dict[str, Any]:
+    _require_local(request)
+    return await asyncio.to_thread(
+        fs_manager.batch_rename,
+        payload.paths,
+        payload.pattern,
+        payload.find,
+        payload.replace,
+        payload.use_regex,
+        payload.case,
+        payload.start,
+        payload.step,
+        payload.dry_run,
+        payload.date,
+    )
+
+
+@router.get("/api/fs/shelf")
+def fs_shelf_list(request: Request) -> dict[str, Any]:
+    _require_local(request)
+    return fs_jobs.shelf_list()
+
+
+@router.post("/api/fs/shelf/add")
+def fs_shelf_add(request: Request, payload: ShelfPathsRequest) -> dict[str, Any]:
+    _require_local(request)
+    return fs_jobs.shelf_add(payload.paths)
+
+
+@router.post("/api/fs/shelf/remove")
+def fs_shelf_remove(request: Request, payload: ShelfPathsRequest) -> dict[str, Any]:
+    _require_local(request)
+    return fs_jobs.shelf_remove(payload.paths)
+
+
+@router.post("/api/fs/shelf/clear")
+def fs_shelf_clear(request: Request) -> dict[str, Any]:
+    _require_local(request)
+    return fs_jobs.shelf_clear()
+
+
+@router.post("/api/fs/shelf/copy")
+async def fs_shelf_copy(request: Request, payload: ShelfDestRequest) -> dict[str, Any]:
+    _require_local(request)
+    return await asyncio.to_thread(
+        fs_jobs.submit_job, "copy", fs_jobs.shelf_paths(), payload.dest, True, payload.conflict_policy
+    )
+
+
+@router.post("/api/fs/shelf/move")
+async def fs_shelf_move(request: Request, payload: ShelfDestRequest) -> dict[str, Any]:
+    _require_local(request)
+    return await asyncio.to_thread(
+        fs_jobs.submit_job, "move", fs_jobs.shelf_paths(), payload.dest, True, payload.conflict_policy
+    )
+
+
+@router.post("/api/fs/shelf/zip")
+async def fs_shelf_zip(request: Request, payload: ShelfZipRequest) -> dict[str, Any]:
+    _require_local(request)
+    return await asyncio.to_thread(fs_jobs.shelf_zip, payload.dest, payload.name)
+
+
+@router.post("/api/fs/shelf/convert")
+async def fs_shelf_convert(request: Request, payload: ShelfConvertRequest) -> dict[str, Any]:
+    _require_local(request)
+    return await asyncio.to_thread(fs_jobs.shelf_convert, payload.target_format)
+
+
+@router.post("/api/fs/shelf/transfer")
+def fs_shelf_transfer(request: Request) -> dict[str, Any]:
+    _require_local(request)
+    return fs_jobs.shelf_transfer(request.headers.get("host", ""))

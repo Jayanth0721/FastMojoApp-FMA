@@ -2103,7 +2103,7 @@ pub async fn get_local_media_subtitles(
     }
 }
 
-async fn serve_path_with_ranges(
+pub(crate) async fn serve_path_with_ranges(
     serve_path: &Path,
     media_type: &str,
     headers: &HeaderMap,

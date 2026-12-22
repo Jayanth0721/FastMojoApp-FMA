@@ -1092,3 +1092,375 @@ pub struct TransferFilesResponse {
     #[serde(default)]
     pub files: Vec<TransferFileEntry>,
 }
+
+// ---------------------------------------------------------------------------
+// File Manager (Phase A) filesystem explorer types
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsRoot {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub total_bytes: Option<u64>,
+    #[serde(default)]
+    pub free_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsRootsResponse {
+    #[serde(default)]
+    pub roots: Vec<FsRoot>,
+    #[serde(default)]
+    pub home: String,
+    #[serde(default)]
+    pub default_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsEntry {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub is_dir: bool,
+    #[serde(default)]
+    pub is_symlink: bool,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub modified_ms: u64,
+    #[serde(default)]
+    pub created_ms: u64,
+    #[serde(default)]
+    pub ext: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub readonly: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsListResponse {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub entries: Vec<FsEntry>,
+    #[serde(default)]
+    pub total: usize,
+    #[serde(default)]
+    pub next_cursor: Option<String>,
+    #[serde(default)]
+    pub sort: String,
+    #[serde(default)]
+    pub order: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsStatResponse {
+    #[serde(flatten)]
+    pub entry: FsEntry,
+    #[serde(default)]
+    pub child_count: u64,
+    #[serde(default)]
+    pub recursive_size: bool,
+    #[serde(default)]
+    pub accessed_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsJournalInfo {
+    #[serde(default)]
+    pub can_undo: bool,
+    #[serde(default)]
+    pub can_redo: bool,
+    #[serde(default)]
+    pub undo_count: usize,
+    #[serde(default)]
+    pub redo_count: usize,
+    #[serde(default)]
+    pub undo_label: Option<String>,
+    #[serde(default)]
+    pub redo_label: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsOpResponse {
+    #[serde(default)]
+    pub success: bool,
+    #[serde(default)]
+    pub count: usize,
+    #[serde(default)]
+    pub trashed: Option<bool>,
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(flatten)]
+    pub journal: FsJournalInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsTextResponse {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub binary: bool,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub mime: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsOpenLocalMediaResponse {
+    #[serde(default)]
+    pub success: bool,
+    #[serde(default)]
+    pub item: Option<LocalFolderItem>,
+}
+
+// ---------------------------------------------------------------------------
+// File Manager (Phase B) job queue, batch rename & shelf types
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsJobConflict {
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub dest: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub is_dir: bool,
+    #[serde(default)]
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsJob {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub sources: Vec<String>,
+    #[serde(default)]
+    pub dest: Option<String>,
+    #[serde(default)]
+    pub trash: bool,
+    #[serde(default)]
+    pub conflict_policy: String,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub done_bytes: u64,
+    #[serde(default)]
+    pub total_items: usize,
+    #[serde(default)]
+    pub done_items: usize,
+    #[serde(default)]
+    pub skipped: usize,
+    #[serde(default)]
+    pub percent: f64,
+    #[serde(default)]
+    pub speed_bps: f64,
+    #[serde(default)]
+    pub eta_sec: u64,
+    #[serde(default)]
+    pub current_items: Vec<String>,
+    #[serde(default)]
+    pub pending_conflict: Option<FsJobConflict>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub created_at: f64,
+    #[serde(default)]
+    pub started_at: Option<f64>,
+    #[serde(default)]
+    pub finished_at: Option<f64>,
+    #[serde(default)]
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsJobsResponse {
+    #[serde(default)]
+    pub jobs: Vec<FsJob>,
+    #[serde(default)]
+    pub active_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsBatchRenameRequest {
+    pub paths: Vec<String>,
+    pub pattern: String,
+    pub find: String,
+    pub replace: String,
+    pub use_regex: bool,
+    pub case: String,
+    pub start: i64,
+    pub step: i64,
+    pub dry_run: bool,
+    pub date: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsBatchRenameItem {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub parent: String,
+    #[serde(default)]
+    pub old_name: String,
+    #[serde(default)]
+    pub new_name: String,
+    #[serde(default)]
+    pub new_path: String,
+    #[serde(default)]
+    pub is_dir: bool,
+    #[serde(default)]
+    pub changed: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsBatchRenameResponse {
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub pattern: String,
+    #[serde(default)]
+    pub date: String,
+    #[serde(default)]
+    pub items: Vec<FsBatchRenameItem>,
+    #[serde(default)]
+    pub changed_count: usize,
+    #[serde(default)]
+    pub error_count: usize,
+    #[serde(default)]
+    pub can_apply: bool,
+    #[serde(default)]
+    pub success: Option<bool>,
+    #[serde(default)]
+    pub renamed: Option<usize>,
+    #[serde(flatten)]
+    pub journal: FsJournalInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsShelfItem {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub exists: bool,
+    #[serde(default)]
+    pub is_dir: bool,
+    #[serde(default)]
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsShelfResponse {
+    #[serde(default)]
+    pub items: Vec<FsShelfItem>,
+    #[serde(default)]
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsZipResponse {
+    #[serde(default)]
+    pub success: bool,
+    #[serde(default)]
+    pub archive: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub entries: usize,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(flatten)]
+    pub journal: FsJournalInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsShelfConvertItem {
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub success: bool,
+    #[serde(default)]
+    pub filename: Option<String>,
+    #[serde(default)]
+    pub direction: Option<String>,
+    #[serde(default)]
+    pub size: Option<u64>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsShelfConvertResponse {
+    #[serde(default)]
+    pub success: bool,
+    #[serde(default)]
+    pub converted: usize,
+    #[serde(default)]
+    pub failed: usize,
+    #[serde(default)]
+    pub results: Vec<FsShelfConvertItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsShelfTransferResponse {
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub pin: String,
+    #[serde(default)]
+    pub session_token: String,
+    #[serde(default)]
+    pub lan_ip: String,
+    #[serde(default)]
+    pub expires_at: i64,
+    #[serde(default)]
+    pub expires_in_sec: i64,
+    #[serde(default)]
+    pub join_url: String,
+    #[serde(default)]
+    pub qr_svg: String,
+    #[serde(default)]
+    pub files: Vec<TransferFileEntry>,
+    #[serde(default)]
+    pub staged: Vec<String>,
+}

@@ -2063,7 +2063,7 @@ fn compute_backlinks(current_path: &str, notes: &[FlatNote]) -> Vec<FlatNote> {
 }
 
 /// Convert Markdown to sanitized HTML (escaping raw HTML blocks/tags) and highlight [[wikilinks]].
-fn render_safe_markdown(markdown: &str) -> String {
+pub(crate) fn render_safe_markdown(markdown: &str) -> String {
     let parser = Parser::new_ext(markdown, Options::all()).map(|event| match event {
         Event::Html(raw) | Event::InlineHtml(raw) => Event::Text(raw),
         other => other,

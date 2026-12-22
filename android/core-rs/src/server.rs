@@ -13,7 +13,7 @@ use serde_json::json;
 use tokio_util::io::ReaderStream;
 
 use crate::config::safe_resolve;
-use crate::{cloud, convert_docs_media, media, party, pdf_core, pdf_edit, transfer, vault};
+use crate::{cloud, convert_docs_media, fs_jobs, fs_manager, media, party, pdf_core, pdf_edit, transfer, vault};
 use crate::system::{self, AppState};
 
 /// Restricts non-loopback LAN clients (and requests without peer address) to stream/watch/party/asset routes.
@@ -346,6 +346,40 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/pdf/cert/inspect", post(pdf_edit::pdf_cert_inspect).layer(DefaultBodyLimit::disable()))
         .route("/api/pdf/standards", post(pdf_edit::pdf_standards).layer(DefaultBodyLimit::disable()))
         .route("/api/pdf/guided-pipeline", post(pdf_edit::pdf_guided_pipeline).layer(DefaultBodyLimit::disable()))
+        // Phase A File Manager routes (local-only via lan_privacy_guard)
+        .route("/api/fs/roots", get(fs_manager::fs_roots))
+        .route("/api/fs/list", get(fs_manager::fs_list))
+        .route("/api/fs/stat", get(fs_manager::fs_stat))
+        .route("/api/fs/mkdir", post(fs_manager::fs_mkdir))
+        .route("/api/fs/rename", post(fs_manager::fs_rename))
+        .route("/api/fs/copy", post(fs_manager::fs_copy))
+        .route("/api/fs/move", post(fs_manager::fs_move))
+        .route("/api/fs/delete", post(fs_manager::fs_delete))
+        .route("/api/fs/journal", get(fs_manager::fs_journal))
+        .route("/api/fs/undo", post(fs_manager::fs_undo))
+        .route("/api/fs/redo", post(fs_manager::fs_redo))
+        .route("/api/fs/raw", get(fs_manager::fs_raw))
+        .route("/api/fs/text", get(fs_manager::fs_text))
+        // Phase B File Manager routes (local-only via lan_privacy_guard)
+        .route("/api/fs/jobs/copy", post(fs_jobs::fs_jobs_copy))
+        .route("/api/fs/jobs/move", post(fs_jobs::fs_jobs_move))
+        .route("/api/fs/jobs/delete", post(fs_jobs::fs_jobs_delete))
+        .route("/api/fs/jobs", get(fs_jobs::fs_jobs_list))
+        .route("/api/fs/jobs/{job_id}", get(fs_jobs::fs_jobs_get))
+        .route("/api/fs/jobs/{job_id}/pause", post(fs_jobs::fs_jobs_pause))
+        .route("/api/fs/jobs/{job_id}/resume", post(fs_jobs::fs_jobs_resume))
+        .route("/api/fs/jobs/{job_id}/cancel", post(fs_jobs::fs_jobs_cancel))
+        .route("/api/fs/jobs/{job_id}/resolve", post(fs_jobs::fs_jobs_resolve))
+        .route("/api/fs/batch-rename", post(fs_jobs::fs_batch_rename))
+        .route("/api/fs/shelf", get(fs_jobs::fs_shelf_list))
+        .route("/api/fs/shelf/add", post(fs_jobs::fs_shelf_add))
+        .route("/api/fs/shelf/remove", post(fs_jobs::fs_shelf_remove))
+        .route("/api/fs/shelf/clear", post(fs_jobs::fs_shelf_clear))
+        .route("/api/fs/shelf/copy", post(fs_jobs::fs_shelf_copy))
+        .route("/api/fs/shelf/move", post(fs_jobs::fs_shelf_move))
+        .route("/api/fs/shelf/zip", post(fs_jobs::fs_shelf_zip))
+        .route("/api/fs/shelf/convert", post(fs_jobs::fs_shelf_convert))
+        .route("/api/fs/shelf/transfer", post(fs_jobs::fs_shelf_transfer))
         .fallback(spa_or_404)
         .layer(middleware::from_fn_with_state(state.clone(), lan_privacy_guard))
         .with_state(state)

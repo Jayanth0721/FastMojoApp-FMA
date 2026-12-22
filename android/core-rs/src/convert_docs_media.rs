@@ -1724,7 +1724,7 @@ pub struct ConvertRequestParams {
     pub bitrate: Option<String>,
 }
 
-fn convert_document_sync(
+pub(crate) fn convert_document_sync(
     params: ConvertRequestParams,
     converted_dir: &Path,
     config_home: &Path,

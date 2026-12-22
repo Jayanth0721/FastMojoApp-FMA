@@ -1,0 +1,1538 @@
+//! Filesystem explorer core (Phase A) matching the desktop FastAPI `/api/fs/*` surface:
+//! roots, paginated listing, stat, mkdir/rename/copy/move/delete, undo/redo journal, raw streaming
+//! and bounded text previews for Quick Look.
+
+use std::cmp::Ordering as CmpOrdering;
+use std::collections::HashSet;
+use std::fs;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::extract::{Query, Request, State};
+use axum::http::{StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::system::AppState;
+
+pub const MAX_LIST_LIMIT: usize = 2000;
+pub const DEFAULT_LIST_LIMIT: usize = 500;
+const JOURNAL_LIMIT: usize = 100;
+const MAX_TEXT_PREVIEW_BYTES: usize = 256 * 1024;
+const MAX_FOLDER_SIZE_ENTRIES: usize = 50_000;
+
+const VIDEO_EXTENSIONS: &[&str] = &["mp4", "avi", "mkv", "mov", "webm", "flv", "wmv", "m4v", "ts", "mts", "m2ts", "3gp"];
+const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac", "wma", "opus", "aiff", "amr"];
+const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "tiff", "tif", "heic", "avif", "ico"];
+const ARCHIVE_EXTENSIONS: &[&str] = &["zip", "7z", "rar", "tar", "gz", "bz2", "xz", "tgz", "iso"];
+
+fn json_error(status: StatusCode, detail: &str) -> Response {
+    (status, Json(json!({ "detail": detail }))).into_response()
+}
+
+// ---------------------------------------------------------------------------
+// Path / name validation
+// ---------------------------------------------------------------------------
+
+/// Validates and normalizes an absolute user-supplied filesystem path.
+/// Rejects empty paths, null bytes, relative paths and explicit `..` traversal segments.
+pub fn validate_fs_path(raw: &str) -> Result<PathBuf, StatusCode> {
+    if raw.contains('\0') {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let text = raw.trim().trim_matches('"').trim();
+    if text.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let candidate = PathBuf::from(text);
+    if !candidate.is_absolute() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if candidate
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(candidate)
+}
+
+/// Validates a single new file/folder name (no separators, traversal, or Windows reserved names).
+pub fn validate_entry_name(raw: &str) -> Result<String, StatusCode> {
+    if raw.contains('\0') {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let name = raw.trim();
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\') {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if cfg!(windows) {
+        if name.ends_with('.') || name.ends_with(' ') {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        if name
+            .chars()
+            .any(|ch| matches!(ch, '<' | '>' | ':' | '"' | '|' | '?' | '*') || (ch as u32) < 32)
+        {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+        let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+                && stem.len() == 4
+                && stem.as_bytes()[3].is_ascii_digit()
+                && stem.as_bytes()[3] != b'0');
+        if reserved {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+    }
+    Ok(name.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Entry metadata
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize)]
+pub struct FsEntry {
+    pub id: String,
+    pub path: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub is_symlink: bool,
+    pub size: u64,
+    pub modified_ms: u64,
+    pub created_ms: u64,
+    pub ext: String,
+    pub kind: String,
+    pub mime: String,
+    pub hidden: bool,
+    pub readonly: bool,
+}
+
+fn entry_kind(name: &str, is_dir: bool) -> &'static str {
+    if is_dir {
+        return "folder";
+    }
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if VIDEO_EXTENSIONS.contains(&ext.as_str()) {
+        "video"
+    } else if AUDIO_EXTENSIONS.contains(&ext.as_str()) {
+        "audio"
+    } else if IMAGE_EXTENSIONS.contains(&ext.as_str()) {
+        "image"
+    } else if ext == "pdf" {
+        "pdf"
+    } else if matches!(ext.as_str(), "md" | "markdown" | "txt") {
+        "text"
+    } else if ARCHIVE_EXTENSIONS.contains(&ext.as_str()) {
+        "archive"
+    } else {
+        "file"
+    }
+}
+
+fn mime_for(path: &Path, is_dir: bool) -> &'static str {
+    if is_dir {
+        return "inode/directory";
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match ext.as_str() {
+        "pdf" => "application/pdf",
+        "md" | "markdown" => "text/markdown",
+        "txt" | "log" | "rs" | "py" | "toml" | "yaml" | "yml" | "ini" => "text/plain",
+        "json" => "application/json",
+        "html" | "htm" => "text/html",
+        "css" => "text/css",
+        "js" => "text/javascript",
+        "zip" => "application/zip",
+        "7z" => "application/x-7z-compressed",
+        "rar" => "application/vnd.rar",
+        "tar" | "gz" | "tgz" | "xz" | "bz2" => "application/x-tar",
+        _ => crate::media::media_mime_type(path),
+    }
+}
+
+fn ms_from_time(t: Result<SystemTime, std::io::Error>) -> u64 {
+    t.ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn is_hidden_name(name: &str, meta: Option<&fs::Metadata>) -> bool {
+    if name.starts_with('.') {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if let Some(m) = meta {
+            let attrs = m.file_attributes();
+            if attrs & 0x2 != 0 || attrs & 0x4 != 0 {
+                return true;
+            }
+        }
+    }
+    let _ = meta;
+    false
+}
+
+fn entry_from_meta(path: &Path, meta: Option<&fs::Metadata>, is_dir: bool, is_symlink: bool) -> FsEntry {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| path.to_string_lossy().to_string());
+    let ext = if is_dir {
+        String::new()
+    } else {
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default()
+    };
+    let size = if is_dir {
+        0
+    } else {
+        meta.map(|m| m.len()).unwrap_or(0)
+    };
+    FsEntry {
+        id: path.to_string_lossy().to_string(),
+        path: path.to_string_lossy().to_string(),
+        name: name.clone(),
+        is_dir,
+        is_symlink,
+        size,
+        modified_ms: meta.map(|m| ms_from_time(m.modified())).unwrap_or(0),
+        created_ms: meta.map(|m| ms_from_time(m.created())).unwrap_or(0),
+        ext,
+        kind: entry_kind(&name, is_dir).to_string(),
+        mime: mime_for(path, is_dir).to_string(),
+        hidden: is_hidden_name(&name, meta),
+        readonly: meta.map(|m| m.permissions().readonly()).unwrap_or(false),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Listing / stat
+// ---------------------------------------------------------------------------
+
+fn cmp_entries(a: &FsEntry, b: &FsEntry, sort: &str) -> CmpOrdering {
+    match sort {
+        "size" => a.size.cmp(&b.size),
+        "modified" => a.modified_ms.cmp(&b.modified_ms),
+        "type" | "kind" => a
+            .ext
+            .cmp(&b.ext)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+        _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+    }
+}
+
+/// Synchronous directory listing used by `GET /api/fs/list`.
+pub fn list_directory_sync(
+    raw_path: &str,
+    sort: &str,
+    order: &str,
+    show_hidden: bool,
+    cursor: Option<&str>,
+    limit: usize,
+) -> Result<Value, (StatusCode, String)> {
+    let path = validate_fs_path(raw_path).map_err(|s| (s, "Invalid path".to_string()))?;
+    let meta = fs::metadata(&path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            (StatusCode::NOT_FOUND, "Folder not found".to_string())
+        } else {
+            (StatusCode::SERVICE_UNAVAILABLE, format!("Cannot read folder: {e}"))
+        }
+    })?;
+    if !meta.is_dir() {
+        return Err((StatusCode::BAD_REQUEST, "Path is not a directory".to_string()));
+    }
+    let offset = match cursor {
+        Some(c) if !c.trim().is_empty() => c
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid cursor".to_string()))?,
+        _ => 0,
+    };
+    let limit = limit.clamp(1, MAX_LIST_LIMIT);
+    let sort_key = sort.to_ascii_lowercase();
+    let descending = order.eq_ignore_ascii_case("desc");
+
+    let rd = fs::read_dir(&path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            (StatusCode::FORBIDDEN, "Permission denied".to_string())
+        } else {
+            (StatusCode::SERVICE_UNAVAILABLE, format!("Cannot read folder: {e}"))
+        }
+    })?;
+    let mut folders: Vec<FsEntry> = Vec::new();
+    let mut files: Vec<FsEntry> = Vec::new();
+    for item in rd.flatten() {
+        let entry_path = item.path();
+        let file_type = match item.file_type() {
+            Ok(t) => t,
+            Err(_) => continue,
+        };
+        let is_link = file_type.is_symlink();
+        let is_dir = if is_link {
+            fs::metadata(&entry_path).map(|m| m.is_dir()).unwrap_or(false)
+        } else {
+            file_type.is_dir()
+        };
+        let meta = fs::metadata(&entry_path).ok();
+        let entry = entry_from_meta(&entry_path, meta.as_ref(), is_dir, is_link);
+        if !show_hidden && entry.hidden {
+            continue;
+        }
+        if is_dir {
+            folders.push(entry);
+        } else {
+            files.push(entry);
+        }
+    }
+    folders.sort_by(|a, b| cmp_entries(a, b, &sort_key));
+    files.sort_by(|a, b| cmp_entries(a, b, &sort_key));
+    if descending {
+        folders.reverse();
+        files.reverse();
+    }
+    let mut all: Vec<FsEntry> = folders;
+    all.extend(files);
+    let total = all.len();
+    let page: Vec<FsEntry> = all.into_iter().skip(offset).take(limit).collect();
+    let next_cursor = if offset + limit < total {
+        Value::String((offset + limit).to_string())
+    } else {
+        Value::Null
+    };
+    let parent = path
+        .parent()
+        .filter(|p| *p != path.as_path())
+        .map(|p| p.to_string_lossy().to_string());
+    Ok(json!({
+        "path": path.to_string_lossy().to_string(),
+        "parent": parent,
+        "entries": page,
+        "total": total,
+        "next_cursor": next_cursor,
+        "sort": if sort_key.is_empty() { "name".to_string() } else { sort_key },
+        "order": if descending { "desc" } else { "asc" },
+    }))
+}
+
+fn folder_stats(path: &Path, recursive: bool) -> (u64, u64) {
+    let mut child_count: u64 = 0;
+    let mut total_size: u64 = 0;
+    let mut seen: usize = 0;
+    let mut stack: Vec<PathBuf> = vec![path.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        let is_root = current == path;
+        let Ok(rd) = fs::read_dir(&current) else { continue };
+        for item in rd.flatten() {
+            seen += 1;
+            if seen >= MAX_FOLDER_SIZE_ENTRIES {
+                return (child_count, total_size);
+            }
+            if is_root {
+                child_count += 1;
+            }
+            if !recursive {
+                continue;
+            }
+            let Ok(ft) = item.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                stack.push(item.path());
+            } else if let Ok(m) = item.metadata() {
+                total_size = total_size.saturating_add(m.len());
+            }
+        }
+        if !recursive {
+            break;
+        }
+    }
+    (child_count, total_size)
+}
+
+/// Synchronous stat used by `GET /api/fs/stat`.
+pub fn stat_path_sync(raw_path: &str, recursive: bool) -> Result<Value, (StatusCode, String)> {
+    let path = validate_fs_path(raw_path).map_err(|s| (s, "Invalid path".to_string()))?;
+    let meta = fs::metadata(&path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            (StatusCode::NOT_FOUND, "Path not found".to_string())
+        } else if e.kind() == std::io::ErrorKind::PermissionDenied {
+            (StatusCode::FORBIDDEN, "Permission denied".to_string())
+        } else {
+            (StatusCode::SERVICE_UNAVAILABLE, format!("Cannot stat path: {e}"))
+        }
+    })?;
+    let is_link = fs::symlink_metadata(&path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false);
+    let is_dir = meta.is_dir();
+    let mut entry = entry_from_meta(&path, Some(&meta), is_dir, is_link);
+    let accessed_ms = ms_from_time(meta.accessed());
+    if is_dir {
+        let (child_count, size) = folder_stats(&path, recursive);
+        entry.size = if recursive { size } else { 0 };
+        let mut v = serde_json::to_value(&entry).unwrap_or_else(|_| json!({}));
+        if let Some(obj) = v.as_object_mut() {
+            obj.insert("child_count".into(), json!(child_count));
+            obj.insert("recursive_size".into(), json!(recursive));
+            obj.insert("accessed_ms".into(), json!(accessed_ms));
+        }
+        Ok(v)
+    } else {
+        let mut v = serde_json::to_value(&entry).unwrap_or_else(|_| json!({}));
+        if let Some(obj) = v.as_object_mut() {
+            obj.insert("child_count".into(), json!(0));
+            obj.insert("recursive_size".into(), json!(false));
+            obj.insert("accessed_ms".into(), json!(accessed_ms));
+        }
+        Ok(v)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Journal (undo / redo)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct TrashItem {
+    pub(crate) path: String,
+    pub(crate) stored: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct JournalOp {
+    pub(crate) id: String,
+    pub(crate) kind: String,
+    pub(crate) label: String,
+    #[serde(default)]
+    pub(crate) pairs: Vec<(String, String)>,
+    #[serde(default)]
+    pub(crate) created: Vec<String>,
+    #[serde(default)]
+    pub(crate) items: Vec<TrashItem>,
+    #[serde(default)]
+    pub(crate) undo_trash: Vec<TrashItem>,
+    #[serde(default)]
+    pub(crate) archive: String,
+    #[serde(default)]
+    pub(crate) sources: Vec<String>,
+}
+
+#[derive(Default)]
+struct Journal {
+    undo: Vec<JournalOp>,
+    redo: Vec<JournalOp>,
+}
+
+static JOURNAL: OnceLock<Mutex<Journal>> = OnceLock::new();
+static OP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn journal() -> &'static Mutex<Journal> {
+    JOURNAL.get_or_init(|| Mutex::new(Journal::default()))
+}
+
+fn next_op_id() -> String {
+    let seq = OP_SEQ.fetch_add(1, Ordering::SeqCst);
+    format!("op{seq:08x}")
+}
+
+pub(crate) fn journal_public() -> Value {
+    let guard = journal().lock().unwrap_or_else(|e| e.into_inner());
+    json!({
+        "can_undo": !guard.undo.is_empty(),
+        "can_redo": !guard.redo.is_empty(),
+        "undo_count": guard.undo.len(),
+        "redo_count": guard.redo.len(),
+        "undo_label": guard.undo.last().map(|o| o.label.clone()),
+        "redo_label": guard.redo.last().map(|o| o.label.clone()),
+    })
+}
+
+pub(crate) fn with_journal(mut value: Value) -> Value {
+    let j = journal_public();
+    if let (Some(obj), Some(jobj)) = (value.as_object_mut(), j.as_object()) {
+        for (k, v) in jobj {
+            obj.insert(k.clone(), v.clone());
+        }
+    }
+    value
+}
+
+pub(crate) fn push_journal(op: JournalOp) {
+    let mut guard = journal().lock().unwrap_or_else(|e| e.into_inner());
+    guard.undo.push(op);
+    if guard.undo.len() > JOURNAL_LIMIT {
+        let excess = guard.undo.len() - JOURNAL_LIMIT;
+        guard.undo.drain(0..excess);
+    }
+    guard.redo.clear();
+}
+
+/// Test helper: clear undo/redo stacks.
+pub fn reset_journal() {
+    let mut guard = journal().lock().unwrap_or_else(|e| e.into_inner());
+    guard.undo.clear();
+    guard.redo.clear();
+}
+
+// ---------------------------------------------------------------------------
+// Trash (internal app-managed trash for Android/core parity; undoable)
+// ---------------------------------------------------------------------------
+
+fn trash_dir(state: &AppState) -> Result<PathBuf, (StatusCode, String)> {
+    let dirs = state
+        .inner
+        .dirs
+        .read()
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Workspace lock poisoned".to_string()))?;
+    let dir = dirs.config_home.join(".fma_trash");
+    fs::create_dir_all(&dir).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Cannot create trash: {e}")))?;
+    Ok(dir)
+}
+
+pub(crate) fn trash_paths(state: &AppState, targets: &[PathBuf]) -> Result<Vec<TrashItem>, (StatusCode, String)> {
+    let dir = trash_dir(state)?;
+    let mut moved: Vec<TrashItem> = Vec::new();
+    for target in targets {
+        let seq = OP_SEQ.fetch_add(1, Ordering::SeqCst);
+        let name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "item".to_string());
+        let stored = dir.join(format!("{seq:08x}__{name}"));
+        if let Err(e) = move_path(target, &stored) {
+            for item in &moved {
+                let _ = move_path(Path::new(&item.stored), Path::new(&item.path));
+            }
+            return Err((StatusCode::BAD_REQUEST, format!("Delete failed: {e}")));
+        }
+        moved.push(TrashItem {
+            path: target.to_string_lossy().to_string(),
+            stored: stored.to_string_lossy().to_string(),
+        });
+    }
+    Ok(moved)
+}
+
+pub(crate) fn restore_trash(items: &[TrashItem]) -> Result<(), (StatusCode, String)> {
+    for item in items {
+        let stored = PathBuf::from(&item.stored);
+        let original = PathBuf::from(&item.path);
+        if !stored.exists() && fs::symlink_metadata(&stored).is_err() {
+            return Err((StatusCode::CONFLICT, format!("Trashed item missing: {}", original.display())));
+        }
+        if original.exists() || fs::symlink_metadata(&original).is_ok() {
+            return Err((StatusCode::CONFLICT, format!("Original location is occupied: {}", original.display())));
+        }
+        if let Some(parent) = original.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        move_path(&stored, &original).map_err(|e| (StatusCode::CONFLICT, format!("Restore failed: {e}")))?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Copy / move primitives
+// ---------------------------------------------------------------------------
+
+pub(crate) fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let meta = fs::symlink_metadata(src)?;
+    if meta.file_type().is_symlink() {
+        return fs::copy(src, dst).map(|_| ());
+    }
+    if meta.is_dir() {
+        fs::create_dir_all(dst)?;
+        for item in fs::read_dir(src)? {
+            let item = item?;
+            copy_recursive(&item.path(), &dst.join(item.file_name()))?;
+        }
+        Ok(())
+    } else {
+        fs::copy(src, dst).map(|_| ())
+    }
+}
+
+pub(crate) fn remove_any(path: &Path) -> std::io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.is_dir() && !meta.file_type().is_symlink() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+pub(crate) fn move_path(src: &Path, dst: &Path) -> std::io::Result<()> {
+    match fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            copy_recursive(src, dst)?;
+            remove_any(src)
+        }
+    }
+}
+
+pub(crate) fn new_op(kind: &str, label: String) -> JournalOp {
+    JournalOp {
+        id: next_op_id(),
+        kind: kind.to_string(),
+        label,
+        ..Default::default()
+    }
+}
+
+fn validate_transfer(
+    sources: &[String],
+    dest_raw: &str,
+) -> Result<(PathBuf, Vec<(PathBuf, PathBuf)>), (StatusCode, String)> {
+    if sources.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "No source paths provided".to_string()));
+    }
+    let dest = validate_fs_path(dest_raw).map_err(|s| (s, "Invalid destination path".to_string()))?;
+    if !dest.is_dir() {
+        return Err((StatusCode::NOT_FOUND, "Destination folder not found".to_string()));
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut pairs: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for raw in sources {
+        let src = validate_fs_path(raw).map_err(|s| (s, "Invalid source path".to_string()))?;
+        if !src.exists() && fs::symlink_metadata(&src).is_err() {
+            return Err((StatusCode::NOT_FOUND, format!("Source not found: {}", src.display())));
+        }
+        if src.parent().is_none() {
+            return Err((StatusCode::BAD_REQUEST, "Cannot copy or move a drive root".to_string()));
+        }
+        let key = src.to_string_lossy().to_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
+        if src.is_dir() && dest.starts_with(&src) {
+            return Err((StatusCode::BAD_REQUEST, "Cannot copy or move a folder into itself".to_string()));
+        }
+        let name = src
+            .file_name()
+            .ok_or_else(|| (StatusCode::BAD_REQUEST, "Invalid source name".to_string()))?;
+        let target = dest.join(name);
+        if target.exists() || fs::symlink_metadata(&target).is_ok() {
+            return Err((StatusCode::CONFLICT, format!("Destination already exists: {}", name.to_string_lossy())));
+        }
+        pairs.push((src, target));
+    }
+    Ok((dest, pairs))
+}
+
+pub fn copy_paths_sync(sources: &[String], dest_raw: &str) -> Result<Value, (StatusCode, String)> {
+    let (_dest, pairs) = validate_transfer(sources, dest_raw)?;
+    let mut done: Vec<(String, String)> = Vec::new();
+    for (src, target) in &pairs {
+        if let Err(e) = copy_recursive(src, target) {
+            for (_, created) in &done {
+                let _ = remove_any(Path::new(created));
+            }
+            return Err((StatusCode::BAD_REQUEST, format!("Copy failed: {e}")));
+        }
+        done.push((src.to_string_lossy().to_string(), target.to_string_lossy().to_string()));
+    }
+    let count = done.len();
+    let mut op = new_op("copy", format!("Copy {count} item{}", if count == 1 { "" } else { "s" }));
+    op.pairs = done.clone();
+    push_journal(op);
+    Ok(with_journal(json!({
+        "success": true,
+        "count": count,
+        "pairs": done,
+    })))
+}
+
+pub fn move_paths_sync(sources: &[String], dest_raw: &str) -> Result<Value, (StatusCode, String)> {
+    let (_dest, pairs) = validate_transfer(sources, dest_raw)?;
+    let mut done: Vec<(String, String)> = Vec::new();
+    for (src, target) in &pairs {
+        if let Err(e) = move_path(src, target) {
+            for (original, moved) in &done {
+                let _ = move_path(Path::new(moved), Path::new(original));
+            }
+            return Err((StatusCode::BAD_REQUEST, format!("Move failed: {e}")));
+        }
+        done.push((src.to_string_lossy().to_string(), target.to_string_lossy().to_string()));
+    }
+    let count = done.len();
+    let mut op = new_op("move", format!("Move {count} item{}", if count == 1 { "" } else { "s" }));
+    op.pairs = done.clone();
+    push_journal(op);
+    Ok(with_journal(json!({
+        "success": true,
+        "count": count,
+        "pairs": done,
+    })))
+}
+
+pub fn make_directory_sync(parent_raw: &str, name_raw: &str) -> Result<Value, (StatusCode, String)> {
+    let parent = validate_fs_path(parent_raw).map_err(|s| (s, "Invalid parent path".to_string()))?;
+    let name = validate_entry_name(name_raw).map_err(|s| (s, "Invalid name".to_string()))?;
+    if !parent.is_dir() {
+        return Err((StatusCode::NOT_FOUND, "Parent folder not found".to_string()));
+    }
+    let target = parent.join(&name);
+    if target.exists() || fs::symlink_metadata(&target).is_ok() {
+        return Err((StatusCode::CONFLICT, format!("An item named '{name}' already exists")));
+    }
+    fs::create_dir(&target).map_err(|e| (StatusCode::BAD_REQUEST, format!("Cannot create folder: {e}")))?;
+    let meta = fs::metadata(&target).ok();
+    let entry = entry_from_meta(&target, meta.as_ref(), true, false);
+    let mut op = new_op("mkdir", format!("New folder {name}"));
+    op.created = vec![target.to_string_lossy().to_string()];
+    push_journal(op);
+    let mut v = serde_json::to_value(&entry).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert("success".into(), json!(true));
+    }
+    Ok(with_journal(v))
+}
+
+pub fn rename_path_sync(raw_path: &str, new_name_raw: &str) -> Result<Value, (StatusCode, String)> {
+    let path = validate_fs_path(raw_path).map_err(|s| (s, "Invalid path".to_string()))?;
+    let new_name = validate_entry_name(new_name_raw).map_err(|s| (s, "Invalid name".to_string()))?;
+    if !path.exists() && fs::symlink_metadata(&path).is_err() {
+        return Err((StatusCode::NOT_FOUND, "Item not found".to_string()));
+    }
+    let Some(parent) = path.parent() else {
+        return Err((StatusCode::BAD_REQUEST, "Cannot rename a drive root".to_string()));
+    };
+    let target = parent.join(&new_name);
+    let same = target.to_string_lossy().to_lowercase() == path.to_string_lossy().to_lowercase();
+    if !same && (target.exists() || fs::symlink_metadata(&target).is_ok()) {
+        return Err((StatusCode::CONFLICT, format!("An item named '{new_name}' already exists")));
+    }
+    if target != path {
+        fs::rename(&path, &target).map_err(|e| (StatusCode::BAD_REQUEST, format!("Cannot rename: {e}")))?;
+        let mut op = new_op(
+            "rename",
+            format!(
+                "Rename {} to {new_name}",
+                path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+            ),
+        );
+        op.pairs = vec![(path.to_string_lossy().to_string(), target.to_string_lossy().to_string())];
+        push_journal(op);
+    }
+    let meta = fs::metadata(&target).ok();
+    let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+    let is_link = fs::symlink_metadata(&target).map(|m| m.file_type().is_symlink()).unwrap_or(false);
+    let entry = entry_from_meta(&target, meta.as_ref(), is_dir, is_link);
+    let mut v = serde_json::to_value(&entry).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert("success".into(), json!(true));
+    }
+    Ok(with_journal(v))
+}
+
+pub fn delete_paths_sync(
+    state: &AppState,
+    paths: &[String],
+    trash: bool,
+) -> Result<Value, (StatusCode, String)> {
+    if paths.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "No paths provided".to_string()));
+    }
+    let mut targets: Vec<PathBuf> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for raw in paths {
+        let p = validate_fs_path(raw).map_err(|s| (s, "Invalid path".to_string()))?;
+        if p.parent().is_none() {
+            return Err((StatusCode::BAD_REQUEST, "Cannot delete a drive root".to_string()));
+        }
+        if !p.exists() && fs::symlink_metadata(&p).is_err() {
+            return Err((StatusCode::NOT_FOUND, format!("Item not found: {}", p.display())));
+        }
+        let key = p.to_string_lossy().to_lowercase();
+        if seen.insert(key) {
+            targets.push(p);
+        }
+    }
+    if trash {
+        let items = trash_paths(state, &targets)?;
+        let count = items.len();
+        let mut op = new_op("trash", format!("Delete {count} item{}", if count == 1 { "" } else { "s" }));
+        op.items = items.clone();
+        push_journal(op);
+        Ok(with_journal(json!({
+            "success": true,
+            "count": count,
+            "trashed": true,
+            "items": items.iter().map(|i| i.path.clone()).collect::<Vec<_>>(),
+        })))
+    } else {
+        for p in &targets {
+            remove_any(p).map_err(|e| (StatusCode::BAD_REQUEST, format!("Delete failed: {e}")))?;
+        }
+        Ok(with_journal(json!({
+            "success": true,
+            "count": targets.len(),
+            "trashed": false,
+            "items": targets.iter().map(|p| p.to_string_lossy().to_string()).collect::<Vec<_>>(),
+        })))
+    }
+}
+
+fn apply_op(state: &AppState, op: &mut JournalOp, reverse: bool) -> Result<(), (StatusCode, String)> {
+    match op.kind.as_str() {
+        "rename" | "move" | "copy" => {
+            if reverse {
+                if op.kind == "copy" {
+                    let existing: Vec<PathBuf> = op
+                        .pairs
+                        .iter()
+                        .map(|(_, dst)| PathBuf::from(dst))
+                        .filter(|dst| dst.exists() || fs::symlink_metadata(dst).is_ok())
+                        .collect();
+                    if !existing.is_empty() {
+                        op.undo_trash = trash_paths(state, &existing)?;
+                    }
+                } else {
+                    for (original, moved) in &op.pairs {
+                        let dst = Path::new(moved);
+                        let src = Path::new(original);
+                        if !dst.exists() && fs::symlink_metadata(dst).is_err() {
+                            return Err((StatusCode::CONFLICT, format!("Cannot undo: missing {}", dst.display())));
+                        }
+                        if src.exists() || fs::symlink_metadata(src).is_ok() {
+                            return Err((StatusCode::CONFLICT, format!("Cannot undo: {} already exists at original location", src.display())));
+                        }
+                        if let Some(parent) = src.parent() {
+                            let _ = fs::create_dir_all(parent);
+                        }
+                        move_path(dst, src).map_err(|e| (StatusCode::CONFLICT, format!("Undo failed: {e}")))?;
+                    }
+                }
+            } else if op.kind == "copy" {
+                if !op.undo_trash.is_empty() {
+                    restore_trash(&op.undo_trash)?;
+                    op.undo_trash.clear();
+                } else {
+                    for (src_s, dst_s) in &op.pairs {
+                        let src = Path::new(src_s);
+                        let dst = Path::new(dst_s);
+                        if !src.exists() {
+                            return Err((StatusCode::CONFLICT, format!("Cannot redo: source missing {}", src.display())));
+                        }
+                        if dst.exists() || fs::symlink_metadata(dst).is_ok() {
+                            return Err((StatusCode::CONFLICT, format!("Cannot redo: destination exists {}", dst.display())));
+                        }
+                        copy_recursive(src, dst).map_err(|e| (StatusCode::CONFLICT, format!("Redo failed: {e}")))?;
+                    }
+                }
+            } else {
+                for (original, moved) in &op.pairs {
+                    let src = Path::new(original);
+                    let dst = Path::new(moved);
+                    if !src.exists() && fs::symlink_metadata(src).is_err() {
+                        return Err((StatusCode::CONFLICT, format!("Cannot redo: missing {}", src.display())));
+                    }
+                    if dst.exists() || fs::symlink_metadata(dst).is_ok() {
+                        return Err((StatusCode::CONFLICT, format!("Cannot redo: destination exists {}", dst.display())));
+                    }
+                    if let Some(parent) = dst.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    move_path(src, dst).map_err(|e| (StatusCode::CONFLICT, format!("Redo failed: {e}")))?;
+                }
+            }
+        }
+        "archive" => {
+            let archive = Path::new(&op.archive);
+            if reverse {
+                if archive.exists() || fs::symlink_metadata(archive).is_ok() {
+                    op.undo_trash = trash_paths(state, &[archive.to_path_buf()])?;
+                } else {
+                    return Err((StatusCode::CONFLICT, format!("Cannot undo: archive missing {}", archive.display())));
+                }
+            } else if !op.undo_trash.is_empty() {
+                restore_trash(&op.undo_trash)?;
+                op.undo_trash.clear();
+            } else {
+                for s in &op.sources {
+                    if !Path::new(s).exists() {
+                        return Err((StatusCode::CONFLICT, format!("Cannot redo: source missing {s}")));
+                    }
+                }
+                if archive.exists() || fs::symlink_metadata(archive).is_ok() {
+                    return Err((StatusCode::CONFLICT, "Cannot redo: destination exists".to_string()));
+                }
+                let sources: Vec<PathBuf> = op.sources.iter().map(PathBuf::from).collect();
+                crate::fs_jobs::write_zip_archive(&sources, archive)
+                    .map_err(|e| (StatusCode::CONFLICT, format!("Redo failed: {e}")))?;
+            }
+        }
+        "mkdir" => {
+            for created in &op.created {
+                let p = Path::new(created);
+                if reverse {
+                    if !p.exists() {
+                        continue;
+                    }
+                    let empty = fs::read_dir(p).map(|mut it| it.next().is_none()).unwrap_or(false);
+                    if !empty {
+                        return Err((StatusCode::CONFLICT, format!("Cannot undo: folder '{}' is not empty", p.display())));
+                    }
+                    fs::remove_dir(p).map_err(|e| (StatusCode::CONFLICT, format!("Undo failed: {e}")))?;
+                } else {
+                    fs::create_dir_all(p).map_err(|e| (StatusCode::CONFLICT, format!("Redo failed: {e}")))?;
+                }
+            }
+        }
+        "trash" => {
+            if reverse {
+                restore_trash(&op.items)?;
+            } else {
+                let existing: Vec<PathBuf> = op
+                    .items
+                    .iter()
+                    .map(|it| PathBuf::from(&it.path))
+                    .filter(|p| p.exists() || fs::symlink_metadata(p).is_ok())
+                    .collect();
+                if existing.len() != op.items.len() {
+                    return Err((StatusCode::CONFLICT, "Cannot redo delete: an item is missing".to_string()));
+                }
+                op.items = trash_paths(state, &existing)?;
+            }
+        }
+        other => {
+            return Err((StatusCode::BAD_REQUEST, format!("Unsupported undo operation: {other}")));
+        }
+    }
+    Ok(())
+}
+
+pub fn undo_last_sync(state: &AppState) -> Result<Value, (StatusCode, String)> {
+    let mut op = {
+        let mut guard = journal().lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .undo
+            .pop()
+            .ok_or_else(|| (StatusCode::CONFLICT, "Nothing to undo".to_string()))?
+    };
+    if let Err(err) = apply_op(state, &mut op, true) {
+        let mut guard = journal().lock().unwrap_or_else(|e| e.into_inner());
+        guard.undo.push(op);
+        return Err(err);
+    }
+    let (action, label) = (op.kind.clone(), op.label.clone());
+    {
+        let mut guard = journal().lock().unwrap_or_else(|e| e.into_inner());
+        guard.redo.push(op);
+    }
+    Ok(with_journal(json!({ "success": true, "action": action, "label": label })))
+}
+
+pub fn redo_last_sync(state: &AppState) -> Result<Value, (StatusCode, String)> {
+    let mut op = {
+        let mut guard = journal().lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .redo
+            .pop()
+            .ok_or_else(|| (StatusCode::CONFLICT, "Nothing to redo".to_string()))?
+    };
+    if let Err(err) = apply_op(state, &mut op, false) {
+        let mut guard = journal().lock().unwrap_or_else(|e| e.into_inner());
+        guard.redo.push(op);
+        return Err(err);
+    }
+    let (action, label) = (op.kind.clone(), op.label.clone());
+    {
+        let mut guard = journal().lock().unwrap_or_else(|e| e.into_inner());
+        guard.undo.push(op);
+    }
+    Ok(with_journal(json!({ "success": true, "action": action, "label": label })))
+}
+
+// ---------------------------------------------------------------------------
+// Roots / places
+// ---------------------------------------------------------------------------
+
+/// `GET /api/fs/roots`: drives/mounts, user folders, workspace folders and pinned media roots.
+pub async fn fs_roots(State(state): State<AppState>) -> Response {
+    let dirs = match state.inner.dirs.read() {
+        Ok(d) => d.clone(),
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Workspace lock poisoned"),
+    };
+    let settings = state.inner.settings.read().ok().map(|s| s.clone());
+    let mut roots: Vec<Value> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut add = |entry: Value| {
+        let path = entry.get("path").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+        if seen.insert(path) {
+            roots.push(entry);
+        }
+    };
+
+    // 1. Drives / mounts
+    if cfg!(windows) {
+        for letter in b'A'..=b'Z' {
+            let drive = format!("{}:\\", letter as char);
+            if Path::new(&drive).exists() {
+                add(json!({
+                    "id": format!("drive:{}", letter as char),
+                    "name": format!("{}: (Drive)", letter as char),
+                    "path": drive,
+                    "kind": "drive",
+                }));
+            }
+        }
+    } else {
+        add(json!({ "id": "drive:root", "name": "/", "path": "/", "kind": "drive" }));
+        for mount_base in ["/mnt", "/media", "/storage", "/Volumes"] {
+            if let Ok(rd) = fs::read_dir(mount_base) {
+                let mut names: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+                names.sort();
+                for mount in names {
+                    let name = mount
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    add(json!({
+                        "id": format!("mount:{}", mount.display()),
+                        "name": name,
+                        "path": mount.to_string_lossy().to_string(),
+                        "kind": "drive",
+                    }));
+                }
+            }
+        }
+    }
+
+    // 2. User folders
+    if let Some(home) = home_dir() {
+        for (label, folder) in [
+            ("Home", None),
+            ("Desktop", Some("Desktop")),
+            ("Documents", Some("Documents")),
+            ("Downloads", Some("Downloads")),
+            ("Pictures", Some("Pictures")),
+            ("Music", Some("Music")),
+            ("Videos", Some("Videos")),
+        ] {
+            let target = match folder {
+                Some(name) => home.join(name),
+                None => home.clone(),
+            };
+            if target.is_dir() {
+                add(json!({
+                    "id": format!("user:{}", folder.unwrap_or("home").to_lowercase()),
+                    "name": label,
+                    "path": target.to_string_lossy().to_string(),
+                    "kind": "user",
+                }));
+            }
+        }
+    }
+
+    // 3. FastMojoApp workspaces
+    for (label, id, path) in [
+        ("Workspace", "workspace:root", &dirs.root),
+        ("Vault", "workspace:vault", &dirs.vault),
+        ("Uploads", "workspace:uploads", &dirs.uploads),
+        ("Converted", "workspace:converted", &dirs.converted),
+    ] {
+        if path.is_dir() {
+            add(json!({
+                "id": id,
+                "name": label,
+                "path": path.to_string_lossy().to_string(),
+                "kind": "workspace",
+            }));
+        }
+    }
+
+    // 4. User-added local media roots
+    if let Some(settings) = settings {
+        for raw in settings.local_media_roots {
+            let p = PathBuf::from(raw.trim());
+            if p.is_dir() {
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| p.to_string_lossy().to_string());
+                add(json!({
+                    "id": format!("pinned:{}", p.display()),
+                    "name": name,
+                    "path": p.to_string_lossy().to_string(),
+                    "kind": "pinned",
+                }));
+            }
+        }
+    }
+
+    let default_path = if dirs.root.is_dir() {
+        dirs.root.to_string_lossy().to_string()
+    } else {
+        home_dir().map(|h| h.to_string_lossy().to_string()).unwrap_or_else(|| "/".to_string())
+    };
+    let home = home_dir().map(|h| h.to_string_lossy().to_string()).unwrap_or_default();
+    Json(json!({ "roots": roots, "home": home, "default_path": default_path })).into_response()
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+}
+
+// ---------------------------------------------------------------------------
+// Axum handlers
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct FsListQuery {
+    pub path: String,
+    pub sort: Option<String>,
+    pub order: Option<String>,
+    pub show_hidden: Option<bool>,
+    pub cursor: Option<String>,
+    pub limit: Option<usize>,
+}
+
+/// `GET /api/fs/list?path=...&sort=name&order=asc&show_hidden=false&cursor=...&limit=500`
+pub async fn fs_list(Query(q): Query<FsListQuery>) -> Response {
+    let sort = q.sort.unwrap_or_else(|| "name".to_string());
+    let order = q.order.unwrap_or_else(|| "asc".to_string());
+    let show_hidden = q.show_hidden.unwrap_or(false);
+    let cursor = q.cursor;
+    let limit = q.limit.unwrap_or(DEFAULT_LIST_LIMIT);
+    let path = q.path;
+    match tokio::task::spawn_blocking(move || {
+        list_directory_sync(&path, &sort, &order, show_hidden, cursor.as_deref(), limit)
+    })
+    .await
+    {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err((st, msg))) => json_error(st, &msg),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Filesystem worker failed"),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FsStatQuery {
+    pub path: String,
+    #[serde(default)]
+    pub recursive: bool,
+}
+
+/// `GET /api/fs/stat?path=...&recursive=false`
+pub async fn fs_stat(Query(q): Query<FsStatQuery>) -> Response {
+    let path = q.path;
+    let recursive = q.recursive;
+    match tokio::task::spawn_blocking(move || stat_path_sync(&path, recursive)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err((st, msg))) => json_error(st, &msg),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Filesystem worker failed"),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FsMkdirReq {
+    pub parent: String,
+    pub name: String,
+}
+
+/// `POST /api/fs/mkdir`
+pub async fn fs_mkdir(Json(req): Json<FsMkdirReq>) -> Response {
+    match tokio::task::spawn_blocking(move || make_directory_sync(&req.parent, &req.name)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err((st, msg))) => json_error(st, &msg),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Filesystem worker failed"),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FsRenameReq {
+    pub path: String,
+    pub new_name: String,
+}
+
+/// `POST /api/fs/rename`
+pub async fn fs_rename(Json(req): Json<FsRenameReq>) -> Response {
+    match tokio::task::spawn_blocking(move || rename_path_sync(&req.path, &req.new_name)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err((st, msg))) => json_error(st, &msg),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Filesystem worker failed"),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FsCopyMoveReq {
+    pub sources: Vec<String>,
+    pub dest: String,
+}
+
+/// `POST /api/fs/copy`
+pub async fn fs_copy(Json(req): Json<FsCopyMoveReq>) -> Response {
+    match tokio::task::spawn_blocking(move || copy_paths_sync(&req.sources, &req.dest)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err((st, msg))) => json_error(st, &msg),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Filesystem worker failed"),
+    }
+}
+
+/// `POST /api/fs/move`
+pub async fn fs_move(Json(req): Json<FsCopyMoveReq>) -> Response {
+    match tokio::task::spawn_blocking(move || move_paths_sync(&req.sources, &req.dest)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err((st, msg))) => json_error(st, &msg),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Filesystem worker failed"),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FsDeleteReq {
+    pub paths: Vec<String>,
+    #[serde(default = "default_true")]
+    pub trash: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// `POST /api/fs/delete`
+pub async fn fs_delete(State(state): State<AppState>, Json(req): Json<FsDeleteReq>) -> Response {
+    match tokio::task::spawn_blocking(move || delete_paths_sync(&state, &req.paths, req.trash)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err((st, msg))) => json_error(st, &msg),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Filesystem worker failed"),
+    }
+}
+
+/// `GET /api/fs/journal`
+pub async fn fs_journal() -> Response {
+    Json(journal_public()).into_response()
+}
+
+/// `POST /api/fs/undo`
+pub async fn fs_undo(State(state): State<AppState>) -> Response {
+    match tokio::task::spawn_blocking(move || undo_last_sync(&state)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err((st, msg))) => json_error(st, &msg),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Filesystem worker failed"),
+    }
+}
+
+/// `POST /api/fs/redo`
+pub async fn fs_redo(State(state): State<AppState>) -> Response {
+    match tokio::task::spawn_blocking(move || redo_last_sync(&state)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err((st, msg))) => json_error(st, &msg),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Filesystem worker failed"),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FsRawQuery {
+    pub path: String,
+}
+
+/// `GET /api/fs/raw?path=...`: byte-range streaming for any local file (Quick Look).
+pub async fn fs_raw(Query(q): Query<FsRawQuery>, req: Request) -> Response {
+    let path = match validate_fs_path(&q.path) {
+        Ok(p) => p,
+        Err(st) => return json_error(st, "Invalid path"),
+    };
+    let meta = match fs::metadata(&path) {
+        Ok(m) => m,
+        Err(_) => return json_error(StatusCode::NOT_FOUND, "File not found"),
+    };
+    if !meta.is_file() {
+        return json_error(StatusCode::BAD_REQUEST, "Path is not a file");
+    }
+    let mime = mime_for(&path, false);
+    let headers = req.headers().clone();
+    crate::media::serve_path_with_ranges(&path, mime, &headers).await
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FsTextQuery {
+    pub path: String,
+    pub max_bytes: Option<usize>,
+}
+
+/// `GET /api/fs/text?path=...&max_bytes=...`: bounded UTF-8 text preview for Quick Look.
+pub async fn fs_text(Query(q): Query<FsTextQuery>) -> Response {
+    let max_bytes = q.max_bytes.unwrap_or(MAX_TEXT_PREVIEW_BYTES).clamp(1024, 2_000_000);
+    let path = match validate_fs_path(&q.path) {
+        Ok(p) => p,
+        Err(st) => return json_error(st, "Invalid path"),
+    };
+    match tokio::task::spawn_blocking(move || read_text_preview_sync(&path, max_bytes)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err((st, msg))) => json_error(st, &msg),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Filesystem worker failed"),
+    }
+}
+
+fn read_text_preview_sync(path: &Path, max_bytes: usize) -> Result<Value, (StatusCode, String)> {
+    let meta = fs::metadata(path).map_err(|_| (StatusCode::NOT_FOUND, "File not found".to_string()))?;
+    if !meta.is_file() {
+        return Err((StatusCode::BAD_REQUEST, "Path is not a file".to_string()));
+    }
+    let size = meta.len();
+    let mut file = fs::File::open(path).map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, format!("Cannot read file: {e}")))?;
+    let mut buf = vec![0u8; max_bytes];
+    let mut read_total = 0usize;
+    loop {
+        match file.read(&mut buf[read_total..]) {
+            Ok(0) => break,
+            Ok(n) => {
+                read_total += n;
+                if read_total >= max_bytes {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    buf.truncate(read_total);
+    let binary = buf.iter().take(4096).any(|b| *b == 0);
+    let content = if binary {
+        String::new()
+    } else {
+        let s = String::from_utf8_lossy(&buf);
+        s.trim_start_matches('\u{feff}').to_string()
+    };
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let mime = mime_for(path, false);
+    Ok(json!({
+        "path": path.to_string_lossy().to_string(),
+        "name": name,
+        "size": size,
+        "truncated": size > read_total as u64,
+        "binary": binary,
+        "content": content,
+        "mime": mime,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex as StdMutex;
+
+    static TEST_LOCK: OnceLock<StdMutex<()>> = OnceLock::new();
+
+    fn lock() -> std::sync::MutexGuard<'static, ()> {
+        let guard = TEST_LOCK.get_or_init(|| StdMutex::new(())).lock().unwrap_or_else(|e| e.into_inner());
+        reset_journal();
+        guard
+    }
+
+    fn test_state(root: &Path) -> AppState {
+        AppState::new(root.to_path_buf(), None, None).expect("state")
+    }
+
+    #[test]
+    fn validates_paths_and_names() {
+        let _g = lock();
+        assert!(validate_fs_path("").is_err());
+        assert!(validate_fs_path("relative/path").is_err());
+        assert!(validate_fs_path("bad\0path").is_err());
+        #[cfg(windows)]
+        {
+            assert!(validate_fs_path("C:\\temp\\..\\windows").is_err());
+            assert!(validate_fs_path("C:\\temp").is_ok());
+            assert!(validate_entry_name("CON").is_err());
+            assert!(validate_entry_name("bad:name").is_err());
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(validate_fs_path("/tmp/../etc").is_err());
+            assert!(validate_fs_path("/tmp").is_ok());
+        }
+        assert!(validate_entry_name("a/b").is_err());
+        assert!(validate_entry_name("..").is_err());
+        assert!(validate_entry_name("good name.txt").is_ok());
+    }
+
+    #[test]
+    fn list_sort_paginate_and_hide() {
+        let _g = lock();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("b.txt"), b"hello").unwrap();
+        fs::write(root.join("a.md"), b"# a").unwrap();
+        fs::write(root.join(".hidden"), b"x").unwrap();
+        fs::create_dir(root.join("Folder")).unwrap();
+
+        let v = list_directory_sync(root.to_str().unwrap(), "name", "asc", false, None, 500).unwrap();
+        assert_eq!(v["total"], 3);
+        let names: Vec<&str> = v["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
+        assert_eq!(names[0], "Folder");
+        assert_eq!(names[1], "a.md");
+        assert_eq!(names[2], "b.txt");
+
+        let hidden = list_directory_sync(root.to_str().unwrap(), "name", "asc", true, None, 500).unwrap();
+        assert_eq!(hidden["total"], 4);
+
+        let page1 = list_directory_sync(root.to_str().unwrap(), "name", "asc", false, None, 2).unwrap();
+        assert_eq!(page1["entries"].as_array().unwrap().len(), 2);
+        let cursor = page1["next_cursor"].as_str().unwrap().to_string();
+        let page2 = list_directory_sync(root.to_str().unwrap(), "name", "asc", false, Some(&cursor), 2).unwrap();
+        assert_eq!(page2["entries"].as_array().unwrap().len(), 1);
+        assert!(page2["next_cursor"].is_null());
+
+        let desc = list_directory_sync(root.to_str().unwrap(), "name", "desc", false, None, 500).unwrap();
+        let dnames: Vec<&str> = desc["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
+        assert_eq!(dnames[0], "Folder");
+        assert_eq!(dnames[1], "b.txt");
+
+        assert!(list_directory_sync("relative", "name", "asc", false, None, 10).is_err());
+        assert!(list_directory_sync(root.join("missing").to_str().unwrap(), "name", "asc", false, None, 10).is_err());
+    }
+
+    #[test]
+    fn stat_reports_children_and_recursive_size() {
+        let _g = lock();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("sub").join("f.bin"), vec![0u8; 10]).unwrap();
+        let v = stat_path_sync(root.to_str().unwrap(), true).unwrap();
+        assert_eq!(v["child_count"], 1);
+        assert_eq!(v["size"], 10);
+        assert_eq!(v["recursive_size"], true);
+        let file = stat_path_sync(root.join("sub").join("f.bin").to_str().unwrap(), false).unwrap();
+        assert_eq!(file["size"], 10);
+        assert_eq!(file["is_dir"], false);
+    }
+
+    #[test]
+    fn mkdir_rename_copy_move_delete_with_undo_redo() {
+        let _g = lock();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let state = test_state(&dir.path().join("_cfg"));
+        fs::write(root.join("alpha.txt"), b"alpha").unwrap();
+        fs::write(root.join("beta.txt"), b"beta").unwrap();
+        fs::write(root.join("move_me.txt"), b"move me").unwrap();
+        fs::create_dir(root.join("FolderA")).unwrap();
+        fs::write(root.join("FolderA").join("inside.txt"), b"inside").unwrap();
+        fs::create_dir(root.join("dest")).unwrap();
+        let r = |p: &str| root.join(p).to_string_lossy().to_string();
+
+        // mkdir + collision
+        assert!(make_directory_sync(&r(""), "NewDir").is_ok());
+        assert!(root.join("NewDir").is_dir());
+        assert!(make_directory_sync(&r(""), "NewDir").is_err());
+        assert!(make_directory_sync(&r(""), "bad/name").is_err());
+
+        // rename + collision
+        assert!(rename_path_sync(&r("alpha.txt"), "renamed.txt").is_ok());
+        assert!(!root.join("alpha.txt").exists());
+        assert_eq!(fs::read(root.join("renamed.txt")).unwrap(), b"alpha");
+        assert!(rename_path_sync(&r("renamed.txt"), "beta.txt").is_err());
+        assert!(root.join("renamed.txt").exists());
+
+        // copy file + folder, reject collision
+        assert!(copy_paths_sync(&[r("renamed.txt"), r("FolderA")], &r("dest")).is_ok());
+        assert_eq!(fs::read(root.join("dest").join("renamed.txt")).unwrap(), b"alpha");
+        assert_eq!(fs::read(root.join("dest").join("FolderA").join("inside.txt")).unwrap(), b"inside");
+        assert!(copy_paths_sync(&[r("beta.txt")], &r("dest")).is_ok());
+        assert!(copy_paths_sync(&[r("beta.txt")], &r("dest")).is_err());
+        assert!(copy_paths_sync(&[r("FolderA")], &r("FolderA")).is_err());
+
+        // move + collision
+        assert!(move_paths_sync(&[r("move_me.txt")], &r("dest")).is_ok());
+        assert!(!root.join("move_me.txt").exists());
+        assert_eq!(fs::read(root.join("dest").join("move_me.txt")).unwrap(), b"move me");
+        assert!(move_paths_sync(&[r("beta.txt")], &r("dest")).is_err());
+        assert!(root.join("beta.txt").exists());
+
+        // undo move, copy, copy, rename, mkdir
+        assert!(undo_last_sync(&state).is_ok()); // move
+        assert!(root.join("move_me.txt").exists());
+        assert!(!root.join("dest").join("move_me.txt").exists());
+        assert!(undo_last_sync(&state).is_ok()); // copy beta
+        assert!(!root.join("dest").join("beta.txt").exists());
+        assert!(undo_last_sync(&state).is_ok()); // copy renamed+FolderA
+        assert!(!root.join("dest").join("renamed.txt").exists());
+        assert!(undo_last_sync(&state).is_ok()); // rename
+        assert!(root.join("alpha.txt").exists());
+        assert!(undo_last_sync(&state).is_ok()); // mkdir
+        assert!(!root.join("NewDir").exists());
+        assert!(undo_last_sync(&state).is_err());
+
+        // redo all five
+        for _ in 0..5 {
+            assert!(redo_last_sync(&state).is_ok());
+        }
+        assert!(root.join("NewDir").is_dir());
+        assert!(root.join("dest").join("renamed.txt").exists());
+        assert!(root.join("dest").join("beta.txt").exists());
+        assert!(root.join("dest").join("move_me.txt").exists());
+        assert!(!root.join("move_me.txt").exists());
+        assert!(redo_last_sync(&state).is_err());
+
+        // trash + undo + redo + undo
+        assert!(delete_paths_sync(&state, &[r("beta.txt")], true).is_ok());
+        assert!(!root.join("beta.txt").exists());
+        assert!(undo_last_sync(&state).is_ok());
+        assert_eq!(fs::read(root.join("beta.txt")).unwrap(), b"beta");
+        assert!(redo_last_sync(&state).is_ok());
+        assert!(!root.join("beta.txt").exists());
+        assert!(undo_last_sync(&state).is_ok());
+        assert_eq!(fs::read(root.join("beta.txt")).unwrap(), b"beta");
+
+        // permanent delete is not undoable
+        reset_journal();
+        assert!(delete_paths_sync(&state, &[r("dest/move_me.txt")], false).is_ok());
+        assert!(!root.join("dest").join("move_me.txt").exists());
+        assert!(undo_last_sync(&state).is_err());
+    }
+
+    #[test]
+    fn text_preview_is_bounded_and_detects_binary() {
+        let _g = lock();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("note.md"), "# Title").unwrap();
+        let v = read_text_preview_sync(&root.join("note.md"), 4096).unwrap();
+        assert_eq!(v["content"], "# Title");
+        assert_eq!(v["binary"], false);
+        fs::write(root.join("bin.dat"), [0u8, 1, 2]).unwrap();
+        let b = read_text_preview_sync(&root.join("bin.dat"), 4096).unwrap();
+        assert_eq!(b["binary"], true);
+        assert_eq!(b["content"], "");
+        fs::write(root.join("big.txt"), vec![b'a'; 5000]).unwrap();
+        let t = read_text_preview_sync(&root.join("big.txt"), 2048).unwrap();
+        assert_eq!(t["truncated"], true);
+        assert_eq!(t["content"].as_str().unwrap().len(), 2048);
+    }
+}
