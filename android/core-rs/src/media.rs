@@ -43,7 +43,7 @@ pub struct ServeMediaQuery {
     pub ptk: Option<String>,
 }
 
-enum RangeDecision {
+pub(crate) enum RangeDecision {
     Full,
     Partial { start: u64, end: u64 },
     Unsatisfiable,
@@ -144,7 +144,7 @@ fn locate_binary(name: &str) -> Option<PathBuf> {
     resolve_media_tool(None, name)
 }
 
-fn parse_byte_range(headers: &HeaderMap, file_size: u64) -> RangeDecision {
+pub(crate) fn parse_byte_range(headers: &HeaderMap, file_size: u64) -> RangeDecision {
     let Some(raw) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) else {
         return RangeDecision::Full;
     };

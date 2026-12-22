@@ -13,7 +13,7 @@ use serde_json::json;
 use tokio_util::io::ReaderStream;
 
 use crate::config::safe_resolve;
-use crate::{cloud, convert_docs_media, fs_jobs, fs_manager, media, party, pdf_core, pdf_edit, transfer, vault};
+use crate::{cloud, convert_docs_media, fs_archives, fs_index, fs_jobs, fs_manager, media, party, pdf_core, pdf_edit, transfer, vault};
 use crate::system::{self, AppState};
 
 /// Restricts non-loopback LAN clients (and requests without peer address) to stream/watch/party/asset routes.
@@ -361,6 +361,12 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/fs/raw", get(fs_manager::fs_raw))
         .route("/api/fs/thumbnail", get(fs_manager::fs_thumbnail))
         .route("/api/fs/text", get(fs_manager::fs_text))
+        // Phase C File Manager routes (index/search + virtual archive browsing; local-only)
+        .route("/api/fs/search", get(fs_index::fs_search))
+        .route("/api/fs/index/status", get(fs_index::fs_index_status))
+        .route("/api/fs/index/rebuild", post(fs_index::fs_index_rebuild))
+        .route("/api/fs/index/config", post(fs_index::fs_index_config))
+        .route("/api/fs/archive/extract", post(fs_archives::fs_archive_extract))
         // Phase B File Manager routes (local-only via lan_privacy_guard)
         .route("/api/fs/jobs/copy", post(fs_jobs::fs_jobs_copy))
         .route("/api/fs/jobs/move", post(fs_jobs::fs_jobs_move))

@@ -431,6 +431,18 @@ def _run_job(job: _Job) -> None:
             trash_items = list(job.trash_items)
         if pairs or trash_items:
             _journal_completed(job, pairs, trash_items)
+        try:
+            changed: list[str] = []
+            for _src, dst in pairs:
+                changed.append(dst)
+            if job.kind == "move":
+                changed.extend(job.sources)
+            if job.kind == "delete":
+                changed.extend(job.sources)
+            if changed:
+                fs_manager._notify_index_changed(changed)
+        except Exception:
+            pass
         job.resume_event.set()
         job.conflict_event.set()
 

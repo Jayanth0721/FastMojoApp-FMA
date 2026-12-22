@@ -539,6 +539,17 @@ fn journal_completed(job: &Job, pairs: &[(String, String)], trash_items: &[Trash
         }
         _ => {}
     }
+    let mut changed: Vec<String> = Vec::new();
+    for (a, b) in pairs {
+        changed.push(a.clone());
+        changed.push(b.clone());
+    }
+    for it in trash_items {
+        changed.push(it.path.clone());
+    }
+    if !changed.is_empty() {
+        crate::fs_index::notify_paths_changed(&changed);
+    }
 }
 
 fn run_job(job: Arc<Job>, state: AppState) {

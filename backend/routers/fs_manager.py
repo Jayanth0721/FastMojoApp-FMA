@@ -353,3 +353,81 @@ async def fs_shelf_convert(request: Request, payload: ShelfConvertRequest) -> di
 def fs_shelf_transfer(request: Request) -> dict[str, Any]:
     _require_local(request)
     return fs_jobs.shelf_transfer(request.headers.get("host", ""))
+
+
+# ---------------------------------------------------------------------------
+# Phase C: index-backed structured search + archive browsing/extraction
+# ---------------------------------------------------------------------------
+
+
+class IndexConfigRequest(BaseModel):
+    enabled: bool | None = None
+    roots: list[str] | None = None
+    content_search: bool | None = None
+
+
+class IndexRebuildRequest(BaseModel):
+    roots: list[str] | None = None
+
+
+class ArchiveExtractRequest(BaseModel):
+    path: str
+    dest: str
+    entries: list[str] | None = None
+
+
+@router.get("/api/fs/search")
+async def fs_search(
+    request: Request,
+    q: str = "",
+    root: str | None = None,
+    limit: int = 200,
+    show_hidden: bool = False,
+) -> dict[str, Any]:
+    _require_local(request)
+    from backend.services import fs_index
+
+    return await _run_bounded(fs_index.search, q, root=root, limit=limit, show_hidden=show_hidden)
+
+
+@router.get("/api/fs/index/status")
+def fs_index_status(request: Request) -> dict[str, Any]:
+    _require_local(request)
+    from backend.services import fs_index
+
+    return fs_index.index_status()
+
+
+@router.post("/api/fs/index/rebuild")
+async def fs_index_rebuild(
+    request: Request, payload: IndexRebuildRequest | None = None
+) -> dict[str, Any]:
+    _require_local(request)
+    from backend.services import fs_index
+
+    data = payload.model_dump(exclude_unset=True) if payload is not None else {}
+    return await asyncio.to_thread(fs_index.rebuild_index, data)
+
+
+@router.post("/api/fs/index/config")
+async def fs_index_config(request: Request, payload: IndexConfigRequest) -> dict[str, Any]:
+    _require_local(request)
+    from backend.services import fs_index
+
+    return await asyncio.to_thread(fs_index.configure_index, payload.model_dump(exclude_unset=True))
+
+
+@router.post("/api/fs/archive/extract")
+async def fs_archive_extract(request: Request, payload: ArchiveExtractRequest) -> dict[str, Any]:
+    _require_local(request)
+    from backend.services import fs_archives
+
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(
+                fs_archives.extract_archive, payload.path, payload.dest, payload.entries
+            ),
+            timeout=60.0,
+        )
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="Archive extraction timed out") from exc

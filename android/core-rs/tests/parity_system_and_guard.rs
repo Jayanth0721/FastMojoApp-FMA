@@ -188,6 +188,10 @@ async fn test_lan_privacy_guard_fail_closed_and_blocks_remote_workspace() {
         "/api/convert/formats",
         "/api/pdf/inspect",
         "/api/fs/thumbnail?path=secret.png",
+        "/api/fs/search?q=secret",
+        "/api/fs/index/status",
+        "/api/fs/list?path=C%3A%5Csecret.zip%3A%3A",
+        "/api/fs/archive/extract",
     ] {
         let mut req = Request::builder().uri(blocked).body(Body::empty()).unwrap();
         req.extensions_mut().insert(remote_ip);

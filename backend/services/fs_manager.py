@@ -171,6 +171,16 @@ def _entry_dict(path: Path, st: os.stat_result | None, is_dir: bool, is_symlink:
     }
 
 
+def _notify_index_changed(paths: list[Any]) -> None:
+    """Best-effort incremental refresh hook for the optional filename index."""
+    try:
+        from backend.services import fs_index
+
+        fs_index.notify_paths_changed([str(p) for p in paths if p is not None])
+    except Exception:
+        pass
+
+
 def _safe_stat(entry: os.DirEntry) -> os.stat_result | None:
     try:
         return entry.stat(follow_symlinks=False)
@@ -343,6 +353,17 @@ def list_directory(
     limit: int = DEFAULT_LIST_LIMIT,
 ) -> dict[str, Any]:
     """List a directory with folders-first sorting and opaque offset pagination."""
+    if isinstance(raw_path, str) and "::" in raw_path and not raw_path.strip().lower().startswith("nas://"):
+        from backend.services import fs_archives
+
+        return fs_archives.list_archive(
+            raw_path,
+            sort=sort,
+            order=order,
+            show_hidden=show_hidden,
+            cursor=cursor,
+            limit=limit,
+        )
     path = validate_fs_path(raw_path)
     if not path.exists():
         raise HTTPException(status_code=404, detail="Folder not found")
@@ -433,6 +454,10 @@ def _folder_stats(path: Path, recursive: bool) -> tuple[int, int]:
 
 def stat_path(raw_path: str, recursive: bool = False) -> dict[str, Any]:
     """Return metadata for one path plus shallow child count and optional recursive folder size."""
+    if isinstance(raw_path, str) and "::" in raw_path and not raw_path.strip().lower().startswith("nas://"):
+        from backend.services import fs_archives
+
+        return fs_archives.stat_archive_entry(raw_path, recursive=recursive)
     path = validate_fs_path(raw_path)
     try:
         st = path.stat()
@@ -498,6 +523,7 @@ def make_directory(parent_raw: str, name_raw: str) -> dict[str, Any]:
     except OSError as exc:
         raise HTTPException(status_code=400, detail=f"Cannot create folder: {exc}") from exc
     _push_journal(_new_op("mkdir", f"New folder {name}", created=[str(target)]))
+    _notify_index_changed([target])
     return {**_entry_dict(target, st, True, False), "success": True, **_journal_public()}
 
 
@@ -521,6 +547,7 @@ def rename_path(raw_path: str, new_name_raw: str) -> dict[str, Any]:
     except OSError as exc:
         raise HTTPException(status_code=400, detail=f"Cannot rename: {exc}") from exc
     _push_journal(_new_op("rename", f"Rename {path.name} to {new_name}", pairs=[[str(path), str(target)]]))
+    _notify_index_changed([path, target])
     st = target.stat()
     return {**_entry_dict(target, st, target.is_dir(), target.is_symlink()), "success": True, **_journal_public()}
 
@@ -594,6 +621,7 @@ def copy_paths(sources: list[str], dest_raw: str) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=f"Copy failed: {exc}") from exc
     label = f"Copy {len(done)} item{'s' if len(done) != 1 else ''}"
     _push_journal(_new_op("copy", label, pairs=done))
+    _notify_index_changed([created for _, created in done])
     return {"success": True, "count": len(done), "pairs": done, **_journal_public()}
 
 
@@ -614,6 +642,7 @@ def move_paths(sources: list[str], dest_raw: str) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=f"Move failed: {exc}") from exc
     label = f"Move {len(done)} item{'s' if len(done) != 1 else ''}"
     _push_journal(_new_op("move", label, pairs=done))
+    _notify_index_changed([p for pair in done for p in pair])
     return {"success": True, "count": len(done), "pairs": done, **_journal_public()}
 
 
@@ -638,6 +667,7 @@ def delete_paths(paths: list[str], trash: bool = True) -> dict[str, Any]:
         items = _trash_paths(targets)
         label = f"Delete {len(items)} item{'s' if len(items) != 1 else ''}"
         _push_journal(_new_op("trash", label, items=items))
+        _notify_index_changed(targets)
         return {
             "success": True,
             "count": len(items),
@@ -656,6 +686,7 @@ def delete_paths(paths: list[str], trash: bool = True) -> dict[str, Any]:
         raise HTTPException(status_code=403, detail="Permission denied") from exc
     except OSError as exc:
         raise HTTPException(status_code=400, detail=f"Delete failed: {exc}") from exc
+    _notify_index_changed(targets)
     return {
         "success": True,
         "count": len(targets),
@@ -1064,7 +1095,26 @@ def undo_last() -> dict[str, Any]:
         raise HTTPException(status_code=409, detail=f"Undo failed: {exc}") from exc
     with _JOURNAL_LOCK:
         _REDO_STACK.append(op)
+    _notify_index_changed(_op_index_paths(op))
     return {"success": True, "action": op["kind"], "label": op["label"], **_journal_public()}
+
+
+def _op_index_paths(op: dict[str, Any]) -> list[str]:
+    out: list[str] = []
+    for pair in op.get("pairs") or []:
+        if isinstance(pair, (list, tuple)):
+            out.extend(str(p) for p in pair if p)
+    for key in ("created", "sources"):
+        for p in op.get(key) or []:
+            out.append(str(p))
+    for item in op.get("items") or []:
+        if isinstance(item, dict) and item.get("path"):
+            out.append(str(item["path"]))
+        elif isinstance(item, str):
+            out.append(item)
+    if op.get("archive"):
+        out.append(str(op["archive"]))
+    return out
 
 
 def redo_last() -> dict[str, Any]:
@@ -1084,6 +1134,7 @@ def redo_last() -> dict[str, Any]:
         raise HTTPException(status_code=409, detail=f"Redo failed: {exc}") from exc
     with _JOURNAL_LOCK:
         _UNDO_STACK.append(op)
+    _notify_index_changed(_op_index_paths(op))
     return {"success": True, "action": op["kind"], "label": op["label"], **_journal_public()}
 
 
@@ -1094,6 +1145,40 @@ def redo_last() -> dict[str, Any]:
 
 def build_raw_file_response(raw_path: str, request: Request) -> StreamingResponse | FileResponse:
     """Stream any local file with HTTP byte-range support (local-only endpoint)."""
+    if isinstance(raw_path, str) and "::" in raw_path and not raw_path.strip().lower().startswith("nas://"):
+        from backend.services import fs_archives
+
+        data, media_type = fs_archives.read_archive_entry_bytes(raw_path)
+        total = len(data)
+        headers = {"Accept-Ranges": "bytes", "X-Content-Type-Options": "nosniff"}
+        range_header = request.headers.get("range", "")
+        if range_header.lower().startswith("bytes=") and total > 0:
+            spec = range_header.split("=", 1)[1].split(",", 1)[0].strip()
+            start_s, _, end_s = spec.partition("-")
+            try:
+                if start_s:
+                    start = int(start_s)
+                    end = int(end_s) if end_s else total - 1
+                else:
+                    suffix = int(end_s)
+                    start = max(0, total - suffix)
+                    end = total - 1
+            except ValueError:
+                start, end = 0, total - 1
+            if start < 0 or start >= total or end < start:
+                return Response(
+                    status_code=416,
+                    headers={**headers, "Content-Range": f"bytes */{total}"},
+                )
+            end = min(end, total - 1)
+            chunk = data[start: end + 1]
+            headers.update({
+                "Content-Range": f"bytes {start}-{end}/{total}",
+                "Content-Length": str(len(chunk)),
+            })
+            return Response(content=chunk, status_code=206, media_type=media_type, headers=headers)
+        headers["Content-Length"] = str(total)
+        return Response(content=data, media_type=media_type, headers=headers)
     path = validate_fs_path(raw_path)
     if not path.exists():
         raise HTTPException(status_code=404, detail="File not found")
@@ -1241,6 +1326,24 @@ def build_thumbnail_response(raw_path: str, size: int = THUMB_DEFAULT_SIZE) -> R
 
 def read_text_preview(raw_path: str, max_bytes: int = MAX_TEXT_PREVIEW_BYTES) -> dict[str, Any]:
     """Return a bounded UTF-8 text preview for Markdown/code/plain-text Quick Look."""
+    if isinstance(raw_path, str) and "::" in raw_path and not raw_path.strip().lower().startswith("nas://"):
+        from backend.services import fs_archives
+
+        data, mime = fs_archives.read_archive_entry_bytes(raw_path, max_bytes=max(1024, min(int(max_bytes or MAX_TEXT_PREVIEW_BYTES), 2_000_000)))
+        max_bytes = max(1024, min(int(max_bytes or MAX_TEXT_PREVIEW_BYTES), 2_000_000))
+        head = data[:max_bytes]
+        binary = b"\x00" in head[:4096]
+        content = "" if binary else head.decode("utf-8", errors="replace").lstrip("\ufeff")
+        inner_name = raw_path.split("::", 1)[1].rstrip("/").rsplit("/", 1)[-1]
+        return {
+            "path": raw_path,
+            "name": inner_name,
+            "size": len(data),
+            "truncated": len(data) >= max_bytes,
+            "binary": binary,
+            "content": content,
+            "mime": mime,
+        }
     path = validate_fs_path(raw_path)
     if not path.exists():
         raise HTTPException(status_code=404, detail="File not found")
@@ -1434,6 +1537,7 @@ def batch_rename(
     _move_pairs_checked(moves, "rename")
     label = f"Batch rename {len(moves)} item{'s' if len(moves) != 1 else ''}"
     _push_journal(_new_op("rename", label, pairs=[[str(a), str(b)] for a, b in moves]))
+    _notify_index_changed([p for pair in moves for p in pair])
     return {
         **preview,
         "dry_run": False,
@@ -1548,6 +1652,7 @@ def create_zip_archive(paths: list[str], dest_raw: str, name: str = "") -> dict[
         raise HTTPException(status_code=400, detail=f"Could not create archive: {exc}") from exc
     label = f"Create archive {archive_name}"
     _push_journal(_new_op("archive", label, archive=str(target), sources=[str(s) for s in sources]))
+    _notify_index_changed([target])
     return {
         "success": True,
         "archive": str(target),

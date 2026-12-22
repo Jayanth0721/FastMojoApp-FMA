@@ -120,7 +120,7 @@ pub struct FsEntry {
     pub readonly: bool,
 }
 
-fn entry_kind(name: &str, is_dir: bool) -> &'static str {
+pub(crate) fn entry_kind(name: &str, is_dir: bool) -> &'static str {
     if is_dir {
         return "folder";
     }
@@ -146,7 +146,7 @@ fn entry_kind(name: &str, is_dir: bool) -> &'static str {
     }
 }
 
-fn mime_for(path: &Path, is_dir: bool) -> &'static str {
+pub(crate) fn mime_for(path: &Path, is_dir: bool) -> &'static str {
     if is_dir {
         return "inode/directory";
     }
@@ -257,6 +257,16 @@ pub fn list_directory_sync(
     cursor: Option<&str>,
     limit: usize,
 ) -> Result<Value, (StatusCode, String)> {
+    if raw_path.contains("::") {
+        return crate::fs_archives::list_archive(
+            raw_path,
+            sort,
+            order,
+            show_hidden,
+            cursor,
+            limit,
+        );
+    }
     let path = validate_fs_path(raw_path).map_err(|s| (s, "Invalid path".to_string()))?;
     let meta = fs::metadata(&path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -379,6 +389,9 @@ fn folder_stats(path: &Path, recursive: bool) -> (u64, u64) {
 
 /// Synchronous stat used by `GET /api/fs/stat`.
 pub fn stat_path_sync(raw_path: &str, recursive: bool) -> Result<Value, (StatusCode, String)> {
+    if raw_path.contains("::") {
+        return crate::fs_archives::stat_archive_entry(raw_path, recursive);
+    }
     let path = validate_fs_path(raw_path).map_err(|s| (s, "Invalid path".to_string()))?;
     let meta = fs::metadata(&path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -661,9 +674,11 @@ pub fn copy_paths_sync(sources: &[String], dest_raw: &str) -> Result<Value, (Sta
         done.push((src.to_string_lossy().to_string(), target.to_string_lossy().to_string()));
     }
     let count = done.len();
+    let changed: Vec<String> = done.iter().map(|(_, t)| t.clone()).collect();
     let mut op = new_op("copy", format!("Copy {count} item{}", if count == 1 { "" } else { "s" }));
     op.pairs = done.clone();
     push_journal(op);
+    crate::fs_index::notify_paths_changed(&changed);
     Ok(with_journal(json!({
         "success": true,
         "count": count,
@@ -684,9 +699,14 @@ pub fn move_paths_sync(sources: &[String], dest_raw: &str) -> Result<Value, (Sta
         done.push((src.to_string_lossy().to_string(), target.to_string_lossy().to_string()));
     }
     let count = done.len();
+    let changed: Vec<String> = done
+        .iter()
+        .flat_map(|(s, t)| [s.clone(), t.clone()])
+        .collect();
     let mut op = new_op("move", format!("Move {count} item{}", if count == 1 { "" } else { "s" }));
     op.pairs = done.clone();
     push_journal(op);
+    crate::fs_index::notify_paths_changed(&changed);
     Ok(with_journal(json!({
         "success": true,
         "count": count,
@@ -710,6 +730,7 @@ pub fn make_directory_sync(parent_raw: &str, name_raw: &str) -> Result<Value, (S
     let mut op = new_op("mkdir", format!("New folder {name}"));
     op.created = vec![target.to_string_lossy().to_string()];
     push_journal(op);
+    crate::fs_index::notify_paths_changed(&[target.to_string_lossy().to_string()]);
     let mut v = serde_json::to_value(&entry).unwrap_or_else(|_| json!({}));
     if let Some(obj) = v.as_object_mut() {
         obj.insert("success".into(), json!(true));
@@ -742,6 +763,10 @@ pub fn rename_path_sync(raw_path: &str, new_name_raw: &str) -> Result<Value, (St
         );
         op.pairs = vec![(path.to_string_lossy().to_string(), target.to_string_lossy().to_string())];
         push_journal(op);
+        crate::fs_index::notify_paths_changed(&[
+            path.to_string_lossy().to_string(),
+            target.to_string_lossy().to_string(),
+        ]);
     }
     let meta = fs::metadata(&target).ok();
     let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
@@ -783,6 +808,8 @@ pub fn delete_paths_sync(
         let mut op = new_op("trash", format!("Delete {count} item{}", if count == 1 { "" } else { "s" }));
         op.items = items.clone();
         push_journal(op);
+        let changed: Vec<String> = targets.iter().map(|p| p.to_string_lossy().to_string()).collect();
+        crate::fs_index::notify_paths_changed(&changed);
         Ok(with_journal(json!({
             "success": true,
             "count": count,
@@ -793,6 +820,8 @@ pub fn delete_paths_sync(
         for p in &targets {
             remove_any(p).map_err(|e| (StatusCode::BAD_REQUEST, format!("Delete failed: {e}")))?;
         }
+        let changed: Vec<String> = targets.iter().map(|p| p.to_string_lossy().to_string()).collect();
+        crate::fs_index::notify_paths_changed(&changed);
         Ok(with_journal(json!({
             "success": true,
             "count": targets.len(),
@@ -931,6 +960,26 @@ fn apply_op(state: &AppState, op: &mut JournalOp, reverse: bool) -> Result<(), (
     Ok(())
 }
 
+fn op_index_paths(op: &JournalOp) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (a, b) in &op.pairs {
+        out.push(a.clone());
+        out.push(b.clone());
+    }
+    out.extend(op.created.iter().cloned());
+    for it in &op.items {
+        out.push(it.path.clone());
+    }
+    for it in &op.undo_trash {
+        out.push(it.path.clone());
+    }
+    if !op.archive.is_empty() {
+        out.push(op.archive.clone());
+    }
+    out.extend(op.sources.iter().cloned());
+    out
+}
+
 pub fn undo_last_sync(state: &AppState) -> Result<Value, (StatusCode, String)> {
     let mut op = {
         let mut guard = journal().lock().unwrap_or_else(|e| e.into_inner());
@@ -945,10 +994,12 @@ pub fn undo_last_sync(state: &AppState) -> Result<Value, (StatusCode, String)> {
         return Err(err);
     }
     let (action, label) = (op.kind.clone(), op.label.clone());
+    let changed = op_index_paths(&op);
     {
         let mut guard = journal().lock().unwrap_or_else(|e| e.into_inner());
         guard.redo.push(op);
     }
+    crate::fs_index::notify_paths_changed(&changed);
     Ok(with_journal(json!({ "success": true, "action": action, "label": label })))
 }
 
@@ -966,10 +1017,12 @@ pub fn redo_last_sync(state: &AppState) -> Result<Value, (StatusCode, String)> {
         return Err(err);
     }
     let (action, label) = (op.kind.clone(), op.label.clone());
+    let changed = op_index_paths(&op);
     {
         let mut guard = journal().lock().unwrap_or_else(|e| e.into_inner());
         guard.undo.push(op);
     }
+    crate::fs_index::notify_paths_changed(&changed);
     Ok(with_journal(json!({ "success": true, "action": action, "label": label })))
 }
 
@@ -1259,8 +1312,66 @@ pub struct FsRawQuery {
     pub path: String,
 }
 
+/// Serves bounded in-memory bytes (archive members) with the same HTTP `206` byte-range
+/// contract as `media::serve_path_with_ranges`.
+fn serve_bytes_with_ranges(data: Vec<u8>, media_type: &str, headers: &axum::http::HeaderMap) -> Response {
+    let file_size = data.len() as u64;
+    match crate::media::parse_byte_range(headers, file_size) {
+        crate::media::RangeDecision::Unsatisfiable => (
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            [(header::CONTENT_RANGE, format!("bytes */{file_size}"))],
+            Json(json!({ "detail": "Requested range not satisfiable" })),
+        )
+            .into_response(),
+        crate::media::RangeDecision::Partial { start, end } => {
+            let slice = data
+                .get(start as usize..=(end as usize).min(data.len().saturating_sub(1)))
+                .unwrap_or(&[]);
+            (
+                StatusCode::PARTIAL_CONTENT,
+                [
+                    (header::CONTENT_RANGE, format!("bytes {start}-{end}/{file_size}")),
+                    (header::ACCEPT_RANGES, "bytes".to_string()),
+                    (header::CONTENT_LENGTH, slice.len().to_string()),
+                    (header::CONTENT_TYPE, media_type.to_string()),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                ],
+                slice.to_vec(),
+            )
+                .into_response()
+        }
+        crate::media::RangeDecision::Full => (
+            StatusCode::OK,
+            [
+                (header::ACCEPT_RANGES, "bytes".to_string()),
+                (header::CONTENT_LENGTH, file_size.to_string()),
+                (header::CONTENT_TYPE, media_type.to_string()),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            ],
+            data,
+        )
+            .into_response(),
+    }
+}
+
 /// `GET /api/fs/raw?path=...`: byte-range streaming for any local file (Quick Look).
 pub async fn fs_raw(Query(q): Query<FsRawQuery>, req: Request) -> Response {
+    let headers = req.headers().clone();
+    if q.path.contains("::") {
+        let raw_path = q.path;
+        return match tokio::task::spawn_blocking(move || {
+            crate::fs_archives::read_archive_entry_bytes(
+                &raw_path,
+                crate::fs_archives::MAX_ARCHIVE_PREVIEW_BYTES,
+            )
+        })
+        .await
+        {
+            Ok(Ok((data, mime))) => serve_bytes_with_ranges(data, &mime, &headers),
+            Ok(Err((st, msg))) => json_error(st, &msg),
+            Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Filesystem worker failed"),
+        };
+    }
     let path = match validate_fs_path(&q.path) {
         Ok(p) => p,
         Err(st) => return json_error(st, "Invalid path"),
@@ -1273,7 +1384,6 @@ pub async fn fs_raw(Query(q): Query<FsRawQuery>, req: Request) -> Response {
         return json_error(StatusCode::BAD_REQUEST, "Path is not a file");
     }
     let mime = mime_for(&path, false);
-    let headers = req.headers().clone();
     crate::media::serve_path_with_ranges(&path, mime, &headers).await
 }
 
@@ -1286,6 +1396,18 @@ pub struct FsTextQuery {
 /// `GET /api/fs/text?path=...&max_bytes=...`: bounded UTF-8 text preview for Quick Look.
 pub async fn fs_text(Query(q): Query<FsTextQuery>) -> Response {
     let max_bytes = q.max_bytes.unwrap_or(MAX_TEXT_PREVIEW_BYTES).clamp(1024, 2_000_000);
+    if q.path.contains("::") {
+        let raw_path = q.path;
+        return match tokio::task::spawn_blocking(move || {
+            crate::fs_archives::read_archive_text_preview(&raw_path, max_bytes)
+        })
+        .await
+        {
+            Ok(Ok(v)) => Json(v).into_response(),
+            Ok(Err((st, msg))) => json_error(st, &msg),
+            Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Filesystem worker failed"),
+        };
+    }
     let path = match validate_fs_path(&q.path) {
         Ok(p) => p,
         Err(st) => return json_error(st, "Invalid path"),
