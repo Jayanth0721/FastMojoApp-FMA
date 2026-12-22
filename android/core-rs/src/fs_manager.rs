@@ -9,10 +9,11 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use axum::body::Body;
 use axum::extract::{Query, Request, State};
-use axum::http::{StatusCode};
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,10 @@ pub const DEFAULT_LIST_LIMIT: usize = 500;
 const JOURNAL_LIMIT: usize = 100;
 const MAX_TEXT_PREVIEW_BYTES: usize = 256 * 1024;
 const MAX_FOLDER_SIZE_ENTRIES: usize = 50_000;
+const THUMB_MIN_SIZE: usize = 48;
+const THUMB_MAX_SIZE: usize = 1024;
+const THUMB_DEFAULT_SIZE: usize = 256;
+const THUMB_FFMPEG_TIMEOUT: Duration = Duration::from_millis(3500);
 
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "avi", "mkv", "mov", "webm", "flv", "wmv", "m4v", "ts", "mts", "m2ts", "3gp"];
 const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac", "wma", "opus", "aiff", "amr"];
@@ -1292,6 +1297,174 @@ pub async fn fs_text(Query(q): Query<FsTextQuery>) -> Response {
     }
 }
 
+#[derive(Debug, Deserialize)]
+pub struct FsThumbQuery {
+    pub path: String,
+    pub size: Option<usize>,
+}
+
+struct ThumbnailBytes {
+    bytes: Vec<u8>,
+    cache_hit: bool,
+}
+
+fn thumb_cache_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("FASTMOJO_THUMB_CACHE_DIR") {
+        if !dir.trim().is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    std::env::temp_dir().join("FastMojoApp").join("fs_thumbnails")
+}
+
+fn thumb_cache_key(path: &Path, size: usize, file_size: u64, modified_ns: u128) -> String {
+    let raw = format!(
+        "v1|{}|{}|{}|{}",
+        path.to_string_lossy().to_lowercase(),
+        file_size,
+        modified_ns,
+        size
+    );
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in raw.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn render_image_thumbnail(path: &Path, size: usize) -> Option<Vec<u8>> {
+    let img = image::open(path).ok()?;
+    let thumb = img.thumbnail(size as u32, size as u32).to_rgb8();
+    let mut out = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 82);
+    encoder.encode_image(&thumb).ok()?;
+    if out.len() > 32 {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+fn render_thumbnail_with_ffmpeg(
+    ffmpeg: &Path,
+    path: &Path,
+    size: usize,
+    seek: Option<f64>,
+) -> Option<Vec<u8>> {
+    let mut cmd = std::process::Command::new(ffmpeg);
+    if let Some(sec) = seek {
+        cmd.args(["-ss", &format!("{sec:.3}")]);
+    }
+    cmd.args(["-hide_banner", "-loglevel", "error", "-i"])
+        .arg(path)
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            &format!("scale={size}:{size}:force_original_aspect_ratio=decrease"),
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "mjpeg",
+            "pipe:1",
+        ]);
+    let out = crate::media::run_command_with_timeout(&mut cmd, THUMB_FFMPEG_TIMEOUT)?;
+    if out.status.success() && out.stdout.len() > 32 {
+        Some(out.stdout)
+    } else {
+        None
+    }
+}
+
+fn build_thumbnail_sync(raw_path: &str, size: usize) -> Result<ThumbnailBytes, (StatusCode, String)> {
+    let path = validate_fs_path(raw_path).map_err(|st| (st, "Invalid path".to_string()))?;
+    let meta = fs::metadata(&path).map_err(|_| (StatusCode::NOT_FOUND, "File not found".to_string()))?;
+    if !meta.is_file() {
+        return Err((StatusCode::BAD_REQUEST, "Thumbnails are only available for files".to_string()));
+    }
+    let size = size.clamp(THUMB_MIN_SIZE, THUMB_MAX_SIZE);
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let is_image = IMAGE_EXTENSIONS.contains(&ext.as_str())
+        || matches!(ext.as_str(), "heic" | "avif" | "raw");
+    let is_video = VIDEO_EXTENSIONS.contains(&ext.as_str());
+    if !is_image && !is_video {
+        return Err((StatusCode::UNPROCESSABLE_ENTITY, "No thumbnail available for this file type".to_string()));
+    }
+    let modified_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let key = thumb_cache_key(&path, size, meta.len(), modified_ns);
+    let cache_dir = thumb_cache_dir();
+    let _ = fs::create_dir_all(&cache_dir);
+    let cache_path = cache_dir.join(format!("{key}.jpg"));
+    if let Ok(data) = fs::read(&cache_path) {
+        if data.len() > 32 {
+            return Ok(ThumbnailBytes { bytes: data, cache_hit: true });
+        }
+    }
+    let mut bytes = if is_image {
+        render_image_thumbnail(&path, size)
+    } else {
+        None
+    };
+    if bytes.is_none() {
+        let ffmpeg = crate::media::resolve_media_tool(None, "ffmpeg").ok_or_else(|| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Thumbnails require ffmpeg for this file".to_string(),
+            )
+        })?;
+        if is_video && meta.len() > 64 * 1024 {
+            bytes = render_thumbnail_with_ffmpeg(&ffmpeg, &path, size, Some(0.5));
+        }
+        if bytes.is_none() {
+            bytes = render_thumbnail_with_ffmpeg(&ffmpeg, &path, size, None);
+        }
+    }
+    let bytes = bytes.ok_or_else(|| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Could not generate thumbnail for this file".to_string(),
+        )
+    })?;
+    let tmp = cache_dir.join(format!("{key}.{}.tmp", std::process::id()));
+    if fs::write(&tmp, &bytes).is_ok() {
+        let _ = fs::remove_file(&cache_path);
+        let _ = fs::rename(&tmp, &cache_path);
+        let _ = fs::remove_file(&tmp);
+    }
+    Ok(ThumbnailBytes { bytes, cache_hit: false })
+}
+
+/// `GET /api/fs/thumbnail?path=...&size=256`: disk-cached JPEG thumbnails for grids and photos.
+pub async fn fs_thumbnail(Query(q): Query<FsThumbQuery>) -> Response {
+    let size = q.size.unwrap_or(THUMB_DEFAULT_SIZE);
+    match tokio::task::spawn_blocking(move || build_thumbnail_sync(&q.path, size)).await {
+        Ok(Ok(thumb)) => {
+            let mut resp = Response::new(Body::from(thumb.bytes));
+            *resp.status_mut() = StatusCode::OK;
+            let headers = resp.headers_mut();
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
+            headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=3600"));
+            headers.insert(
+                header::HeaderName::from_static("x-thumb-cache"),
+                HeaderValue::from_static(if thumb.cache_hit { "hit" } else { "miss" }),
+            );
+            resp
+        }
+        Ok(Err((st, msg))) => json_error(st, &msg),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Filesystem worker failed"),
+    }
+}
+
 fn read_text_preview_sync(path: &Path, max_bytes: usize) -> Result<Value, (StatusCode, String)> {
     let meta = fs::metadata(path).map_err(|_| (StatusCode::NOT_FOUND, "File not found".to_string()))?;
     if !meta.is_file() {
@@ -1534,5 +1707,56 @@ mod tests {
         let t = read_text_preview_sync(&root.join("big.txt"), 2048).unwrap();
         assert_eq!(t["truncated"], true);
         assert_eq!(t["content"].as_str().unwrap().len(), 2048);
+    }
+
+    #[test]
+    fn thumbnail_cache_validation_and_errors() {
+        let _g = lock();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let cache = root.join("thumb_cache");
+        std::env::set_var("FASTMOJO_THUMB_CACHE_DIR", &cache);
+        let img_path = root.join("sample.png");
+        let img = image::RgbImage::from_pixel(320, 160, image::Rgb([200, 40, 40]));
+        img.save(&img_path).unwrap();
+
+        let first = build_thumbnail_sync(img_path.to_str().unwrap(), 128).unwrap();
+        assert!(!first.cache_hit);
+        assert!(first.bytes.starts_with(&[0xff, 0xd8]));
+        let decoded = image::load_from_memory(&first.bytes).unwrap();
+        assert!(decoded.width() <= 128 && decoded.height() <= 128);
+
+        let second = build_thumbnail_sync(img_path.to_str().unwrap(), 128).unwrap();
+        assert!(second.cache_hit);
+        assert_eq!(first.bytes, second.bytes);
+
+        let tiny = build_thumbnail_sync(img_path.to_str().unwrap(), 1).unwrap();
+        let decoded_tiny = image::load_from_memory(&tiny.bytes).unwrap();
+        assert!(decoded_tiny.width() <= 48 && decoded_tiny.height() <= 48);
+
+        let txt = root.join("note.txt");
+        fs::write(&txt, b"hello").unwrap();
+        assert_eq!(
+            build_thumbnail_sync(txt.to_str().unwrap(), 128).err().unwrap().0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            build_thumbnail_sync(root.to_str().unwrap(), 128).err().unwrap().0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            build_thumbnail_sync(root.join("missing.png").to_str().unwrap(), 128).err().unwrap().0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            build_thumbnail_sync("relative/sample.png", 128).err().unwrap().0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            build_thumbnail_sync("bad\0path.png", 128).err().unwrap().0,
+            StatusCode::BAD_REQUEST
+        );
+
+        std::env::remove_var("FASTMOJO_THUMB_CACHE_DIR");
     }
 }

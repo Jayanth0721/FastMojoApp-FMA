@@ -359,6 +359,7 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/fs/undo", post(fs_manager::fs_undo))
         .route("/api/fs/redo", post(fs_manager::fs_redo))
         .route("/api/fs/raw", get(fs_manager::fs_raw))
+        .route("/api/fs/thumbnail", get(fs_manager::fs_thumbnail))
         .route("/api/fs/text", get(fs_manager::fs_text))
         // Phase B File Manager routes (local-only via lan_privacy_guard)
         .route("/api/fs/jobs/copy", post(fs_jobs::fs_jobs_copy))

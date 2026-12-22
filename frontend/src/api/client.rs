@@ -2297,6 +2297,15 @@ impl ApiClient {
         self.fs_raw_url(path)
     }
 
+    pub fn fs_thumbnail_url(&self, path: &str, size: usize, version: u64) -> String {
+        self.url(&format!(
+            "/api/fs/thumbnail?path={}&size={}&v={}",
+            encode_uri_component(path),
+            size,
+            version
+        ))
+    }
+
     pub async fn fs_fetch_bytes(&self, path: &str) -> Result<Vec<u8>, String> {
         let resp = self
             .client

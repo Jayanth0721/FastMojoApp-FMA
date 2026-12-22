@@ -182,7 +182,13 @@ async fn test_lan_privacy_guard_fail_closed_and_blocks_remote_workspace() {
     assert_eq!(app.clone().oneshot(bare_req).await.unwrap().status(), StatusCode::FORBIDDEN);
 
     let remote_ip = ConnectInfo(SocketAddr::from(([192, 168, 1, 77], 55000)));
-    for blocked in ["/api/vault/list", "/api/settings", "/api/convert/formats", "/api/pdf/inspect"] {
+    for blocked in [
+        "/api/vault/list",
+        "/api/settings",
+        "/api/convert/formats",
+        "/api/pdf/inspect",
+        "/api/fs/thumbnail?path=secret.png",
+    ] {
         let mut req = Request::builder().uri(blocked).body(Body::empty()).unwrap();
         req.extensions_mut().insert(remote_ip);
         let resp = app.clone().oneshot(req).await.unwrap();

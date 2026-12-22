@@ -237,7 +237,7 @@ async fn extract_form_fields(
 }
 
 /// Runs a short-lived subprocess (e.g. `ffprobe`) with piped I/O and kills it if `timeout` elapses.
-fn run_command_with_timeout(
+pub(crate) fn run_command_with_timeout(
     cmd: &mut Command,
     timeout: Duration,
 ) -> Option<std::process::Output> {

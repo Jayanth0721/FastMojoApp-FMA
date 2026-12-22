@@ -25,6 +25,8 @@ pub const PAGE_LIMIT: usize = 500;
 pub const DEFAULT_COL_WIDTHS: [f64; 4] = [340.0, 110.0, 130.0, 170.0];
 pub const MIN_COL_WIDTH: f64 = 72.0;
 pub const MAX_COL_WIDTH: f64 = 900.0;
+pub const MILLER_ROW_H: f64 = 30.0;
+pub const MILLER_MAX_ANCESTORS: usize = 4;
 const PREFS_KEY_PREFIX: &str = "fma.fs.view:";
 
 // ---------------------------------------------------------------------------
@@ -36,6 +38,8 @@ pub enum ViewMode {
     Details,
     List,
     Icons,
+    Columns,
+    Photos,
 }
 
 impl ViewMode {
@@ -44,15 +48,28 @@ impl ViewMode {
             ViewMode::Details => "details",
             ViewMode::List => "list",
             ViewMode::Icons => "icons",
+            ViewMode::Columns => "columns",
+            ViewMode::Photos => "photos",
         }
     }
     pub fn from_str(s: &str) -> Self {
         match s {
             "list" => ViewMode::List,
             "icons" => ViewMode::Icons,
+            "columns" => ViewMode::Columns,
+            "photos" => ViewMode::Photos,
             _ => ViewMode::Details,
         }
     }
+}
+
+/// One side column in Miller (Columns) view: an ancestor listing or the selected folder preview.
+#[derive(Clone, PartialEq)]
+pub struct MillerColumn {
+    pub path: String,
+    pub entries: Vec<FsEntry>,
+    pub loading: bool,
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -160,6 +177,11 @@ pub fn load_folder_prefs(path: &str) -> FolderPrefs {
         .unwrap_or_default()
 }
 
+/// True when this folder already has its own persisted view preferences.
+pub fn has_folder_prefs(path: &str) -> bool {
+    read_local_pref(&prefs_key(path)).is_some()
+}
+
 pub fn save_folder_prefs(path: &str, prefs: &FolderPrefs) {
     if path.trim().is_empty() {
         return;
@@ -199,6 +221,12 @@ pub struct Pane {
     pub scroll_top: f64,
     pub viewport_h: f64,
     pub viewport_w: f64,
+    pub miller_parents: Vec<MillerColumn>,
+    pub miller_preview: Option<MillerColumn>,
+    pub miller_seq: u64,
+    pub miller_preview_seq: u64,
+    pub miller_scroll: f64,
+    pub miller_vh: f64,
 }
 
 impl Pane {
@@ -232,6 +260,12 @@ impl Pane {
             scroll_top: 0.0,
             viewport_h: 520.0,
             viewport_w: 900.0,
+            miller_parents: Vec::new(),
+            miller_preview: None,
+            miller_seq: 0,
+            miller_preview_seq: 0,
+            miller_scroll: 0.0,
+            miller_vh: 480.0,
         };
         pane.apply_prefs();
         pane
@@ -552,6 +586,48 @@ pub fn format_modified(ms: u64) -> String {
     let mo = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = if mo <= 2 { y + 1 } else { y };
     format!("{year:04}-{mo:02}-{d:02} {h:02}:{m:02}")
+}
+
+pub fn year_month_from_ms(ms: u64) -> (i32, u32) {
+    if ms == 0 {
+        return (0, 0);
+    }
+    let secs = (ms / 1000) as i64;
+    let days = secs.div_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if mo <= 2 { y + 1 } else { y };
+    (year as i32, mo as u32)
+}
+
+pub fn month_label(year: i32, month: u32) -> String {
+    if year == 0 || month == 0 {
+        return "Unknown date".to_string();
+    }
+    const NAMES: [&str; 12] = [
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December",
+    ];
+    let name = NAMES.get((month as usize).saturating_sub(1)).copied().unwrap_or("Month");
+    format!("{name} {year}")
+}
+
+/// Short scrubber label: "Dec '26".
+pub fn month_short_label(year: i32, month: u32) -> String {
+    if year == 0 || month == 0 {
+        return "?".to_string();
+    }
+    const NAMES: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let name = NAMES.get((month as usize).saturating_sub(1)).copied().unwrap_or("?");
+    format!("{name} '{}", (year % 100).abs())
 }
 
 pub fn kind_icon(kind: &str, is_dir: bool) -> IconKind {
@@ -947,6 +1023,7 @@ pub fn load_pane(
         update_pane_by_id(state, pane_id, |p| p.loading = false);
         return;
     }
+    let api_miller = api.clone();
     spawn(async move {
         let result = api
             .fs_list(
@@ -963,49 +1040,256 @@ pub fn load_pane(
         } else {
             Some(api.fs_journal().await)
         };
+        let mut load_miller = false;
+        {
+            let mut st = state.write();
+            let Some(pane) = st.find_pane_mut(pane_id) else {
+                return;
+            };
+            if pane.list_seq != seq {
+                return;
+            }
+            match result {
+                Ok(res) => {
+                    if append {
+                        let mut seen: HashSet<String> =
+                            pane.entries.iter().map(|e| e.path.clone()).collect();
+                        for entry in res.entries {
+                            if seen.insert(entry.path.clone()) {
+                                pane.entries.push(entry);
+                            }
+                        }
+                        pane.loading_more = false;
+                    } else {
+                        pane.entries = res.entries;
+                        pane.selected.clear();
+                        pane.last_anchor = None;
+                        pane.scroll_top = 0.0;
+                        pane.loading = false;
+                        pane.load_error = None;
+                        if pane.view_mode == ViewMode::Columns {
+                            load_miller = true;
+                        }
+                    }
+                    pane.total = res.total;
+                    pane.next_cursor = res.next_cursor;
+                    if let Some(Ok(j)) = journal_res {
+                        st.journal = j;
+                    }
+                }
+                Err(err) => {
+                    if append {
+                        pane.loading_more = false;
+                    } else {
+                        pane.entries.clear();
+                        pane.total = 0;
+                        pane.next_cursor = None;
+                        pane.loading = false;
+                        pane.load_error = Some(err);
+                    }
+                }
+            }
+        }
+        if load_miller {
+            load_miller_columns(state, api_miller, pane_id);
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Miller (Columns) view
+// ---------------------------------------------------------------------------
+
+pub fn path_display_name(path: &str) -> String {
+    path_breadcrumbs(path)
+        .last()
+        .map(|(label, _)| label.clone())
+        .unwrap_or_else(|| path.to_string())
+}
+
+/// Ancestor folders shown as leading Miller columns (closest to the current folder, capped).
+pub fn miller_ancestor_paths(path: &str) -> Vec<String> {
+    let crumbs = path_breadcrumbs(path);
+    if crumbs.len() <= 1 {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = crumbs[..crumbs.len() - 1]
+        .iter()
+        .map(|(_, p)| p.clone())
+        .collect();
+    if out.len() > MILLER_MAX_ANCESTORS {
+        out = out.split_off(out.len() - MILLER_MAX_ANCESTORS);
+    }
+    out
+}
+
+/// Loads ancestor listings and the selected-folder preview for a pane in Columns view.
+pub fn load_miller_columns(mut state: Signal<ExplorerState>, api: ApiClient, pane_id: u64) {
+    let (path, show_hidden, ancestors, preview_dir, seq, preview_seq) = {
         let mut st = state.write();
         let Some(pane) = st.find_pane_mut(pane_id) else {
             return;
         };
-        if pane.list_seq != seq {
+        if pane.view_mode != ViewMode::Columns {
             return;
         }
-        match result {
-            Ok(res) => {
-                if append {
-                    let mut seen: HashSet<String> =
-                        pane.entries.iter().map(|e| e.path.clone()).collect();
-                    for entry in res.entries {
-                        if seen.insert(entry.path.clone()) {
-                            pane.entries.push(entry);
-                        }
-                    }
-                    pane.loading_more = false;
-                } else {
-                    pane.entries = res.entries;
-                    pane.selected.clear();
-                    pane.last_anchor = None;
-                    pane.scroll_top = 0.0;
-                    pane.loading = false;
-                    pane.load_error = None;
-                }
-                pane.total = res.total;
-                pane.next_cursor = res.next_cursor;
-                if let Some(Ok(j)) = journal_res {
-                    st.journal = j;
-                }
-            }
-            Err(err) => {
-                if append {
-                    pane.loading_more = false;
-                } else {
-                    pane.entries.clear();
-                    pane.total = 0;
-                    pane.next_cursor = None;
-                    pane.loading = false;
-                    pane.load_error = Some(err);
-                }
-            }
+        pane.miller_seq += 1;
+        pane.miller_preview_seq += 1;
+        let seq = pane.miller_seq;
+        let preview_seq = pane.miller_preview_seq;
+        let path = pane.path.clone();
+        let show_hidden = pane.show_hidden;
+        let ancestors = miller_ancestor_paths(&path);
+        let preview_dir = if pane.selected.len() == 1 {
+            let selected = pane.selected.iter().next().cloned().unwrap_or_default();
+            pane.entries
+                .iter()
+                .find(|e| e.path == selected && e.is_dir)
+                .map(|e| e.path.clone())
+        } else {
+            None
+        };
+        pane.miller_parents = ancestors
+            .iter()
+            .map(|p| MillerColumn {
+                path: p.clone(),
+                entries: Vec::new(),
+                loading: true,
+                error: None,
+            })
+            .collect();
+        pane.miller_preview = preview_dir.as_ref().map(|p| MillerColumn {
+            path: p.clone(),
+            entries: Vec::new(),
+            loading: true,
+            error: None,
+        });
+        pane.miller_scroll = 0.0;
+        (path, show_hidden, ancestors, preview_dir, seq, preview_seq)
+    };
+    if path.trim().is_empty() {
+        return;
+    }
+    spawn(async move {
+        let mut parent_cols: Vec<MillerColumn> = Vec::with_capacity(ancestors.len());
+        for ancestor in ancestors {
+            let col = match api
+                .fs_list(&ancestor, "name", "asc", show_hidden, None, PAGE_LIMIT)
+                .await
+            {
+                Ok(res) => MillerColumn {
+                    path: ancestor,
+                    entries: res.entries,
+                    loading: false,
+                    error: None,
+                },
+                Err(err) => MillerColumn {
+                    path: ancestor,
+                    entries: Vec::new(),
+                    loading: false,
+                    error: Some(err),
+                },
+            };
+            parent_cols.push(col);
+        }
+        let preview_col = match preview_dir {
+            Some(dir) => Some(
+                match api
+                    .fs_list(&dir, "name", "asc", show_hidden, None, PAGE_LIMIT)
+                    .await
+                {
+                    Ok(res) => MillerColumn {
+                        path: dir,
+                        entries: res.entries,
+                        loading: false,
+                        error: None,
+                    },
+                    Err(err) => MillerColumn {
+                        path: dir,
+                        entries: Vec::new(),
+                        loading: false,
+                        error: Some(err),
+                    },
+                },
+            ),
+            None => None,
+        };
+        let mut st = state.write();
+        let Some(pane) = st.find_pane_mut(pane_id) else {
+            return;
+        };
+        if pane.miller_seq != seq {
+            return;
+        }
+        pane.miller_parents = parent_cols;
+        if pane.miller_preview_seq == preview_seq {
+            pane.miller_preview = preview_col;
+        }
+    });
+}
+
+/// Refreshes only the preview column after selection changes inside Columns view.
+pub fn refresh_miller_preview(mut state: Signal<ExplorerState>, api: ApiClient, pane_id: u64) {
+    let (show_hidden, preview_dir, preview_seq) = {
+        let mut st = state.write();
+        let Some(pane) = st.find_pane_mut(pane_id) else {
+            return;
+        };
+        if pane.view_mode != ViewMode::Columns || pane.loading {
+            return;
+        }
+        pane.miller_preview_seq += 1;
+        let preview_seq = pane.miller_preview_seq;
+        let show_hidden = pane.show_hidden;
+        let preview_dir = if pane.selected.len() == 1 {
+            let selected = pane.selected.iter().next().cloned().unwrap_or_default();
+            pane.entries
+                .iter()
+                .find(|e| e.path == selected && e.is_dir)
+                .map(|e| e.path.clone())
+        } else {
+            None
+        };
+        pane.miller_preview = preview_dir.as_ref().map(|p| MillerColumn {
+            path: p.clone(),
+            entries: Vec::new(),
+            loading: true,
+            error: None,
+        });
+        (show_hidden, preview_dir, preview_seq)
+    };
+    let Some(dir) = preview_dir else {
+        return;
+    };
+    spawn(async move {
+        let col = match api
+            .fs_list(&dir, "name", "asc", show_hidden, None, PAGE_LIMIT)
+            .await
+        {
+            Ok(res) => MillerColumn {
+                path: dir,
+                entries: res.entries,
+                loading: false,
+                error: None,
+            },
+            Err(err) => MillerColumn {
+                path: dir,
+                entries: Vec::new(),
+                loading: false,
+                error: Some(err),
+            },
+        };
+        let mut st = state.write();
+        let Some(pane) = st.find_pane_mut(pane_id) else {
+            return;
+        };
+        if pane.miller_preview_seq != preview_seq {
+            return;
+        }
+        let still_selected = pane.selected.len() == 1
+            && pane.selected.iter().next().map(|p| p == &col.path).unwrap_or(false);
+        if still_selected {
+            pane.miller_preview = Some(col);
         }
     });
 }
@@ -1088,6 +1372,7 @@ pub fn navigate_pane(
         } else {
             None
         };
+        let target_has_prefs = has_folder_prefs(&target);
         {
             let pane = &mut tab.panes[pane_idx];
             pane.path = target.clone();
@@ -1097,7 +1382,13 @@ pub fn navigate_pane(
             pane.scroll_top = 0.0;
             pane.next_cursor = None;
             pane.load_error = None;
-            pane.apply_prefs();
+            if target_has_prefs {
+                pane.apply_prefs();
+            } else {
+                // Folders without saved preferences inherit the current view settings
+                // (keeps Miller columns / List / Icons while diving) and remember them.
+                pane.persist();
+            }
         }
         st.quick_look = None;
         (other, moved_pane_id)
@@ -1132,6 +1423,7 @@ pub fn go_history_pane(
         let moved_pane_id = pane.id;
         pane.history_idx = next as usize;
         let path = pane.history[next as usize].clone();
+        let path_has_prefs = has_folder_prefs(&path);
         pane.path = path.clone();
         pane.address_input = path.clone();
         pane.selected.clear();
@@ -1139,7 +1431,11 @@ pub fn go_history_pane(
         pane.scroll_top = 0.0;
         pane.next_cursor = None;
         pane.load_error = None;
-        pane.apply_prefs();
+        if path_has_prefs {
+            pane.apply_prefs();
+        } else {
+            pane.persist();
+        }
         st.quick_look = None;
         (path, moved_pane_id)
     };
@@ -1466,6 +1762,233 @@ pub fn pane_by_id(st: &ExplorerState, pane_id: u64) -> Option<&Pane> {
     None
 }
 
+fn render_miller_column(
+    mut state: Signal<ExplorerState>,
+    col: &MillerColumn,
+    in_path_child: Option<&str>,
+    navigate: Callback<String>,
+) -> Element {
+    let col_path = col.path.clone();
+    let col_title = path_display_name(&col_path);
+    let highlight = in_path_child.unwrap_or_default().to_string();
+    rsx! {
+        div { class: "fs-miller-col ancestor",
+            div { class: "fs-miller-col-head", title: "{col_path}", span { "{col_title}" } }
+            div { class: "fs-miller-col-body",
+                if col.loading {
+                    div { class: "fs-miller-empty", "Loading…" }
+                } else if let Some(err) = col.error.clone() {
+                    div { class: "fs-miller-empty", title: "{err}", "Unavailable" }
+                } else if col.entries.is_empty() {
+                    div { class: "fs-miller-empty", "Empty" }
+                } else {
+                    for entry in col.entries.iter() {
+                        {
+                            let entry = entry.clone();
+                            let is_dir = entry.is_dir;
+                            let epath = entry.path.clone();
+                            let target = entry.path.clone();
+                            let ql_entry = entry.clone();
+                            let row_cls = if entry.path == highlight {
+                                "fs-miller-row in-path"
+                            } else {
+                                "fs-miller-row"
+                            };
+                            let nav = navigate.clone();
+                            rsx! {
+                                div {
+                                    key: "{epath}",
+                                    class: "{row_cls}",
+                                    title: "{entry.path}",
+                                    onclick: move |_| {
+                                        if is_dir {
+                                            nav.call(target.clone());
+                                        }
+                                    },
+                                    ondoubleclick: move |_| {
+                                        if !is_dir {
+                                            state.write().quick_look = Some(ql_entry.clone());
+                                        }
+                                    },
+                                    Icon { kind: kind_icon(&entry.kind, is_dir), size: 15 }
+                                    span { class: "fs-miller-name", "{entry.name}" }
+                                    if is_dir {
+                                        Icon { kind: IconKind::ChevronRight, size: 13, class: "fs-miller-chevron".to_string() }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn render_miller_preview(
+    mut state: Signal<ExplorerState>,
+    preview_dir: Option<&str>,
+    preview_col: Option<&MillerColumn>,
+    preview_file: Option<&FsEntry>,
+    navigate: Callback<String>,
+) -> Element {
+    if let Some(dir) = preview_dir {
+        let dir_title = path_display_name(dir);
+        let mut body: Vec<Element> = Vec::new();
+        match preview_col {
+            None => {
+                body.push(rsx! { div { class: "fs-miller-empty", "Loading…" } });
+            }
+            Some(col) if col.loading => {
+                body.push(rsx! { div { class: "fs-miller-empty", "Loading…" } });
+            }
+            Some(col) => {
+                if let Some(err) = col.error.clone() {
+                    body.push(rsx! { div { class: "fs-miller-empty", title: "{err}", "Unavailable" } });
+                } else if col.entries.is_empty() {
+                    body.push(rsx! { div { class: "fs-miller-empty", "Empty folder" } });
+                } else {
+                    for entry in col.entries.iter() {
+                        let entry = entry.clone();
+                        let is_dir = entry.is_dir;
+                        let epath = entry.path.clone();
+                        let target = entry.path.clone();
+                        let ql_entry = entry.clone();
+                        let nav = navigate.clone();
+                        body.push(rsx! {
+                            div {
+                                key: "{epath}",
+                                class: "fs-miller-row",
+                                title: "{entry.path}",
+                                onclick: move |_| {
+                                    if is_dir {
+                                        nav.call(target.clone());
+                                    }
+                                },
+                                ondoubleclick: move |_| {
+                                    if !is_dir {
+                                        state.write().quick_look = Some(ql_entry.clone());
+                                    }
+                                },
+                                Icon { kind: kind_icon(&entry.kind, is_dir), size: 15 }
+                                span { class: "fs-miller-name", "{entry.name}" }
+                                if is_dir {
+                                    Icon { kind: IconKind::ChevronRight, size: 13, class: "fs-miller-chevron".to_string() }
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+        }
+        return rsx! {
+            div { class: "fs-miller-col preview",
+                div { class: "fs-miller-col-head", title: "{dir}", span { "{dir_title}" } }
+                div { class: "fs-miller-col-body",
+                    for node in body {
+                        {node}
+                    }
+                }
+            }
+        };
+    }
+    if let Some(entry) = preview_file {
+        let entry = entry.clone();
+        return rsx! {
+            div { class: "fs-miller-col preview",
+                div { class: "fs-miller-col-head", title: "{entry.path}", span { "Preview" } }
+                div { class: "fs-miller-col-body",
+                    div { class: "fs-miller-preview-card",
+                        div { class: "fs-miller-preview-icon",
+                            Icon { kind: kind_icon(&entry.kind, false), size: 40 }
+                        }
+                        div { class: "fs-miller-preview-name", title: "{entry.path}", "{entry.name}" }
+                        div { class: "fs-miller-preview-meta", "{type_label(&entry)}" }
+                        div { class: "fs-miller-preview-meta", "{format_bytes(entry.size)}" }
+                        div { class: "fs-miller-preview-meta", "Modified {format_modified(entry.modified_ms)}" }
+                        div { class: "fs-miller-preview-path", title: "{entry.path}", "{entry.path}" }
+                        button {
+                            class: "btn-secondary fs-miller-preview-btn",
+                            r#type: "button",
+                            onclick: move |_| {
+                                state.write().quick_look = Some(entry.clone());
+                            },
+                            Icon { kind: IconKind::Eye, size: 14 }
+                            span { "Quick Look (Space)" }
+                        }
+                    }
+                }
+            }
+        };
+    }
+    rsx! {
+        div { class: "fs-miller-col preview",
+            div { class: "fs-miller-col-head", span { "Preview" } }
+            div { class: "fs-miller-col-body",
+                div { class: "fs-miller-empty", "Select a folder or file to preview." }
+            }
+        }
+    }
+}
+
+/// Uncropped photo image with graceful fallback when a thumbnail cannot be decoded.
+#[component]
+fn FsPhotoImage(url: String, alt: String) -> Element {
+    let mut broken = use_signal(|| false);
+    if broken() || url.is_empty() {
+        rsx! {
+            div { class: "fs-photo-fallback",
+                Icon { kind: IconKind::Image, size: 32 }
+                span { "No preview" }
+            }
+        }
+    } else {
+        rsx! {
+            img {
+                class: "fs-photo-img",
+                src: "{url}",
+                alt: "{alt}",
+                loading: "lazy",
+                decoding: "async",
+                draggable: "false",
+                onerror: move |_| broken.set(true),
+            }
+        }
+    }
+}
+
+/// Disk-cached thumbnail with graceful icon fallback when decoding is unavailable.
+#[component]
+fn FsThumb(
+    url: String,
+    kind: String,
+    is_dir: bool,
+    #[props(default = 34)] icon_size: u32,
+) -> Element {
+    let mut broken = use_signal(|| false);
+    let can_thumb = !is_dir && matches!(kind.as_str(), "image" | "video");
+    if can_thumb && !broken() && !url.is_empty() {
+        rsx! {
+            div { class: "fs-icon-glyph fs-icon-thumb",
+                img {
+                    src: "{url}",
+                    alt: "",
+                    loading: "lazy",
+                    decoding: "async",
+                    draggable: "false",
+                    onerror: move |_| broken.set(true),
+                }
+            }
+        }
+    } else {
+        rsx! {
+            div { class: "fs-icon-glyph",
+                Icon { kind: kind_icon(&kind, is_dir), size: icon_size }
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_pane(
     mut state: Signal<ExplorerState>,
@@ -1542,14 +2065,22 @@ pub fn render_pane(
     let toggle_hidden_cb = Callback::new(move |_: ()| {
         toggle_pane_hidden(state, api_hidden.clone(), tab_idx, pane_idx);
     });
+    let api_view = api.clone();
     let set_view = Callback::new(move |mode: ViewMode| {
         set_pane_view(state, tab_idx, pane_idx, mode);
+        if mode == ViewMode::Columns {
+            load_miller_columns(state, api_view.clone(), pane_id);
+        }
     });
     let set_group = Callback::new(move |group: GroupBy| {
         set_pane_group(state, tab_idx, pane_idx, group);
     });
+    let api_click = api.clone();
     let entry_click = Callback::new(move |(idx, ctrl, shift): (usize, bool, bool)| {
         entry_click_pane(state, tab_idx, pane_idx, idx, ctrl, shift);
+        if view_now == ViewMode::Columns {
+            refresh_miller_preview(state, api_click.clone(), pane_id);
+        }
     });
     let api_open = api.clone();
     let entry_open = Callback::new(move |idx: usize| {
@@ -1609,8 +2140,50 @@ pub fn render_pane(
     let type_arrow = sort_arrow("type");
     let modified_arrow = sort_arrow("modified");
 
+    // ---- Miller (Columns) view data ----
+    let miller_parents = pane.miller_parents.clone();
+    let miller_preview = pane.miller_preview.clone();
+    let current_col_title = path_display_name(&path_now);
+    let miller_scroll = pane.miller_scroll;
+    let miller_vh = pane.miller_vh.max(120.0);
+    let miller_start = (((miller_scroll / MILLER_ROW_H).floor() as isize) - OVERSCAN as isize)
+        .max(0) as usize;
+    let miller_count = ((miller_vh / MILLER_ROW_H).ceil() as usize).max(1) + OVERSCAN * 2;
+    let miller_end = (miller_start + miller_count).min(loaded);
+    let miller_height = loaded as f64 * MILLER_ROW_H;
+    let selected_entry: Option<FsEntry> = if selected_snapshot.len() == 1 {
+        selected_snapshot
+            .iter()
+            .next()
+            .and_then(|sel| entries_snapshot.iter().find(|e| &e.path == sel).cloned())
+    } else {
+        None
+    };
+    let selected_preview_dir: Option<String> = selected_entry
+        .as_ref()
+        .filter(|e| e.is_dir)
+        .map(|e| e.path.clone());
+    let preview_col: Option<MillerColumn> = selected_preview_dir.as_ref().map(|dir| {
+        match &miller_preview {
+            Some(col) if &col.path == dir => col.clone(),
+            _ => MillerColumn {
+                path: dir.clone(),
+                entries: Vec::new(),
+                loading: true,
+                error: None,
+            },
+        }
+    });
+    let selected_preview_file: Option<FsEntry> = selected_entry
+        .as_ref()
+        .filter(|e| !e.is_dir)
+        .cloned();
+
     // ---- grouped rows (non-virtualized; only when a grouping is selected) ----
-    let grouped = group_now != GroupBy::None && view_now != ViewMode::Icons;
+    let grouped = group_now != GroupBy::None
+        && view_now != ViewMode::Icons
+        && view_now != ViewMode::Columns
+        && view_now != ViewMode::Photos;
     let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
     if grouped {
         for (i, e) in entries_snapshot.iter().enumerate() {
@@ -1622,6 +2195,35 @@ pub fn render_pane(
             }
         }
     }
+
+    // ---- Photos Timeline groups (newest first, grouped by Year / Month) ----
+    let mut photo_months: Vec<(i32, u32, String, Vec<usize>)> = Vec::new();
+    if view_now == ViewMode::Photos {
+        let mut photo_idx: Vec<usize> = entries_snapshot
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| !e.is_dir && e.kind == "image")
+            .map(|(i, _)| i)
+            .collect();
+        photo_idx.sort_by(|a, b| {
+            let ma = entries_snapshot[*a].modified_ms;
+            let mb = entries_snapshot[*b].modified_ms;
+            mb.cmp(&ma)
+                .then_with(|| entries_snapshot[*a].name.cmp(&entries_snapshot[*b].name))
+        });
+        for idx in photo_idx {
+            let ms = entries_snapshot[idx].modified_ms;
+            let (year, month) = year_month_from_ms(ms);
+            if let Some(last) = photo_months.last_mut() {
+                if last.0 == year && last.1 == month {
+                    last.3.push(idx);
+                    continue;
+                }
+            }
+            photo_months.push((year, month, month_label(year, month), vec![idx]));
+        }
+    }
+    let photo_count: usize = photo_months.iter().map(|(_, _, _, v)| v.len()).sum();
 
     let row_class = |entry: &FsEntry, base: &str| -> String {
         let mut c = base.to_string();
@@ -1637,6 +2239,7 @@ pub fn render_pane(
 
     let pane_tag = if pane_idx == 0 { "Left" } else { "Right" };
     let api_scroll = api.clone();
+    let api_miller_scroll = api.clone();
 
     rsx! {
         // Navigation + breadcrumbs
@@ -1782,6 +2385,14 @@ pub fn render_pane(
                     span { "List" }
                 }
                 button {
+                    class: if view_now == ViewMode::Columns { "fs-view-btn active" } else { "fs-view-btn" },
+                    r#type: "button",
+                    title: "Columns (Miller) view",
+                    onclick: move |_| set_view.call(ViewMode::Columns),
+                    Icon { kind: IconKind::Layers, size: 15 }
+                    span { "Columns" }
+                }
+                button {
                     class: if view_now == ViewMode::Icons { "fs-view-btn active" } else { "fs-view-btn" },
                     r#type: "button",
                     title: "Icons view",
@@ -1789,10 +2400,19 @@ pub fn render_pane(
                     Icon { kind: IconKind::Grid, size: 15 }
                     span { "Icons" }
                 }
+                button {
+                    class: if view_now == ViewMode::Photos { "fs-view-btn active" } else { "fs-view-btn" },
+                    r#type: "button",
+                    title: "Photos timeline view",
+                    onclick: move |_| set_view.call(ViewMode::Photos),
+                    Icon { kind: IconKind::Image, size: 15 }
+                    span { "Photos" }
+                }
             }
             select {
                 class: "input fs-group-select",
                 title: "Group by",
+                disabled: view_now == ViewMode::Photos,
                 value: "{group_now.as_str()}",
                 onchange: move |e| set_group.call(GroupBy::from_str(&e.value())),
                 option { value: "none", "Group: None" }
@@ -1868,7 +2488,7 @@ pub fn render_pane(
                 div { class: "empty-panel",
                     p { "Loading folder…" }
                 }
-            } else if loaded == 0 {
+            } else if loaded == 0 && view_now != ViewMode::Columns {
                 div { class: "empty-panel",
                     Icon { kind: IconKind::Folder, size: 32 }
                     p { "This folder is empty." }
@@ -1994,7 +2614,7 @@ pub fn render_pane(
                             }
                         }
                     },
-                    ViewMode::Icons => rsx! {},
+                    ViewMode::Icons | ViewMode::Columns | ViewMode::Photos => rsx! {},
                 }
             } else {
                 match view_now {
@@ -2108,6 +2728,220 @@ pub fn render_pane(
                             }
                         }
                     },
+                    ViewMode::Columns => rsx! {
+                        div { class: "fs-miller",
+                            for (ci, col) in miller_parents.iter().enumerate() {
+                                {
+                                    let next_path_owned = if ci + 1 < miller_parents.len() {
+                                        miller_parents[ci + 1].path.clone()
+                                    } else {
+                                        path_now.clone()
+                                    };
+                                    render_miller_column(
+                                        state,
+                                        col,
+                                        Some(next_path_owned.as_str()),
+                                        navigate.clone(),
+                                    )
+                                }
+                            }
+                            div { key: "miller-current-{pane_id}", class: "fs-miller-col current",
+                                div { class: "fs-miller-col-head", title: "{path_now}", span { "{current_col_title}" } }
+                                div {
+                                    class: "fs-miller-col-body fs-miller-scroll",
+                                    onmounted: move |e| {
+                                        spawn(async move {
+                                            if let Ok(rect) = e.get_client_rect().await {
+                                                let h = rect.size.height;
+                                                update_pane_by_id(state, pane_id, |p| {
+                                                    if h > 0.0 {
+                                                        p.miller_vh = h;
+                                                    }
+                                                });
+                                            }
+                                        });
+                                    },
+                                    onscroll: move |e: ScrollEvent| {
+                                        let top = e.scroll_top();
+                                        let ch = e.client_height() as f64;
+                                        let near_bottom = top + ch >= e.scroll_height() as f64 - 400.0;
+                                        let mut should_more = false;
+                                        {
+                                            let mut st = state.write();
+                                            if let Some(p) = st.find_pane_mut(pane_id) {
+                                                p.miller_scroll = top;
+                                                if ch > 0.0 {
+                                                    p.miller_vh = ch;
+                                                }
+                                                if near_bottom
+                                                    && p.next_cursor.is_some()
+                                                    && !p.loading
+                                                    && !p.loading_more
+                                                {
+                                                    should_more = true;
+                                                }
+                                            }
+                                        }
+                                        if should_more {
+                                            load_pane(
+                                                state,
+                                                api_miller_scroll.clone(),
+                                                tab_idx,
+                                                pane_idx,
+                                                true,
+                                            );
+                                        }
+                                    },
+                                    if loaded == 0 {
+                                        div { class: "fs-miller-empty", "Empty folder" }
+                                    }
+                                    div { class: "fs-miller-scroll-inner", style: "height: {miller_height}px;",
+                                        for idx in miller_start..miller_end {
+                                            {
+                                                let entry = entries_snapshot[idx].clone();
+                                                let cls = row_class(&entry, "fs-miller-row fs-miller-row-abs");
+                                                let row_style = format!(
+                                                    "transform: translateY({}px); height: {MILLER_ROW_H}px;",
+                                                    idx as f64 * MILLER_ROW_H
+                                                );
+                                                let size_txt = if entry.is_dir {
+                                                    String::new()
+                                                } else {
+                                                    format_bytes(entry.size)
+                                                };
+                                                rsx! {
+                                                    div {
+                                                        key: "{entry.path}",
+                                                        class: "{cls}",
+                                                        style: "{row_style}",
+                                                        title: "{entry.path}",
+                                                        onclick: move |e: MouseEvent| {
+                                                            let ctrl = e.modifiers().contains(Modifiers::CONTROL) || e.modifiers().contains(Modifiers::META);
+                                                            let shift = e.modifiers().contains(Modifiers::SHIFT);
+                                                            entry_click.call((idx, ctrl, shift));
+                                                        },
+                                                        ondoubleclick: move |_| entry_open.call(idx),
+                                                        Icon { kind: kind_icon(&entry.kind, entry.is_dir), size: 15 }
+                                                        span { class: "fs-miller-name", "{entry.name}" }
+                                                        if entry.is_dir {
+                                                            Icon { kind: IconKind::ChevronRight, size: 13, class: "fs-miller-chevron".to_string() }
+                                                        } else {
+                                                            span { class: "fs-miller-size", "{size_txt}" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            {render_miller_preview(
+                                state,
+                                selected_preview_dir.as_deref(),
+                                preview_col.as_ref(),
+                                selected_preview_file.as_ref(),
+                                navigate.clone(),
+                            )}
+                        }
+                    },
+                    ViewMode::Photos => rsx! {
+                        if photo_count == 0 {
+                            div { class: "empty-panel fs-photo-empty",
+                                Icon { kind: IconKind::Image, size: 32 }
+                                p { "No photos in this folder." }
+                                p { class: "fs-empty-hint", "Photos timeline shows image files in this folder." }
+                            }
+                        } else {
+                            div { class: "fs-photo-timeline",
+                                div { class: "fs-photo-groups",
+                                    for (mi, (year, month, label, idxs)) in photo_months.iter().enumerate() {
+                                        {
+                                            let show_year = mi == 0 || photo_months[mi - 1].0 != *year;
+                                            let year_label = if *year == 0 { "Unknown date".to_string() } else { format!("{year}") };
+                                            let month_id = format!("fs-photo-{pane_id}-{year}-{month:02}");
+                                            let month_count = idxs.len();
+                                            rsx! {
+                                                div { key: "photo-month-{year}-{month}", class: "fs-photo-month",
+                                                    if show_year {
+                                                        div { class: "fs-photo-year-head",
+                                                            span { "{year_label}" }
+                                                        }
+                                                    }
+                                                    div {
+                                                        id: "{month_id}",
+                                                        class: "fs-photo-month-head",
+                                                        span { "{label}" }
+                                                        span { class: "fs-photo-month-count", "{month_count}" }
+                                                    }
+                                                    div { class: "fs-photos-masonry",
+                                                        for idx in idxs.iter() {
+                                                            {
+                                                                let idx = *idx;
+                                                                let entry = entries_snapshot[idx].clone();
+                                                                let cls = row_class(&entry, "fs-photo-card");
+                                                                let thumb_url = api.fs_thumbnail_url(&entry.path, 512, entry.modified_ms);
+                                                                let alt = entry.name.clone();
+                                                                let modified_txt = format_modified(entry.modified_ms);
+                                                                let size_txt = format_bytes(entry.size);
+                                                                rsx! {
+                                                                    div {
+                                                                        key: "{entry.path}",
+                                                                        class: "{cls}",
+                                                                        title: "{entry.path}",
+                                                                        onclick: move |e: MouseEvent| {
+                                                                            let ctrl = e.modifiers().contains(Modifiers::CONTROL) || e.modifiers().contains(Modifiers::META);
+                                                                            let shift = e.modifiers().contains(Modifiers::SHIFT);
+                                                                            entry_click.call((idx, ctrl, shift));
+                                                                        },
+                                                                        ondoubleclick: move |_| entry_open.call(idx),
+                                                                        div { class: "fs-photo-frame",
+                                                                            FsPhotoImage { url: thumb_url, alt: alt.clone() }
+                                                                        }
+                                                                        div { class: "fs-photo-caption",
+                                                                            div { class: "fs-photo-name", title: "{entry.name}", "{entry.name}" }
+                                                                            div { class: "fs-photo-meta",
+                                                                                span { "{modified_txt}" }
+                                                                                span { "{size_txt}" }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "fs-photo-scrubber", aria_label: "Timeline jump",
+                                    for (year, month, label, idxs) in photo_months.iter() {
+                                        {
+                                            let month_id = format!("fs-photo-{pane_id}-{year}-{month:02}");
+                                            let short = month_short_label(*year, *month);
+                                            let tip = format!("{label} ({})", idxs.len());
+                                            rsx! {
+                                                button {
+                                                    key: "scrub-{year}-{month}",
+                                                    class: "fs-photo-scrub-btn",
+                                                    r#type: "button",
+                                                    title: "{tip}",
+                                                    onclick: move |_| {
+                                                        let id = month_id.clone();
+                                                        let scroller = format!("fs-content-{pane_id}");
+                                                        let _ = document::eval(&format!(
+                                                            "(() => {{ const c = document.getElementById('{scroller}'); const el = document.getElementById('{id}'); if (!c || !el) return; const top = c.scrollTop + (el.getBoundingClientRect().top - c.getBoundingClientRect().top) - 44; c.scrollTo({{ top: Math.max(0, top), behavior: 'smooth' }}); }})()"
+                                                        ));
+                                                    },
+                                                    "{short}"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
                     ViewMode::Icons => rsx! {
                         div { class: "fs-vscroll fs-icons-canvas", style: "height: {icon_height}px;",
                             for idx in icon_start_idx..icon_end_idx {
@@ -2124,6 +2958,13 @@ pub fn render_pane(
                                         ICON_CELL_H - 8.0
                                     );
                                     let size_txt = if entry.is_dir { String::new() } else { format_bytes(entry.size) };
+                                    let thumb_url = if !entry.is_dir && matches!(entry.kind.as_str(), "image" | "video") {
+                                        api.fs_thumbnail_url(&entry.path, 256, entry.modified_ms)
+                                    } else {
+                                        String::new()
+                                    };
+                                    let thumb_kind = entry.kind.clone();
+                                    let thumb_is_dir = entry.is_dir;
                                     rsx! {
                                         div {
                                             key: "{entry.path}",
@@ -2136,8 +2977,11 @@ pub fn render_pane(
                                                 entry_click.call((idx, ctrl, shift));
                                             },
                                             ondoubleclick: move |_| entry_open.call(idx),
-                                            div { class: "fs-icon-glyph",
-                                                Icon { kind: kind_icon(&entry.kind, entry.is_dir), size: 34 }
+                                            FsThumb {
+                                                url: thumb_url,
+                                                kind: thumb_kind,
+                                                is_dir: thumb_is_dir,
+                                                icon_size: 34,
                                             }
                                             div { class: "fs-icon-name", "{entry.name}" }
                                             if !size_txt.is_empty() {

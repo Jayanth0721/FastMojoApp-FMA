@@ -155,6 +155,16 @@ def fs_raw(request: Request, path: str) -> Response:
     return fs_manager.build_raw_file_response(path, request)
 
 
+@router.get("/api/fs/thumbnail")
+async def fs_thumbnail(
+    request: Request,
+    path: str,
+    size: int = fs_manager.THUMB_DEFAULT_SIZE,
+) -> Response:
+    _require_local(request)
+    return await _run_bounded(fs_manager.build_thumbnail_response, path, size=size)
+
+
 @router.get("/api/fs/text")
 async def fs_text(request: Request, path: str, max_bytes: int = fs_manager.MAX_TEXT_PREVIEW_BYTES) -> dict[str, Any]:
     _require_local(request)

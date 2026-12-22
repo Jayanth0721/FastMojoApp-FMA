@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import ctypes
 import datetime as _dt
+import hashlib
+import io
 import mimetypes
 import os
 import re
 import shutil
 import stat as stat_mod
 import struct
+import subprocess
 import tempfile
 import threading
 import time
@@ -24,9 +27,10 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from backend import config as cfg
+from backend.config import find_bundled_binary, hidden_subprocess_kwargs
 from backend.services.media import _serve_file_with_ranges
 
 FS_OP_TIMEOUT_SEC = 8.0
@@ -35,6 +39,18 @@ DEFAULT_LIST_LIMIT = 500
 JOURNAL_LIMIT = 100
 MAX_TEXT_PREVIEW_BYTES = 256 * 1024
 MAX_FOLDER_SIZE_ENTRIES = 50_000
+THUMB_MIN_SIZE = 48
+THUMB_MAX_SIZE = 1024
+THUMB_DEFAULT_SIZE = 256
+THUMB_VERSION = "v1"
+FFMPEG_THUMB_TIMEOUT_SEC = 3.5
+
+
+def thumb_cache_dir() -> Path:
+    override = os.environ.get("FASTMOJO_THUMB_CACHE_DIR")
+    if override:
+        return Path(override)
+    return Path(tempfile.gettempdir()) / "FastMojoApp" / "fs_thumbnails"
 
 _IMAGE_EXTS = set(cfg.IMAGE_EXTENSIONS) | {".heic", ".avif", ".ico", ".raw"}
 _AUDIO_EXTS = set(cfg.AUDIO_EXTENSIONS) | {".opus", ".aiff", ".amr"}
@@ -1089,6 +1105,138 @@ def build_raw_file_response(raw_path: str, request: Request) -> StreamingRespons
     resp = _serve_file_with_ranges(path, media_type, request)
     resp.headers["X-Content-Type-Options"] = "nosniff"
     return resp
+
+
+def _thumbnail_cache_key(path: Path, st: os.stat_result, size: int) -> str:
+    raw = f"{THUMB_VERSION}|{str(path).lower()}|{st.st_size}|{st.st_mtime_ns}|{size}".encode("utf-8", "replace")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _render_image_thumbnail(path: Path, size: int) -> bytes:
+    try:
+        from PIL import Image, ImageOps
+    except ImportError as exc:  # pragma: no cover - Pillow is bundled in production
+        raise HTTPException(status_code=503, detail="Image thumbnails require Pillow") from exc
+    try:
+        with Image.open(path) as opened:
+            img = ImageOps.exif_transpose(opened)
+            if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+                rgba = img.convert("RGBA")
+                bg = Image.new("RGB", rgba.size, (24, 27, 35))
+                bg.paste(rgba, mask=rgba.split()[-1])
+                img = bg
+            else:
+                img = img.convert("RGB")
+            img.thumbnail((size, size), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=82, optimize=True)
+            return buf.getvalue()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=415, detail="Could not decode image thumbnail") from exc
+
+
+def _render_video_thumbnail(path: Path, size: int) -> bytes:
+    ffmpeg_bin = find_bundled_binary("ffmpeg")
+    if not ffmpeg_bin:
+        raise HTTPException(status_code=503, detail="Video thumbnails require ffmpeg")
+    vf = f"scale={size}:{size}:force_original_aspect_ratio=decrease"
+    base_args = [
+        ffmpeg_bin,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(path),
+        "-frames:v",
+        "1",
+        "-vf",
+        vf,
+        "-f",
+        "image2pipe",
+        "-vcodec",
+        "mjpeg",
+        "pipe:1",
+    ]
+    attempts = []
+    try:
+        large = path.stat().st_size > 64 * 1024
+    except OSError:
+        large = False
+    if large:
+        attempts.append(
+            [ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-ss", "0.5", *base_args[1:]]
+        )
+    attempts.append(base_args)
+    for cmd in attempts:
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                timeout=FFMPEG_THUMB_TIMEOUT_SEC,
+                check=False,
+                **hidden_subprocess_kwargs(),
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if proc.returncode == 0 and len(proc.stdout) > 32:
+            return proc.stdout
+    raise HTTPException(status_code=415, detail="Could not extract video poster frame")
+
+
+def build_thumbnail_response(raw_path: str, size: int = THUMB_DEFAULT_SIZE) -> Response:
+    """Return a disk-cached JPEG thumbnail for an image or video file.
+
+    Cache entries are keyed by path, size, mtime and byte length so edits automatically
+    invalidate stale thumbnails without any watcher or cleanup daemon.
+    """
+    path = validate_fs_path(raw_path)
+    try:
+        st = path.stat()
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="File not found") from exc
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail="Cannot read file metadata") from exc
+    if not stat_mod.S_ISREG(st.st_mode):
+        raise HTTPException(status_code=400, detail="Thumbnails are only available for files")
+    size = max(THUMB_MIN_SIZE, min(THUMB_MAX_SIZE, int(size)))
+    ext = path.suffix.lower()
+    if ext not in _IMAGE_EXTS and ext not in _VIDEO_EXTS:
+        raise HTTPException(status_code=415, detail="No thumbnail available for this file type")
+    cache_dir = thumb_cache_dir()
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    key = _thumbnail_cache_key(path, st, size)
+    cache_path = cache_dir / f"{key}.jpg"
+    if cache_path.is_file():
+        try:
+            data = cache_path.read_bytes()
+            if len(data) > 32:
+                return Response(
+                    content=data,
+                    media_type="image/jpeg",
+                    headers={"Cache-Control": "private, max-age=3600", "X-Thumb-Cache": "hit"},
+                )
+        except OSError:
+            pass
+    if ext in _VIDEO_EXTS:
+        data = _render_video_thumbnail(path, size)
+    else:
+        data = _render_image_thumbnail(path, size)
+    tmp = cache_dir / f"{key}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, cache_path)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return Response(
+        content=data,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "private, max-age=3600", "X-Thumb-Cache": "miss"},
+    )
 
 
 def read_text_preview(raw_path: str, max_bytes: int = MAX_TEXT_PREVIEW_BYTES) -> dict[str, Any]:
