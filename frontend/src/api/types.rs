@@ -1464,3 +1464,75 @@ pub struct FsShelfTransferResponse {
     #[serde(default)]
     pub staged: Vec<String>,
 }
+
+// ---------------------------------------------------------------------------
+// File Manager (Phase C) search, index status, archive extraction & NAS types
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsSearchResponse {
+    #[serde(default)]
+    pub query: String,
+    #[serde(default)]
+    pub root: Option<String>,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub entries: Vec<FsEntry>,
+    #[serde(default)]
+    pub total: usize,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub indexing: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsIndexStatus {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub content_search: bool,
+    #[serde(default)]
+    pub roots: Vec<String>,
+    #[serde(default)]
+    pub building: bool,
+    #[serde(default)]
+    pub progress: usize,
+    #[serde(default)]
+    pub entry_count: usize,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub elapsed_ms: u64,
+    #[serde(default)]
+    pub last_built_ms: u64,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub db_bytes: u64,
+    #[serde(default)]
+    pub db_ready: bool,
+    #[serde(default)]
+    pub indexed_roots: Vec<String>,
+    #[serde(default)]
+    pub index_dir: String,
+    #[serde(default)]
+    pub success: Option<bool>,
+    #[serde(default)]
+    pub started: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsArchiveExtractResponse {
+    #[serde(default)]
+    pub success: bool,
+    #[serde(default)]
+    pub count: usize,
+    #[serde(default)]
+    pub skipped: usize,
+    #[serde(default)]
+    pub dest: String,
+    #[serde(default)]
+    pub archive: String,
+}

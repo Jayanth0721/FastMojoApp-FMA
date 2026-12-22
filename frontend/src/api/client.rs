@@ -2692,6 +2692,102 @@ impl ApiClient {
             .map_err(|e| format!("Network error: {e}"))?;
         fs_parse_json(resp).await
     }
+
+    // ---- File Manager (Phase C): search, index, archive extraction ----
+
+    pub async fn fs_search(
+        &self,
+        query: &str,
+        root: Option<&str>,
+        limit: usize,
+        show_hidden: bool,
+    ) -> Result<FsSearchResponse, String> {
+        let mut url = format!(
+            "/api/fs/search?q={}&limit={}&show_hidden={}",
+            encode_uri_component(query),
+            limit,
+            if show_hidden { "true" } else { "false" }
+        );
+        if let Some(r) = root.filter(|r| !r.trim().is_empty()) {
+            url.push_str(&format!("&root={}", encode_uri_component(r)));
+        }
+        let resp = self
+            .client
+            .get(self.url(&url))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_index_status(&self) -> Result<FsIndexStatus, String> {
+        let resp = self
+            .client
+            .get(self.url("/api/fs/index/status"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_index_rebuild(&self) -> Result<FsIndexStatus, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/fs/index/rebuild"))
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_index_config(
+        &self,
+        enabled: Option<bool>,
+        roots: Option<&[String]>,
+        content_search: Option<bool>,
+    ) -> Result<FsIndexStatus, String> {
+        let mut body = serde_json::Map::new();
+        if let Some(e) = enabled {
+            body.insert("enabled".to_string(), serde_json::json!(e));
+        }
+        if let Some(r) = roots {
+            body.insert("roots".to_string(), serde_json::json!(r));
+        }
+        if let Some(c) = content_search {
+            body.insert("content_search".to_string(), serde_json::json!(c));
+        }
+        let resp = self
+            .client
+            .post(self.url("/api/fs/index/config"))
+            .json(&serde_json::Value::Object(body))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_archive_extract(
+        &self,
+        path: &str,
+        dest: &str,
+        entries: Option<&[String]>,
+    ) -> Result<FsArchiveExtractResponse, String> {
+        let mut body = serde_json::Map::new();
+        body.insert("path".to_string(), serde_json::json!(path));
+        body.insert("dest".to_string(), serde_json::json!(dest));
+        if let Some(list) = entries {
+            body.insert("entries".to_string(), serde_json::json!(list));
+        }
+        let resp = self
+            .client
+            .post(self.url("/api/fs/archive/extract"))
+            .json(&serde_json::Value::Object(body))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
 }
 
 async fn fs_error_detail(resp: reqwest::Response) -> String {

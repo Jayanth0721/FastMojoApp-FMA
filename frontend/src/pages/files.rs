@@ -8,8 +8,9 @@ use crate::api::types::{FsBatchRenameRequest, FsEntry, FsJob, FsRoot};
 use crate::api::{use_api_client, ApiClient};
 use crate::components::fs_jobs_drawer::FsJobsDrawer;
 use crate::components::fs_pane::{
-    activate_tab, close_tab, compute_compare, finish_resize, focus_address_input, format_bytes,
-    go_history_pane, go_up_pane, load_pane, navigate_pane, new_tab, refresh_all_panes,
+    activate_tab, close_tab, compute_compare, finish_resize, focus_address_input,
+    focus_element_by_id, format_bytes, go_history_pane, go_up_pane, is_archive_filename, kind_icon,
+    load_pane, navigate_pane, new_tab, parent_folder_of_file, parent_path, refresh_all_panes,
     refresh_pane, render_pane, select_all_pane, toggle_pane_hidden, toggle_split, toggle_tab_pin,
     update_resize, BatchState, CompareMode, CompareResult, ExplorerState, ModalKind, Pane, Tab,
     UiState,
@@ -266,6 +267,9 @@ pub fn Files() -> Element {
                 let mut st = state.write();
                 st.jobs = jobs.jobs;
                 st.jobs_active_count = jobs.active_count;
+            }
+            if let Ok(status) = api.fs_index_status().await {
+                state.write().index_status = Some(status);
             }
         });
     });
@@ -829,10 +833,328 @@ pub fn Files() -> Element {
         if let Some((ti, pi, entry)) = target {
             if entry.is_dir {
                 navigate_pane(state, api_open_selected.clone(), ti, pi, entry.path, true);
+            } else if !entry.path.contains("::") && is_archive_filename(&entry.name) {
+                let target = format!("{}::", entry.path);
+                navigate_pane(state, api_open_selected.clone(), ti, pi, target, true);
             } else {
                 state.write().quick_look = Some(entry);
             }
         }
+    });
+
+    // ---- Phase C: structured search + optional local index ----
+    let api_search = api.clone();
+    let run_search = Callback::new(move |_: ()| {
+        let api = api_search.clone();
+        let (query, root, hidden, seq) = {
+            let mut st = state.write();
+            let q = st.search_query.trim().to_string();
+            st.search_seq += 1;
+            let seq = st.search_seq;
+            st.search_loading = false;
+            if q.is_empty() {
+                st.search_results.clear();
+                st.search_total = 0;
+                st.search_truncated = false;
+                st.search_indexing = false;
+                st.search_source.clear();
+                st.search_error = None;
+                st.search_open = false;
+                return;
+            }
+            let active = st.active_pane().map(|p| p.path.clone()).unwrap_or_default();
+            let hidden = st.active_pane().map(|p| p.show_hidden).unwrap_or(false);
+            st.search_loading = true;
+            st.search_open = true;
+            st.search_error = None;
+            (
+                q,
+                if active.trim().is_empty() {
+                    None
+                } else {
+                    Some(active)
+                },
+                hidden,
+                seq,
+            )
+        };
+        spawn(async move {
+            let _ = document::eval("new Promise(r => setTimeout(r, 260))").await;
+            if state.peek().search_seq != seq {
+                return;
+            }
+            let res = api.fs_search(&query, root.as_deref(), 200, hidden).await;
+            let mut st = state.write();
+            if st.search_seq != seq {
+                return;
+            }
+            st.search_loading = false;
+            st.search_open = true;
+            match res {
+                Ok(r) => {
+                    st.search_source = r.source;
+                    st.search_results = r.entries;
+                    st.search_total = r.total;
+                    st.search_truncated = r.truncated;
+                    st.search_indexing = r.indexing;
+                    st.search_error = None;
+                }
+                Err(err) => {
+                    st.search_results.clear();
+                    st.search_total = 0;
+                    st.search_truncated = false;
+                    st.search_indexing = false;
+                    st.search_error = Some(err);
+                }
+            }
+        });
+    });
+
+    let search_changed = Callback::new(move |value: String| {
+        state.write().search_query = value;
+        run_search.call(());
+    });
+
+    let append_filter = Callback::new(move |token: &'static str| {
+        {
+            let mut st = state.write();
+            let trimmed = st.search_query.trim_end().to_string();
+            if trimmed.is_empty() {
+                st.search_query = format!("{token} ");
+            } else if !trimmed.split_whitespace().any(|t| t == token) {
+                st.search_query = format!("{trimmed} {token} ");
+            }
+        }
+        run_search.call(());
+    });
+
+    let clear_search = Callback::new(move |_: ()| {
+        {
+            let mut st = state.write();
+            st.search_query.clear();
+            st.search_results.clear();
+            st.search_total = 0;
+            st.search_truncated = false;
+            st.search_indexing = false;
+            st.search_loading = false;
+            st.search_source.clear();
+            st.search_error = None;
+            st.search_open = false;
+            st.search_seq += 1;
+        }
+    });
+
+    let api_result = api.clone();
+    let open_search_result = Callback::new(move |entry: FsEntry| {
+        let (ti, pi) = active_indices(state);
+        let target = if entry.is_dir {
+            entry.path.clone()
+        } else if entry.path.contains("::") {
+            parent_path(&entry.path).unwrap_or_else(|| entry.path.clone())
+        } else {
+            parent_folder_of_file(&entry.path).unwrap_or_else(|| entry.path.clone())
+        };
+        state.write().search_open = false;
+        navigate_pane(state, api_result.clone(), ti, pi, target, true);
+    });
+
+    let api_index_enable = api.clone();
+    let enable_index = Callback::new(move |_: ()| {
+        if state.peek().index_busy {
+            return;
+        }
+        let api = api_index_enable.clone();
+        let roots: Vec<String> = {
+            let st = state.peek();
+            let p = st.active_pane().map(|p| p.path.clone()).unwrap_or_default();
+            let existing = st
+                .index_status
+                .as_ref()
+                .map(|s| s.roots.clone())
+                .unwrap_or_default();
+            if !p.trim().is_empty()
+                && !p.contains("::")
+                && !p.to_ascii_lowercase().starts_with("nas://")
+            {
+                vec![p]
+            } else if !existing.is_empty() {
+                existing
+            } else if !st.home_path.trim().is_empty() {
+                vec![st.home_path.clone()]
+            } else {
+                Vec::new()
+            }
+        };
+        if roots.is_empty() {
+            toast.info("Open a local folder to index");
+            return;
+        }
+        {
+            let mut st = state.write();
+            st.index_busy = true;
+            st.index_error = None;
+        }
+        spawn(async move {
+            match api.fs_index_config(Some(true), Some(&roots), None).await {
+                Ok(mut res) => {
+                    state.write().index_status = Some(res.clone());
+                    for _ in 0..120 {
+                        if !res.building {
+                            break;
+                        }
+                        let _ = document::eval("new Promise(r => setTimeout(r, 350))").await;
+                        match api.fs_index_status().await {
+                            Ok(next) => {
+                                res = next;
+                                state.write().index_status = Some(res.clone());
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    {
+                        let mut st = state.write();
+                        st.index_busy = false;
+                        if let Some(err) = res.error.clone() {
+                            st.index_error = Some(err);
+                        }
+                    }
+                    if res.entry_count > 0 {
+                        toast.success(format!(
+                            "Index ready: {} entries",
+                            res.entry_count
+                        ));
+                    }
+                    run_search.call(());
+                }
+                Err(err) => {
+                    state.write().index_busy = false;
+                    state.write().index_error = Some(err.clone());
+                    toast.error(err);
+                }
+            }
+        });
+    });
+
+    let api_index_rebuild = api.clone();
+    let rebuild_index = Callback::new(move |_: ()| {
+        if state.peek().index_busy {
+            return;
+        }
+        let api = api_index_rebuild.clone();
+        {
+            let mut st = state.write();
+            st.index_busy = true;
+            st.index_error = None;
+        }
+        spawn(async move {
+            match api.fs_index_rebuild().await {
+                Ok(mut res) => {
+                    state.write().index_status = Some(res.clone());
+                    for _ in 0..120 {
+                        if !res.building {
+                            break;
+                        }
+                        let _ = document::eval("new Promise(r => setTimeout(r, 350))").await;
+                        match api.fs_index_status().await {
+                            Ok(next) => {
+                                res = next;
+                                state.write().index_status = Some(res.clone());
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    {
+                        let mut st = state.write();
+                        st.index_busy = false;
+                        if let Some(err) = res.error.clone() {
+                            st.index_error = Some(err);
+                        }
+                    }
+                    toast.success(format!(
+                        "Index rebuilt: {} entries",
+                        res.entry_count
+                    ));
+                    run_search.call(());
+                }
+                Err(err) => {
+                    state.write().index_busy = false;
+                    state.write().index_error = Some(err.clone());
+                    toast.error(err);
+                }
+            }
+        });
+    });
+
+    let api_index_disable = api.clone();
+    let disable_index = Callback::new(move |_: ()| {
+        if state.peek().index_busy {
+            return;
+        }
+        let api = api_index_disable.clone();
+        state.write().index_busy = true;
+        spawn(async move {
+            match api.fs_index_config(Some(false), None, None).await {
+                Ok(status) => {
+                    let mut st = state.write();
+                    st.index_busy = false;
+                    st.index_status = Some(status);
+                }
+                Err(err) => {
+                    state.write().index_busy = false;
+                    state.write().index_error = Some(err.clone());
+                    toast.error(err);
+                }
+            }
+            run_search.call(());
+        });
+    });
+
+    // ---- Phase C: safe archive extraction (selected entries, or all when none selected) ----
+    let api_extract = api.clone();
+    let extract_archive_cb = Callback::new(move |_: ()| {
+        let api = api_extract.clone();
+        let (path, entries) = {
+            let st = state.peek();
+            let Some(pane) = st.active_pane() else {
+                return;
+            };
+            if !pane.path.contains("::") {
+                return;
+            }
+            let entries = if pane.selected.is_empty() {
+                None
+            } else {
+                Some(pane.selected.iter().cloned().collect::<Vec<_>>())
+            };
+            (pane.path.clone(), entries)
+        };
+        spawn(async move {
+            match api.pick_folder().await {
+                Ok(picked)
+                    if picked.success && !picked.cancelled && !picked.path.trim().is_empty() =>
+                {
+                    match api
+                        .fs_archive_extract(&path, picked.path.trim(), entries.as_deref())
+                        .await
+                    {
+                        Ok(res) => toast.success(format!(
+                            "Extracted {} item{} to {}",
+                            res.count,
+                            if res.count == 1 { "" } else { "s" },
+                            res.dest
+                        )),
+                        Err(err) => toast.error(err),
+                    }
+                }
+                Ok(picked) if !picked.cancelled => toast.info(
+                    picked
+                        .error
+                        .unwrap_or_else(|| "Folder picker unavailable".to_string()),
+                ),
+                Ok(_) => {}
+                Err(err) => toast.error(err),
+            }
+        });
     });
 
     // ---- shelf callbacks ----
@@ -1239,6 +1561,18 @@ pub fn Files() -> Element {
         jobs_drawer_open_now,
         clipboard_now,
         quick_look_now,
+        search_query_now,
+        search_results_now,
+        search_source_now,
+        search_total_now,
+        search_truncated_now,
+        search_indexing_now,
+        search_loading_now,
+        search_error_now,
+        search_open_now,
+        index_status_now,
+        index_busy_now,
+        index_error_now,
     ) = {
         let st = state.read();
         (
@@ -1253,6 +1587,18 @@ pub fn Files() -> Element {
             st.jobs_drawer_open,
             st.clipboard.clone(),
             st.quick_look.clone(),
+            st.search_query.clone(),
+            st.search_results.clone(),
+            st.search_source.clone(),
+            st.search_total,
+            st.search_truncated,
+            st.search_indexing,
+            st.search_loading,
+            st.search_error.clone(),
+            st.search_open,
+            st.index_status.clone(),
+            st.index_busy,
+            st.index_error.clone(),
         )
     };
 
@@ -1388,6 +1734,10 @@ pub fn Files() -> Element {
                                 e.prevent_default();
                                 new_tab(state, api_keys.clone(), None);
                             }
+                            "f" => {
+                                e.prevent_default();
+                                focus_element_by_id("fs-search-input");
+                            }
                             "w" => {
                                 e.prevent_default();
                                 let idx = state.peek().active_tab;
@@ -1451,6 +1801,7 @@ pub fn Files() -> Element {
                     }
                     Key::Escape => {
                         let quick_open = state.peek().quick_look.is_some();
+                        let search_shown = state.peek().search_open;
                         let modal_open = ui.peek().modal.is_some();
                         let modal_busy_now = ui.peek().modal_busy;
                         let batch_open = ui.peek().batch.is_some();
@@ -1473,6 +1824,8 @@ pub fn Files() -> Element {
                             }
                         } else if transfer_open {
                             ui.write().transfer = None;
+                        } else if search_shown {
+                            clear_search.call(());
                         } else {
                             let mut st = state.write();
                             if let Some(p) = st.active_pane_mut() {
@@ -1650,6 +2003,201 @@ pub fn Files() -> Element {
                 }
 
                 div { class: "fs-main",
+                    // ---- Phase C: search bar, filter chips + results/index panel ----
+                    div { class: "fs-search-row",
+                        div { class: "fs-search-box",
+                            Icon { kind: IconKind::Search, size: 15, class: "fs-search-icon".to_string() }
+                            input {
+                                id: "fs-search-input",
+                                class: "input fs-search-input",
+                                r#type: "text",
+                                spellcheck: "false",
+                                autocomplete: "off",
+                                placeholder: "Search this folder — type:video ext:mkv size:>100mb modified:today content:needle",
+                                value: "{search_query_now}",
+                                oninput: move |e| search_changed.call(e.value()),
+                                onkeydown: move |e: KeyboardEvent| {
+                                    match e.key() {
+                                        Key::Escape => {
+                                            e.prevent_default();
+                                            e.stop_propagation();
+                                            clear_search.call(());
+                                        }
+                                        Key::Enter => {
+                                            e.prevent_default();
+                                            e.stop_propagation();
+                                            run_search.call(());
+                                        }
+                                        _ => e.stop_propagation(),
+                                    }
+                                },
+                            }
+                            if !search_query_now.is_empty() {
+                                button {
+                                    class: "fs-search-clear",
+                                    r#type: "button",
+                                    title: "Clear search",
+                                    onclick: move |_| clear_search.call(()),
+                                    Icon { kind: IconKind::Close, size: 12 }
+                                }
+                            }
+                        }
+                        div { class: "fs-filter-chips",
+                            span { class: "fs-filter-label", "Filters" }
+                            for (label, token) in [
+                                ("Video", "type:video"),
+                                ("PDF", "type:pdf"),
+                                ("Image", "type:image"),
+                                ("Audio", "type:audio"),
+                                ("MKV", "ext:mkv"),
+                                (">100 MB", "size:>100mb"),
+                                ("Today", "modified:today"),
+                                ("Folders", "type:folder"),
+                            ] {
+                                button {
+                                    key: "chip-{token}",
+                                    class: "fs-chip",
+                                    r#type: "button",
+                                    onclick: move |_| append_filter.call(token),
+                                    "{label}"
+                                }
+                            }
+                        }
+                    }
+                    if search_open_now {
+                        div { class: "fs-search-panel",
+                            div { class: "fs-search-head",
+                                span { class: "fs-search-title", "Search" }
+                                if let Some(err) = search_error_now.clone() {
+                                    span { class: "fs-search-error", "{err}" }
+                                } else if search_loading_now {
+                                    span { class: "fs-search-meta", "Searching…" }
+                                } else if search_indexing_now {
+                                    span { class: "fs-search-meta", "Building index…" }
+                                } else {
+                                    span { class: "fs-search-meta", "{search_total_now} match(es)" }
+                                    if search_truncated_now {
+                                        span { class: "fs-search-warn", "Results truncated — refine your query" }
+                                    }
+                                    if !search_source_now.is_empty() {
+                                        span {
+                                            class: if search_source_now == "index" { "fs-search-source index" } else { "fs-search-source" },
+                                            if search_source_now == "index" { "Local index" } else { "Live scan" }
+                                        }
+                                    }
+                                }
+                                span { class: "fs-status-spacer" }
+                                button {
+                                    class: "fs-link-btn",
+                                    r#type: "button",
+                                    onclick: move |_| clear_search.call(()),
+                                    "Close"
+                                }
+                            }
+                            if search_error_now.is_none()
+                                && search_results_now.is_empty()
+                                && !search_loading_now
+                                && !search_indexing_now
+                            {
+                                div { class: "fs-search-empty",
+                                    "No files or folders match this query in the current folder."
+                                }
+                            } else if !search_results_now.is_empty() {
+                                div { class: "fs-search-results",
+                                    for entry in search_results_now.iter() {
+                                        {
+                                            let e = entry.clone();
+                                            let e_path = e.path.clone();
+                                            let e_name = e.name.clone();
+                                            let is_dir = e.is_dir;
+                                            let kind = e.kind.clone();
+                                            let size_label = if is_dir {
+                                                "Folder".to_string()
+                                            } else {
+                                                format_bytes(e.size)
+                                            };
+                                            rsx! {
+                                                div {
+                                                    key: "search-{e_path}",
+                                                    class: "fs-search-item",
+                                                    title: "{e_path}",
+                                                    onclick: move |_| open_search_result.call(e.clone()),
+                                                    Icon { kind: kind_icon(&kind, is_dir), size: 16 }
+                                                    span { class: "fs-search-name", "{e_name}" }
+                                                    span { class: "fs-search-path", "{e_path}" }
+                                                    span { class: "fs-search-size", "{size_label}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            div { class: "fs-index-bar",
+                                {
+                                    let status_line = match &index_status_now {
+                                        None => "Index status unavailable".to_string(),
+                                        Some(s) if s.building => {
+                                            format!("Index building… {} entries scanned", s.progress)
+                                        }
+                                        Some(s) if s.enabled => format!(
+                                            "Local index on · {} entries{}",
+                                            s.entry_count,
+                                            if s.truncated { " (truncated)" } else { "" }
+                                        ),
+                                        Some(_) => {
+                                            "Local index off · searches scan the current folder live"
+                                                .to_string()
+                                        }
+                                    };
+                                    let index_enabled =
+                                        index_status_now.as_ref().map(|s| s.enabled).unwrap_or(false);
+                                    let index_building =
+                                        index_status_now.as_ref().map(|s| s.building).unwrap_or(false);
+                                    let index_err = index_error_now.clone().or_else(|| {
+                                        index_status_now.as_ref().and_then(|s| s.error.clone())
+                                    });
+                                    rsx! {
+                                        span { class: "fs-index-status", "{status_line}" }
+                                        if let Some(err) = index_err {
+                                            span { class: "fs-index-error", "{err}" }
+                                        }
+                                        span { class: "fs-status-spacer" }
+                                        if !index_enabled {
+                                            button {
+                                                class: "fs-action-btn",
+                                                r#type: "button",
+                                                disabled: index_busy_now,
+                                                title: "Opt in to index the active local folder in the background",
+                                                onclick: move |_| enable_index.call(()),
+                                                Icon { kind: IconKind::Layers, size: 13 }
+                                                span { "Enable index" }
+                                            }
+                                        } else {
+                                            button {
+                                                class: "fs-action-btn",
+                                                r#type: "button",
+                                                disabled: index_busy_now || index_building,
+                                                title: "Rebuild the local filename index",
+                                                onclick: move |_| rebuild_index.call(()),
+                                                Icon { kind: IconKind::Refresh, size: 13 }
+                                                span { "Rebuild" }
+                                            }
+                                            button {
+                                                class: "fs-action-btn",
+                                                r#type: "button",
+                                                disabled: index_busy_now || index_building,
+                                                title: "Disable the local filename index",
+                                                onclick: move |_| disable_index.call(()),
+                                                Icon { kind: IconKind::Close, size: 13 }
+                                                span { "Disable" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // ---- Split view bar ----
                     if is_split {
                         div { class: "fs-split-bar",
@@ -1782,6 +2330,16 @@ pub fn Files() -> Element {
                             onclick: move |_| toggle_quick_look.call(()),
                             Icon { kind: IconKind::Eye, size: 15 }
                             span { "Quick Look" }
+                        }
+                        if active_path.contains("::") {
+                            button {
+                                class: "fs-action-btn",
+                                r#type: "button",
+                                title: if active_selected_count > 0 { "Extract selected archive entries to a folder" } else { "Extract all archive entries to a folder" },
+                                onclick: move |_| extract_archive_cb.call(()),
+                                Icon { kind: IconKind::Download, size: 15 }
+                                span { if active_selected_count > 0 { "Extract Selected" } else { "Extract All" } }
+                            }
                         }
                         button {
                             class: "fs-action-btn",

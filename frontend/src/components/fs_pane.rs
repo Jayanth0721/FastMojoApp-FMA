@@ -9,8 +9,8 @@ use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::api::types::{
-    FsBatchRenameResponse, FsEntry, FsJournalInfo, FsRoot, FsShelfConvertItem, FsShelfItem,
-    FsShelfTransferResponse, FsJob,
+    FsBatchRenameResponse, FsEntry, FsIndexStatus, FsJournalInfo, FsRoot, FsShelfConvertItem,
+    FsShelfItem, FsShelfTransferResponse, FsJob,
 };
 use crate::api::ApiClient;
 use crate::components::icons::{Icon, IconKind};
@@ -366,6 +366,20 @@ pub struct ExplorerState {
     pub jobs_drawer_open: bool,
     pub quick_look: Option<FsEntry>,
     pub home_path: String,
+    // Phase C: structured search + optional local filename index state
+    pub search_query: String,
+    pub search_results: Vec<FsEntry>,
+    pub search_source: String,
+    pub search_total: usize,
+    pub search_truncated: bool,
+    pub search_indexing: bool,
+    pub search_loading: bool,
+    pub search_error: Option<String>,
+    pub search_open: bool,
+    pub search_seq: u64,
+    pub index_status: Option<FsIndexStatus>,
+    pub index_busy: bool,
+    pub index_error: Option<String>,
 }
 
 impl Default for ExplorerState {
@@ -384,6 +398,19 @@ impl Default for ExplorerState {
             jobs_drawer_open: false,
             quick_look: None,
             home_path: String::new(),
+            search_query: String::new(),
+            search_results: Vec::new(),
+            search_source: String::new(),
+            search_total: 0,
+            search_truncated: false,
+            search_indexing: false,
+            search_loading: false,
+            search_error: None,
+            search_open: false,
+            search_seq: 0,
+            index_status: None,
+            index_busy: false,
+            index_error: None,
         }
     }
 }
@@ -691,11 +718,68 @@ fn group_label_for(entry: &FsEntry, group_by: GroupBy) -> String {
     }
 }
 
+/// True when the filename has an archive suffix browsable in place (Phase C, Module 8).
+pub fn is_archive_filename(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    [
+        ".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tbz2", ".txz", ".zip", ".tar", ".7z",
+        ".rar",
+    ]
+    .iter()
+    .any(|suffix| low.ends_with(suffix))
+}
+
+/// Parent folder for a regular file path (used when opening a search result).
+pub fn parent_folder_of_file(path: &str) -> Option<String> {
+    if path.contains("::") {
+        return parent_path(path);
+    }
+    let sep = if path.contains('\\') { '\\' } else { '/' };
+    let trimmed = path.trim_end_matches(['\\', '/']);
+    let idx = trimmed.rfind(sep)?;
+    let parent = &trimmed[..idx];
+    if parent.is_empty() {
+        None
+    } else if parent == "/" {
+        Some("/".to_string())
+    } else if parent.len() == 2 && parent.as_bytes()[1] == b':' {
+        Some(format!("{parent}{sep}"))
+    } else {
+        Some(parent.to_string())
+    }
+}
+
 /// Splits an absolute path into clickable `(label, absolute_path)` breadcrumb segments.
 pub fn path_breadcrumbs(path: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     if path.is_empty() {
         return out;
+    }
+    // Virtual archive paths (`<archive path>::<inner posix path>`) show the containing folder,
+    // the archive itself (targeting the archive root) and then each inner segment.
+    if !path.to_ascii_lowercase().starts_with("nas://") {
+        if let Some((archive_path, inner)) = path.split_once("::") {
+            if !archive_path.is_empty() && !inner.contains("::") {
+                let mut crumbs = path_breadcrumbs(archive_path);
+                let root_target = format!("{archive_path}::");
+                if let Some(last) = crumbs.last_mut() {
+                    last.1 = root_target.clone();
+                } else {
+                    crumbs.push((archive_path.to_string(), root_target.clone()));
+                }
+                let mut acc = root_target;
+                for seg in inner.split('/').filter(|s| !s.is_empty() && *s != ".") {
+                    if acc.ends_with("::") {
+                        acc.push_str(seg);
+                    } else {
+                        acc.push('/');
+                        acc.push_str(seg);
+                    }
+                    crumbs.push((seg.to_string(), acc.clone()));
+                }
+                return crumbs;
+            }
+        }
     }
     if path.starts_with("\\\\") {
         let parts: Vec<&str> = path
@@ -1360,7 +1444,12 @@ pub fn navigate_pane(
             }
             pane.history_idx = pane.history.len().saturating_sub(1);
         }
-        let other = if sync && tab.split && tab.sync_nav && tab.panes.len() == 2 {
+        let other = if sync
+            && tab.split
+            && tab.sync_nav
+            && tab.panes.len() == 2
+            && !target.contains("::")
+        {
             let other_idx = if pane_idx == 0 { 1 } else { 0 };
             let other_old = tab.panes[other_idx].path.clone();
             let candidate = sync_target(&old_path, &target, &other_old);
@@ -1522,6 +1611,10 @@ pub fn entry_open_pane(
     if let Some(entry) = entry {
         if entry.is_dir {
             navigate_pane(state, api, tab_idx, pane_idx, entry.path, true);
+        } else if !entry.path.contains("::") && is_archive_filename(&entry.name) {
+            // Double-clicking an archive browses inside it like a normal folder.
+            let target = format!("{}::", entry.path);
+            navigate_pane(state, api, tab_idx, pane_idx, target, true);
         } else {
             state.write().quick_look = Some(entry);
         }
