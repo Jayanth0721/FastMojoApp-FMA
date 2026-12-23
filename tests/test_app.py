@@ -42,6 +42,7 @@ class FastMojoAppTests(unittest.TestCase):
             mock.patch.object(conv_svc, "CONVERT_DIR", cls.convert_dir),
             mock.patch.object(pdf_studio_svc, "CONVERT_DIR", cls.convert_dir),
             mock.patch.object(cloud_svc, "UPLOAD_DIR", cls.upload_dir),
+            mock.patch.object(cloud_svc, "CONFIG_FILE", root / "cloud_configs.json"),
             mock.patch.object(vault_svc, "VAULT_DIR", cls.vault_dir),
             mock.patch.object(storage_db_svc, "DB_DIR", root),
         ]
@@ -456,17 +457,52 @@ class FastMojoAppTests(unittest.TestCase):
         self.assertEqual(configs_resp.status_code, 200)
         configs = configs_resp.json()["configs"]
         self.assertTrue(any(c["provider"] == "casaos_nas" for c in configs))
+        casa = next(c for c in configs if c["provider"] == "casaos_nas")
+        self.assertNotIn("password", casa)
+        self.assertIn("password_masked", casa)
 
-        browse_resp = self.client.get("/api/cloud/browse/casaos_nas")
+        # Non-WebDAV demo profile keeps its sample listing without hitting the network.
+        browse_resp = self.client.get("/api/cloud/browse/google_drive")
         self.assertEqual(browse_resp.status_code, 200)
-        self.assertIn("files", browse_resp.json())
+        browse = browse_resp.json()
+        self.assertTrue(browse["files"])
+        self.assertIsNone(browse["error"])
+        self.assertFalse(browse["offline"])
 
         import_resp = self.client.post(
             "/api/cloud/import",
-            json={"provider": "casaos_nas", "remote_path": "/Movies/SampleMovie.mp4"},
+            json={"provider": "google_drive", "remote_path": "/Movies/SampleMovie.mp4"},
         )
         self.assertEqual(import_resp.status_code, 200)
         self.assertTrue(import_resp.json()["success"])
+
+        # Unknown / malformed providers and traversal paths fail cleanly.
+        self.assertEqual(
+            self.client.post(
+                "/api/cloud/import",
+                json={"provider": "ghost_drive", "remote_path": "/a.mp4"},
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get("/api/cloud/browse/bad%20provider").status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/cloud/import",
+                json={"provider": "google_drive", "remote_path": "../../evil.mp4"},
+            ).status_code,
+            400,
+        )
+        # transfer route validates direction/items before touching any provider.
+        self.assertEqual(
+            self.client.post(
+                "/api/cloud/transfer",
+                json={"provider": "google_drive", "direction": "sideways", "items": []},
+            ).status_code,
+            400,
+        )
 
     def test_async_convert_job_and_media_trim_validation(self) -> None:
         import time

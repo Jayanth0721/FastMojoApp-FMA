@@ -1143,6 +1143,11 @@ pub async fn fs_roots(State(state): State<AppState>) -> Response {
         }
     }
 
+    // 5. Configured WebDAV NAS shares (`nas://<provider>/`, resolved by cloud.rs)
+    for root in crate::cloud::nas_share_roots(&dirs.config_home) {
+        add(root);
+    }
+
     let default_path = if dirs.root.is_dir() {
         dirs.root.to_string_lossy().to_string()
     } else {
@@ -1174,13 +1179,33 @@ pub struct FsListQuery {
 }
 
 /// `GET /api/fs/list?path=...&sort=name&order=asc&show_hidden=false&cursor=...&limit=500`
-pub async fn fs_list(Query(q): Query<FsListQuery>) -> Response {
+pub async fn fs_list(State(state): State<AppState>, Query(q): Query<FsListQuery>) -> Response {
     let sort = q.sort.unwrap_or_else(|| "name".to_string());
     let order = q.order.unwrap_or_else(|| "asc".to_string());
     let show_hidden = q.show_hidden.unwrap_or(false);
     let cursor = q.cursor;
     let limit = q.limit.unwrap_or(DEFAULT_LIST_LIMIT);
     let path = q.path;
+    if path.trim().to_ascii_lowercase().starts_with("nas://") {
+        let config_home = match state.inner.dirs.read() {
+            Ok(d) => d.config_home.clone(),
+            Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Workspace lock poisoned"),
+        };
+        return match crate::cloud::list_nas_directory(
+            &config_home,
+            &path,
+            &sort,
+            &order,
+            show_hidden,
+            cursor.as_deref(),
+            limit,
+        )
+        .await
+        {
+            Ok(v) => Json(v).into_response(),
+            Err((st, msg)) => json_error(st, &msg),
+        };
+    }
     match tokio::task::spawn_blocking(move || {
         list_directory_sync(&path, &sort, &order, show_hidden, cursor.as_deref(), limit)
     })
@@ -1200,9 +1225,19 @@ pub struct FsStatQuery {
 }
 
 /// `GET /api/fs/stat?path=...&recursive=false`
-pub async fn fs_stat(Query(q): Query<FsStatQuery>) -> Response {
+pub async fn fs_stat(State(state): State<AppState>, Query(q): Query<FsStatQuery>) -> Response {
     let path = q.path;
     let recursive = q.recursive;
+    if path.trim().to_ascii_lowercase().starts_with("nas://") {
+        let config_home = match state.inner.dirs.read() {
+            Ok(d) => d.config_home.clone(),
+            Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Workspace lock poisoned"),
+        };
+        return match crate::cloud::stat_nas_path(&config_home, &path, recursive).await {
+            Ok(v) => Json(v).into_response(),
+            Err((st, msg)) => json_error(st, &msg),
+        };
+    }
     match tokio::task::spawn_blocking(move || stat_path_sync(&path, recursive)).await {
         Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err((st, msg))) => json_error(st, &msg),
@@ -1355,8 +1390,15 @@ fn serve_bytes_with_ranges(data: Vec<u8>, media_type: &str, headers: &axum::http
 }
 
 /// `GET /api/fs/raw?path=...`: byte-range streaming for any local file (Quick Look).
-pub async fn fs_raw(Query(q): Query<FsRawQuery>, req: Request) -> Response {
+pub async fn fs_raw(State(state): State<AppState>, Query(q): Query<FsRawQuery>, req: Request) -> Response {
     let headers = req.headers().clone();
+    if q.path.trim().to_ascii_lowercase().starts_with("nas://") {
+        let config_home = match state.inner.dirs.read() {
+            Ok(d) => d.config_home.clone(),
+            Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Workspace lock poisoned"),
+        };
+        return crate::cloud::nas_raw_response(&config_home, &q.path, &headers).await;
+    }
     if q.path.contains("::") {
         let raw_path = q.path;
         return match tokio::task::spawn_blocking(move || {
@@ -1394,8 +1436,18 @@ pub struct FsTextQuery {
 }
 
 /// `GET /api/fs/text?path=...&max_bytes=...`: bounded UTF-8 text preview for Quick Look.
-pub async fn fs_text(Query(q): Query<FsTextQuery>) -> Response {
+pub async fn fs_text(State(state): State<AppState>, Query(q): Query<FsTextQuery>) -> Response {
     let max_bytes = q.max_bytes.unwrap_or(MAX_TEXT_PREVIEW_BYTES).clamp(1024, 2_000_000);
+    if q.path.trim().to_ascii_lowercase().starts_with("nas://") {
+        let config_home = match state.inner.dirs.read() {
+            Ok(d) => d.config_home.clone(),
+            Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Workspace lock poisoned"),
+        };
+        return match crate::cloud::nas_text_preview(&config_home, &q.path, max_bytes).await {
+            Ok(v) => Json(v).into_response(),
+            Err((st, msg)) => json_error(st, &msg),
+        };
+    }
     if q.path.contains("::") {
         let raw_path = q.path;
         return match tokio::task::spawn_blocking(move || {

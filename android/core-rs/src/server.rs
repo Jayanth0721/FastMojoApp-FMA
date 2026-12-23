@@ -294,6 +294,7 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/cloud/test/{provider}", post(cloud::test_connection))
         .route("/api/cloud/browse/{provider}", get(cloud::browse_remote))
         .route("/api/cloud/import", post(cloud::import_remote))
+        .route("/api/cloud/transfer", post(cloud::transfer_batch))
         // Task 5: File & Format Converter routes
         .route(
             "/api/convert",

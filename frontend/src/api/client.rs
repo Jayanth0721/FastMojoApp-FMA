@@ -807,6 +807,37 @@ impl ApiClient {
             .map_err(|e| format!("JSON parse error: {e}"))
     }
 
+    pub async fn transfer_cloud(
+        &self,
+        provider: &str,
+        direction: &str,
+        items: Vec<serde_json::Value>,
+        concurrency: Option<u32>,
+    ) -> Result<CloudTransferResponse, String> {
+        let payload = serde_json::json!({
+            "provider": provider,
+            "direction": direction,
+            "items": items,
+            "concurrency": concurrency.unwrap_or(4),
+        });
+        let resp = self
+            .client
+            .post(self.url("/api/cloud/transfer"))
+            .header("Content-Type", "application/json")
+            .body(payload.to_string())
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+
+        resp.json::<CloudTransferResponse>()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
     // ---- Shared Multipart Helper & File/PDF Studio ----
 
     async fn post_multipart<T: serde::de::DeserializeOwned>(

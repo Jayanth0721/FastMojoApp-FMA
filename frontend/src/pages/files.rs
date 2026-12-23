@@ -153,6 +153,7 @@ fn root_item(root: &FsRoot, active: bool, navigate_to: Callback<String>) -> Elem
         "drive" => IconKind::Server,
         "workspace" => IconKind::Vault,
         "pinned" => IconKind::Link,
+        "nas" => IconKind::Cloud,
         _ => IconKind::Folder,
     };
     let free_label = root
@@ -1658,6 +1659,11 @@ pub fn Files() -> Element {
         .filter(|r| r.kind == "workspace" || r.kind == "pinned")
         .cloned()
         .collect();
+    let nas_roots: Vec<FsRoot> = roots_snapshot
+        .iter()
+        .filter(|r| r.kind == "nas")
+        .cloned()
+        .collect();
 
     let chip_name = "{name}";
     let chip_n = "{n}";
@@ -1997,6 +2003,14 @@ pub fn Files() -> Element {
                             div { class: "fs-sidebar-title", "Workspaces" }
                             for root in workspace_roots.iter() {
                                 { root_item(root, active_path == root.path, navigate_active) }
+                            }
+                        }
+                    }
+                    if !nas_roots.is_empty() {
+                        div { class: "fs-sidebar-section",
+                            div { class: "fs-sidebar-title", "Network Shares" }
+                            for root in nas_roots.iter() {
+                                { root_item(root, active_path.starts_with(&root.path), navigate_active) }
                             }
                         }
                     }

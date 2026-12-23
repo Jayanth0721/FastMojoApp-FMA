@@ -157,6 +157,8 @@ pub fn Media() -> Element {
     let mut remote_path = use_signal(|| "/".to_string());
     let mut remote_files = use_signal(Vec::<crate::api::types::RemoteFile>::new);
     let mut remote_loading = use_signal(|| false);
+    let mut remote_error = use_signal(|| None::<String>);
+    let mut remote_offline = use_signal(|| false);
     let mut nas_importing = use_signal(|| None::<String>);
     let mut local_browser_open = use_signal(|| false);
     let mut local_folders = use_signal(Vec::<LocalMediaFolder>::new);
@@ -720,11 +722,22 @@ pub fn Media() -> Element {
                             move |_| {
                                 remote_browser_open.set(true);
                                 remote_loading.set(true);
+                                remote_error.set(None);
+                                remote_offline.set(false);
                                 let api = api.clone();
                                 let path = remote_path().clone();
                                 spawn(async move {
-                                    if let Ok(res) = api.browse_cloud("casaos_nas", &path).await {
-                                        remote_files.set(res.files);
+                                    match api.browse_cloud("casaos_nas", &path).await {
+                                        Ok(res) => {
+                                            remote_files.set(res.files);
+                                            remote_offline.set(res.offline.unwrap_or(false));
+                                            remote_error.set(res.error);
+                                        }
+                                        Err(e) => {
+                                            remote_files.set(Vec::new());
+                                            remote_offline.set(false);
+                                            remote_error.set(Some(e));
+                                        }
                                     }
                                     remote_loading.set(false);
                                 });
@@ -3174,11 +3187,22 @@ pub fn Media() -> Element {
                                             networks_modal_open.set(false);
                                             remote_browser_open.set(true);
                                             remote_loading.set(true);
+                                            remote_error.set(None);
+                                            remote_offline.set(false);
                                             let api_c = api_net_nas.clone();
                                             let path = remote_path().clone();
                                             spawn(async move {
-                                                if let Ok(res) = api_c.browse_cloud("casaos_nas", &path).await {
-                                                    remote_files.set(res.files);
+                                                match api_c.browse_cloud("casaos_nas", &path).await {
+                                                    Ok(res) => {
+                                                        remote_files.set(res.files);
+                                                        remote_offline.set(res.offline.unwrap_or(false));
+                                                        remote_error.set(res.error);
+                                                    }
+                                                    Err(e) => {
+                                                        remote_files.set(Vec::new());
+                                                        remote_offline.set(false);
+                                                        remote_error.set(Some(e));
+                                                    }
                                                 }
                                                 remote_loading.set(false);
                                             });
@@ -3289,11 +3313,22 @@ pub fn Media() -> Element {
                                         let api = api.clone();
                                         move |_| {
                                             remote_loading.set(true);
+                                            remote_error.set(None);
+                                            remote_offline.set(false);
                                             let api = api.clone();
                                             let path = remote_path().clone();
                                             spawn(async move {
-                                                if let Ok(res) = api.browse_cloud("casaos_nas", &path).await {
-                                                    remote_files.set(res.files);
+                                                match api.browse_cloud("casaos_nas", &path).await {
+                                                    Ok(res) => {
+                                                        remote_files.set(res.files);
+                                                        remote_offline.set(res.offline.unwrap_or(false));
+                                                        remote_error.set(res.error);
+                                                    }
+                                                    Err(e) => {
+                                                        remote_files.set(Vec::new());
+                                                        remote_offline.set(false);
+                                                        remote_error.set(Some(e));
+                                                    }
                                                 }
                                                 remote_loading.set(false);
                                             });
@@ -3321,6 +3356,16 @@ pub fn Media() -> Element {
 
                             if remote_loading() {
                                 p { class: "status-text", "Fetching remote directory from WebDAV/NAS…" }
+                            } else if let Some(err) = remote_error.read().clone() {
+                                div { class: "remote-error-banner",
+                                    if remote_offline() {
+                                        span { class: "fs-offline-chip",
+                                            Icon { kind: IconKind::Alert, size: 12 }
+                                            "Offline"
+                                        }
+                                    }
+                                    span { "{err}" }
+                                }
                             } else if remote_files.read().is_empty() {
                                 p { class: "status-text", "No files found in this directory." }
                             } else {
@@ -3346,10 +3391,21 @@ pub fn Media() -> Element {
                                                                 let p_target = p.clone();
                                                                 remote_path.set(p_target.clone());
                                                                 remote_loading.set(true);
+                                                                remote_error.set(None);
+                                                                remote_offline.set(false);
                                                                 let api = api.clone();
                                                                 spawn(async move {
-                                                                    if let Ok(res) = api.browse_cloud("casaos_nas", &p_target).await {
-                                                                        remote_files.set(res.files);
+                                                                    match api.browse_cloud("casaos_nas", &p_target).await {
+                                                                        Ok(res) => {
+                                                                            remote_files.set(res.files);
+                                                                            remote_offline.set(res.offline.unwrap_or(false));
+                                                                            remote_error.set(res.error);
+                                                                        }
+                                                                        Err(e) => {
+                                                                            remote_files.set(Vec::new());
+                                                                            remote_offline.set(false);
+                                                                            remote_error.set(Some(e));
+                                                                        }
                                                                     }
                                                                     remote_loading.set(false);
                                                                 });
@@ -3365,14 +3421,23 @@ pub fn Media() -> Element {
                                                                 spawn(async move {
                                                                     toast.info(format!("Importing {t} from NAS…"));
                                                                     match api.import_cloud("casaos_nas", &p_import).await {
-                                                                        Ok(_) => {
+                                                                        Ok(res) if res.success => {
                                                                             toast.success(format!("Imported {t} to library!"));
                                                                             if let Ok(list) = api.list_media().await {
                                                                                 media_list.set(list);
                                                                             }
                                                                             remote_browser_open.set(false);
                                                                         }
-                                                                        Err(e) => toast.error(e),
+                                                                        Ok(res) => {
+                                                                            let msg = res.message.unwrap_or_else(|| format!("Failed to import {t}"));
+                                                                            remote_offline.set(res.offline.unwrap_or(false));
+                                                                            remote_error.set(Some(msg.clone()));
+                                                                            toast.error(msg);
+                                                                        }
+                                                                        Err(e) => {
+                                                                            remote_error.set(Some(e.clone()));
+                                                                            toast.error(e);
+                                                                        }
                                                                     }
                                                                     nas_importing.set(None);
                                                                 });

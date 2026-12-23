@@ -824,3 +824,705 @@ async fn test_cloud_webdav_401_and_oversized_propfind_fail_cleanly() {
     mock_handle.abort();
     handle.abort();
 }
+
+#[tokio::test]
+async fn test_cloud_nas_routing_batch_transfer_and_offline_parity() {
+    let (mock_addr, mock_state, mock_handle) = nas_mock::start().await;
+    let (base, tmp, _hooks, handle) = common::spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    let saved = client
+        .post(format!("{base}/api/cloud/configs/webdav"))
+        .json(&json!({
+            "name": "Lab NAS",
+            "url": format!("http://{mock_addr}/dav"),
+            "username": "nasuser",
+            "password": "naspass",
+            "enabled": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(saved.status(), 200);
+
+    // Enabled WebDAV shares are surfaced as `kind: "nas"` roots.
+    let roots: serde_json::Value = client
+        .get(format!("{base}/api/fs/roots"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let nas_root = roots["roots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "nas:webdav")
+        .expect("nas:webdav root");
+    assert_eq!(nas_root["kind"], "nas");
+    assert_eq!(nas_root["name"], "Lab NAS");
+    assert_eq!(nas_root["path"], "nas://webdav/");
+
+    // `nas://` listing hides dot files by default and marks entries with virtual paths.
+    let root_list_resp = client
+        .get(format!("{base}/api/fs/list"))
+        .query(&[("path", "nas://webdav/")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(root_list_resp.status(), 200);
+    let root_list: serde_json::Value = root_list_resp.json().await.unwrap();
+    assert_eq!(root_list["path"], "nas://webdav/");
+    assert_eq!(root_list["nas"], "webdav");
+    assert_eq!(root_list["nas_name"], "Lab NAS");
+    assert_eq!(root_list["parent"], serde_json::Value::Null);
+    assert_eq!(root_list["total"], 4);
+    let names: Vec<&str> = root_list["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["Movies", "big.txt", "blob.bin", "notes.txt"]);
+    assert_eq!(root_list["entries"][0]["path"], "nas://webdav/Movies");
+
+    let hidden_list: serde_json::Value = client
+        .get(format!("{base}/api/fs/list"))
+        .query(&[("path", "nas://webdav/"), ("show_hidden", "true")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(hidden_list["total"], 5);
+    assert!(hidden_list["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["name"] == ".hidden"));
+
+    let sub_list: serde_json::Value = client
+        .get(format!("{base}/api/fs/list"))
+        .query(&[("path", "nas://webdav/Movies")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(sub_list["parent"], "nas://webdav/");
+    assert_eq!(sub_list["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(sub_list["entries"][0]["name"], "Test Clip.mp4");
+    assert_eq!(sub_list["entries"][0]["path"], "nas://webdav/Movies/Test Clip.mp4");
+
+    let paged: serde_json::Value = client
+        .get(format!("{base}/api/fs/list"))
+        .query(&[("path", "nas://webdav/"), ("limit", "2")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(paged["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(paged["next_cursor"], "2");
+
+    // stat on virtual NAS root and nested file.
+    let stat_root: serde_json::Value = client
+        .get(format!("{base}/api/fs/stat"))
+        .query(&[("path", "nas://webdav/")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(stat_root["is_dir"], true);
+    assert_eq!(stat_root["name"], "Lab NAS");
+    assert_eq!(stat_root["child_count"], 0);
+
+    let stat_file_resp = client
+        .get(format!("{base}/api/fs/stat"))
+        .query(&[("path", "nas://webdav/Movies/Test Clip.mp4")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stat_file_resp.status(), 200);
+    let stat_file: serde_json::Value = stat_file_resp.json().await.unwrap();
+    assert_eq!(stat_file["is_dir"], false);
+    assert_eq!(stat_file["name"], "Test Clip.mp4");
+    assert_eq!(stat_file["ext"], "mp4");
+    assert_eq!(stat_file["kind"], "video");
+    assert_eq!(
+        stat_file["size"],
+        nas_mock::PAYLOAD.len() as u64
+    );
+    assert!(stat_file["modified_ms"].as_u64().unwrap() > 0);
+
+    // raw streaming + Range passthrough.
+    let raw = client
+        .get(format!("{base}/api/fs/raw"))
+        .query(&[("path", "nas://webdav/Movies/Test Clip.mp4")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(raw.status(), 200);
+    assert_eq!(raw.headers().get("accept-ranges").unwrap(), "bytes");
+    assert_eq!(raw.headers().get("content-type").unwrap(), "video/mp4");
+    assert_eq!(raw.bytes().await.unwrap().as_ref(), nas_mock::PAYLOAD);
+
+    let ranged = client
+        .get(format!("{base}/api/fs/raw"))
+        .query(&[("path", "nas://webdav/Movies/Test Clip.mp4")])
+        .header("Range", "bytes=0-3")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ranged.status(), 206);
+    assert_eq!(
+        ranged.headers().get("content-range").unwrap().to_str().unwrap(),
+        format!("bytes 0-3/{}", nas_mock::PAYLOAD.len())
+    );
+    assert_eq!(ranged.bytes().await.unwrap().as_ref(), &nas_mock::PAYLOAD[..4]);
+
+    // Bounded text preview + binary detection.
+    let text_resp = client
+        .get(format!("{base}/api/fs/text"))
+        .query(&[("path", "nas://webdav/notes.txt")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(text_resp.status(), 200);
+    let text_body: serde_json::Value = text_resp.json().await.unwrap();
+    assert_eq!(text_body["content"], "hello from nas");
+    assert_eq!(text_body["truncated"], false);
+    assert_eq!(text_body["binary"], false);
+
+    let big: serde_json::Value = client
+        .get(format!("{base}/api/fs/text"))
+        .query(&[("path", "nas://webdav/big.txt"), ("max_bytes", "1024")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(big["truncated"], true);
+    assert_eq!(big["content"].as_str().unwrap().len(), 1024);
+    assert_eq!(big["size"], 2500);
+
+    let binary: serde_json::Value = client
+        .get(format!("{base}/api/fs/text"))
+        .query(&[("path", "nas://webdav/blob.bin")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(binary["binary"], true);
+    assert_eq!(binary["content"], "");
+
+    // Traversal / null bytes / archive paths / file-as-folder / unknown providers fail cleanly.
+    for (path, status) in [
+        ("nas://webdav/../secret", 400u16),
+        ("nas://webdav/Movies::inner", 400),
+        ("nas://../x", 400),
+        ("nas://webdav/\0bad", 400),
+        ("nas://ghost/", 404),
+        ("nas://webdav/Movies/Test Clip.mp4", 400),
+        ("nas://webdav/Missing", 404),
+    ] {
+        let resp = client
+            .get(format!("{base}/api/fs/list"))
+            .query(&[("path", path)])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), status, "path={path:?}");
+    }
+
+    // Bounded concurrent batch upload (requested 99, capped at 4).
+    let batch_dir = tmp.path().join("batch");
+    std::fs::create_dir_all(&batch_dir).unwrap();
+    mock_state.delay_ms.store(80, std::sync::atomic::Ordering::SeqCst);
+    let mut upload_items = Vec::new();
+    let mut expected_uploads = Vec::new();
+    for i in 0..8 {
+        let local = batch_dir.join(format!("cap{i}.txt"));
+        let data = format!("cap-upload-{i}").into_bytes();
+        std::fs::write(&local, &data).unwrap();
+        let remote = format!("/Movies/cap{i}.txt");
+        upload_items.push(json!({
+            "local_path": local.to_string_lossy(),
+            "remote_path": remote,
+        }));
+        expected_uploads.push((remote, data));
+    }
+    let transfer: serde_json::Value = client
+        .post(format!("{base}/api/cloud/transfer"))
+        .json(&json!({
+            "provider": "webdav",
+            "direction": "upload",
+            "items": upload_items,
+            "concurrency": 99,
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(transfer["success"], true);
+    assert_eq!(transfer["direction"], "upload");
+    assert_eq!(transfer["total"], 8);
+    assert_eq!(transfer["succeeded"], 8);
+    assert_eq!(transfer["failed"], 0);
+    assert_eq!(transfer["offline"], false);
+    let max_active = mock_state
+        .max_active
+        .load(std::sync::atomic::Ordering::SeqCst);
+    assert!(max_active <= 4, "transfer concurrency cap exceeded: {max_active}");
+    assert!(max_active >= 2, "transfer did not run concurrently: {max_active}");
+    for (remote, data) in &expected_uploads {
+        assert_eq!(mock_state.file_bytes(remote).await.as_ref(), Some(data));
+    }
+
+    // Concurrent batch download into explicit destination + default uploads.
+    mock_state.delay_ms.store(0, std::sync::atomic::Ordering::SeqCst);
+    let dest = tmp.path().join("downloads");
+    std::fs::create_dir_all(&dest).unwrap();
+    let dl_items = json!([
+        { "remote_path": "/Movies/cap0.txt", "dest": dest.to_string_lossy() },
+        { "remote_path": "/notes.txt", "dest": dest.to_string_lossy() },
+        "/blob.bin"
+    ]);
+    let download: serde_json::Value = client
+        .post(format!("{base}/api/cloud/transfer"))
+        .json(&json!({
+            "provider": "webdav",
+            "direction": "download",
+            "items": dl_items,
+            "concurrency": 4,
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(download["success"], true);
+    assert_eq!(download["total"], 3);
+    assert_eq!(download["succeeded"], 3);
+    assert_eq!(download["failed"], 0);
+    assert_eq!(std::fs::read(dest.join("cap0.txt")).unwrap(), b"cap-upload-0");
+    assert_eq!(std::fs::read(dest.join("notes.txt")).unwrap(), b"hello from nas");
+    assert_eq!(
+        std::fs::read(tmp.path().join("uploads").join("blob.bin")).unwrap(),
+        b"\x00\x01\x02binary"
+    );
+
+    // Transfer validation errors.
+    assert_eq!(
+        client
+            .post(format!("{base}/api/cloud/transfer"))
+            .json(&json!({ "provider": "webdav", "direction": "sideways", "items": [] }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/cloud/transfer"))
+            .json(&json!({ "provider": "ghost", "direction": "download", "items": [] }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    let bad_transfer: serde_json::Value = client
+        .post(format!("{base}/api/cloud/transfer"))
+        .json(&json!({
+            "provider": "webdav",
+            "direction": "download",
+            "items": ["/MissingFile.txt", "../escape.txt"],
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(bad_transfer["success"], false);
+    assert_eq!(bad_transfer["failed"], 2);
+    assert_eq!(bad_transfer["offline"], false);
+
+    // Unreachable WebDAV fails fast with structured offline errors (never hangs/fakes data).
+    let closed_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed_port = closed_listener.local_addr().unwrap().port();
+    drop(closed_listener);
+    assert_eq!(
+        client
+            .post(format!("{base}/api/cloud/configs/webdav"))
+            .json(&json!({
+                "url": format!("http://127.0.0.1:{closed_port}/dav"),
+                "username": "nasuser",
+                "password": "naspass",
+                "enabled": true
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let started = std::time::Instant::now();
+    let offline_list = client
+        .get(format!("{base}/api/fs/list"))
+        .query(&[("path", "nas://webdav/")])
+        .send()
+        .await
+        .unwrap();
+    assert!(started.elapsed().as_secs_f32() < 4.5);
+    assert_eq!(offline_list.status(), 503);
+    let offline_body: serde_json::Value = offline_list.json().await.unwrap();
+    assert!(offline_body["detail"]
+        .as_str()
+        .unwrap_or("")
+        .contains("NAS offline"));
+
+    let offline_browse: serde_json::Value = client
+        .get(format!("{base}/api/cloud/browse/webdav"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(offline_browse["files"].as_array().unwrap().len(), 0);
+    assert_eq!(offline_browse["offline"], true);
+    assert!(offline_browse["error"].as_str().is_some());
+
+    let offline_transfer: serde_json::Value = client
+        .post(format!("{base}/api/cloud/transfer"))
+        .json(&json!({
+            "provider": "webdav",
+            "direction": "download",
+            "items": ["/notes.txt"],
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(offline_transfer["success"], false);
+    assert_eq!(offline_transfer["offline"], true);
+
+    mock_handle.abort();
+    handle.abort();
+}
+
+mod nas_mock {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use axum::body::{to_bytes, Body};
+    use axum::extract::Request;
+    use axum::http::{header, StatusCode};
+    use axum::response::Response;
+    use axum::Router;
+    use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
+
+    pub const PAYLOAD: &[u8] = b"REAL-WEBDAV-BINARY-STREAM-0123456789";
+
+    const EXPECTED_AUTH: &str = "Basic bmFzdXNlcjpuYXNwYXNz";
+
+    pub struct MockState {
+        pub files: tokio::sync::Mutex<BTreeMap<String, Vec<u8>>>,
+        pub active: std::sync::atomic::AtomicUsize,
+        pub max_active: std::sync::atomic::AtomicUsize,
+        pub delay_ms: std::sync::atomic::AtomicUsize,
+    }
+
+    impl MockState {
+        fn new() -> Self {
+            let mut files = BTreeMap::new();
+            files.insert("/Movies/Test Clip.mp4".to_string(), PAYLOAD.to_vec());
+            files.insert("/notes.txt".to_string(), b"hello from nas".to_vec());
+            files.insert("/big.txt".to_string(), vec![b'x'; 2500]);
+            files.insert("/blob.bin".to_string(), b"\x00\x01\x02binary".to_vec());
+            files.insert("/.hidden".to_string(), b"secret".to_vec());
+            Self {
+                files: tokio::sync::Mutex::new(files),
+                active: std::sync::atomic::AtomicUsize::new(0),
+                max_active: std::sync::atomic::AtomicUsize::new(0),
+                delay_ms: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+
+        pub async fn file_bytes(&self, path: &str) -> Option<Vec<u8>> {
+            self.files.lock().await.get(path).cloned()
+        }
+    }
+
+    struct ActiveGuard(std::sync::Arc<MockState>);
+
+    impl ActiveGuard {
+        fn enter(state: std::sync::Arc<MockState>) -> Self {
+            let current = state
+                .active
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                + 1;
+            state
+                .max_active
+                .fetch_max(current, std::sync::atomic::Ordering::SeqCst);
+            Self(state)
+        }
+    }
+
+    impl Drop for ActiveGuard {
+        fn drop(&mut self) {
+            self.0
+                .active
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    pub async fn start() -> (
+        std::net::SocketAddr,
+        std::sync::Arc<MockState>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let state = std::sync::Arc::new(MockState::new());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state_for_app = state.clone();
+        let app = Router::new().fallback(move |req: Request| {
+            let state = state_for_app.clone();
+            async move { handle(state, req).await }
+        });
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (addr, state, handle)
+    }
+
+    fn remote_from_uri(uri_path: &str) -> String {
+        let decoded = percent_decode_str(uri_path).decode_utf8_lossy();
+        let stripped = decoded.strip_prefix("/dav").unwrap_or(&decoded);
+        let trimmed = stripped.trim_end_matches('/');
+        if trimmed.is_empty() {
+            "/".to_string()
+        } else if trimmed.starts_with('/') {
+            trimmed.to_string()
+        } else {
+            format!("/{trimmed}")
+        }
+    }
+
+    fn is_dir(files: &BTreeMap<String, Vec<u8>>, path: &str) -> bool {
+        if path == "/" {
+            return true;
+        }
+        let prefix = format!("{}/", path.trim_end_matches('/'));
+        files.keys().any(|k| k.starts_with(&prefix))
+    }
+
+    fn children(files: &BTreeMap<String, Vec<u8>>, dir: &str) -> Vec<(String, bool, usize)> {
+        let prefix = if dir == "/" {
+            "/".to_string()
+        } else {
+            format!("{}/", dir.trim_end_matches('/'))
+        };
+        let mut dirs = BTreeSet::new();
+        let mut out_files = BTreeMap::new();
+        for (path, data) in files {
+            if let Some(rest) = path.strip_prefix(&prefix) {
+                if rest.is_empty() {
+                    continue;
+                }
+                if let Some(idx) = rest.find('/') {
+                    let child_dir = format!("{prefix}{}", &rest[..idx]);
+                    dirs.insert(child_dir);
+                } else {
+                    out_files.insert(path.clone(), data.len());
+                }
+            }
+        }
+        let mut out: Vec<(String, bool, usize)> = Vec::new();
+        for d in dirs {
+            out.push((d, true, 0));
+        }
+        for (f, size) in out_files {
+            out.push((f, false, size));
+        }
+        out
+    }
+
+    fn encode_href(path: &str, is_dir: bool) -> String {
+        let encoded = path
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .map(|seg| utf8_percent_encode(seg, NON_ALPHANUMERIC).to_string())
+            .collect::<Vec<_>>()
+            .join("/");
+        let mut href = if encoded.is_empty() {
+            "/dav/".to_string()
+        } else {
+            format!("/dav/{encoded}")
+        };
+        if is_dir && !href.ends_with('/') {
+            href.push('/');
+        }
+        href
+    }
+
+    fn response_xml(path: &str, is_dir: bool, size: usize) -> String {
+        let href = encode_href(path, is_dir);
+        let resourcetype = if is_dir {
+            "<D:collection/>"
+        } else {
+            ""
+        };
+        let size_tag = if is_dir {
+            String::new()
+        } else {
+            format!("<D:getcontentlength>{size}</D:getcontentlength>")
+        };
+        let modified = if is_dir {
+            String::new()
+        } else {
+            "<D:getlastmodified>Mon, 14 Dec 2026 06:00:00 GMT</D:getlastmodified>".to_string()
+        };
+        format!(
+            "<D:response><D:href>{href}</D:href><D:propstat><D:prop>\
+             <D:resourcetype>{resourcetype}</D:resourcetype>{size_tag}{modified}\
+             </D:prop></D:propstat></D:response>"
+        )
+    }
+
+    fn text_response(status: StatusCode, content_type: &str, body: Vec<u8>) -> Response {
+        Response::builder()
+            .status(status)
+            .header(header::CONTENT_TYPE, content_type)
+            .header(header::CONTENT_LENGTH, body.len().to_string())
+            .body(Body::from(body))
+            .unwrap()
+    }
+
+    async fn handle(state: std::sync::Arc<MockState>, req: Request) -> Response {
+        let _guard = ActiveGuard::enter(state.clone());
+        let delay = state.delay_ms.load(std::sync::atomic::Ordering::SeqCst);
+        if delay > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay as u64)).await;
+        }
+        let auth = req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if auth != EXPECTED_AUTH {
+            return text_response(StatusCode::UNAUTHORIZED, "text/plain", b"Unauthorized".to_vec());
+        }
+        let method = req.method().as_str().to_string();
+        let remote = remote_from_uri(req.uri().path());
+        let depth = req
+            .headers()
+            .get("Depth")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("0")
+            .to_string();
+        let range = req
+            .headers()
+            .get(header::RANGE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+
+        if method == "PROPFIND" {
+            let snapshot = state.files.lock().await.clone();
+            let target_dir = is_dir(&snapshot, &remote);
+            if !(remote == "/" || target_dir || snapshot.contains_key(&remote)) {
+                return text_response(StatusCode::NOT_FOUND, "text/plain", b"Not found".to_vec());
+            }
+            let mut parts = Vec::new();
+            let target_size = snapshot.get(&remote).map(|v| v.len()).unwrap_or(0);
+            parts.push(response_xml(&remote, target_dir, target_size));
+            if depth != "0" && target_dir {
+                for (path, child_dir, size) in children(&snapshot, &remote) {
+                    parts.push(response_xml(&path, child_dir, size));
+                }
+            }
+            let xml = format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+                 <D:multistatus xmlns:D=\"DAV:\">{}</D:multistatus>",
+                parts.concat()
+            );
+            return text_response(
+                StatusCode::MULTI_STATUS,
+                "application/xml; charset=utf-8",
+                xml.into_bytes(),
+            );
+        }
+
+        if method == "GET" {
+            let snapshot = state.files.lock().await.clone();
+            let Some(data) = snapshot.get(&remote) else {
+                return text_response(StatusCode::NOT_FOUND, "text/plain", b"Not found".to_vec());
+            };
+            let content_type = if remote.ends_with(".mp4") {
+                "video/mp4"
+            } else if remote.ends_with(".txt") {
+                "text/plain; charset=utf-8"
+            } else {
+                "application/octet-stream"
+            };
+            if let Some(range_val) = range {
+                if let Some(spec) = range_val.strip_prefix("bytes=") {
+                    if let Some((start_s, end_s)) = spec.split_once('-') {
+                        let start = start_s.parse::<usize>().unwrap_or(0);
+                        let end = end_s
+                            .parse::<usize>()
+                            .unwrap_or_else(|_| data.len().saturating_sub(1))
+                            .min(data.len().saturating_sub(1));
+                        if start < data.len() && start <= end {
+                            let chunk = data[start..=end].to_vec();
+                            return Response::builder()
+                                .status(StatusCode::PARTIAL_CONTENT)
+                                .header(header::CONTENT_TYPE, content_type)
+                                .header(header::ACCEPT_RANGES, "bytes")
+                                .header(
+                                    header::CONTENT_RANGE,
+                                    format!("bytes {start}-{end}/{}", data.len()),
+                                )
+                                .header(header::CONTENT_LENGTH, chunk.len().to_string())
+                                .body(Body::from(chunk))
+                                .unwrap();
+                        }
+                    }
+                }
+            }
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, content_type)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CONTENT_LENGTH, data.len().to_string())
+                .body(Body::from(data.clone()))
+                .unwrap();
+        }
+
+        if method == "PUT" {
+            let Ok(body) = to_bytes(req.into_body(), usize::MAX).await else {
+                return text_response(StatusCode::BAD_REQUEST, "text/plain", b"Bad request".to_vec());
+            };
+            state.files.lock().await.insert(remote, body.to_vec());
+            return text_response(StatusCode::CREATED, "text/plain", Vec::new());
+        }
+
+        text_response(StatusCode::NOT_FOUND, "text/plain", b"Not found".to_vec())
+    }
+}

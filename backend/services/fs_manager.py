@@ -312,6 +312,21 @@ def list_roots() -> dict[str, Any]:
     except Exception:
         pass
 
+    # 5. Configured WebDAV NAS shares (`nas://<provider>/`, resolved by cloud.py)
+    try:
+        from backend.services import cloud
+
+        for share_cfg in cloud.nas_share_configs():
+            provider = str(share_cfg.get("provider", ""))
+            add({
+                "id": f"nas:{provider}",
+                "name": str(share_cfg.get("name") or provider),
+                "path": f"nas://{provider}/",
+                "kind": "nas",
+            })
+    except Exception:
+        pass
+
     default_path = cfg.WORKSPACE_ROOT if Path(cfg.WORKSPACE_ROOT).is_dir() else str(home)
     return {"roots": roots, "home": str(home), "default_path": default_path}
 
@@ -353,7 +368,18 @@ def list_directory(
     limit: int = DEFAULT_LIST_LIMIT,
 ) -> dict[str, Any]:
     """List a directory with folders-first sorting and opaque offset pagination."""
-    if isinstance(raw_path, str) and "::" in raw_path and not raw_path.strip().lower().startswith("nas://"):
+    if isinstance(raw_path, str) and raw_path.strip().lower().startswith("nas://"):
+        from backend.services import cloud
+
+        return cloud.list_nas_directory(
+            raw_path,
+            sort=sort,
+            order=order,
+            show_hidden=show_hidden,
+            cursor=cursor,
+            limit=limit,
+        )
+    if isinstance(raw_path, str) and "::" in raw_path:
         from backend.services import fs_archives
 
         return fs_archives.list_archive(
@@ -454,7 +480,11 @@ def _folder_stats(path: Path, recursive: bool) -> tuple[int, int]:
 
 def stat_path(raw_path: str, recursive: bool = False) -> dict[str, Any]:
     """Return metadata for one path plus shallow child count and optional recursive folder size."""
-    if isinstance(raw_path, str) and "::" in raw_path and not raw_path.strip().lower().startswith("nas://"):
+    if isinstance(raw_path, str) and raw_path.strip().lower().startswith("nas://"):
+        from backend.services import cloud
+
+        return cloud.stat_nas_path(raw_path, recursive=recursive)
+    if isinstance(raw_path, str) and "::" in raw_path:
         from backend.services import fs_archives
 
         return fs_archives.stat_archive_entry(raw_path, recursive=recursive)
@@ -1145,7 +1175,11 @@ def redo_last() -> dict[str, Any]:
 
 def build_raw_file_response(raw_path: str, request: Request) -> StreamingResponse | FileResponse:
     """Stream any local file with HTTP byte-range support (local-only endpoint)."""
-    if isinstance(raw_path, str) and "::" in raw_path and not raw_path.strip().lower().startswith("nas://"):
+    if isinstance(raw_path, str) and raw_path.strip().lower().startswith("nas://"):
+        from backend.services import cloud
+
+        return cloud.nas_raw_response(raw_path, request)
+    if isinstance(raw_path, str) and "::" in raw_path:
         from backend.services import fs_archives
 
         data, media_type = fs_archives.read_archive_entry_bytes(raw_path)
@@ -1326,7 +1360,11 @@ def build_thumbnail_response(raw_path: str, size: int = THUMB_DEFAULT_SIZE) -> R
 
 def read_text_preview(raw_path: str, max_bytes: int = MAX_TEXT_PREVIEW_BYTES) -> dict[str, Any]:
     """Return a bounded UTF-8 text preview for Markdown/code/plain-text Quick Look."""
-    if isinstance(raw_path, str) and "::" in raw_path and not raw_path.strip().lower().startswith("nas://"):
+    if isinstance(raw_path, str) and raw_path.strip().lower().startswith("nas://"):
+        from backend.services import cloud
+
+        return cloud.nas_text_preview(raw_path, max_bytes=max_bytes)
+    if isinstance(raw_path, str) and "::" in raw_path:
         from backend.services import fs_archives
 
         data, mime = fs_archives.read_archive_entry_bytes(raw_path, max_bytes=max(1024, min(int(max_bytes or MAX_TEXT_PREVIEW_BYTES), 2_000_000)))

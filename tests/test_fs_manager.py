@@ -52,7 +52,10 @@ class TestFsManager(unittest.TestCase):
         kinds = {root["kind"] for root in body["roots"]}
         self.assertIn("workspace", kinds)
         for root in body["roots"]:
-            self.assertTrue(Path(root["path"]).is_absolute())
+            if root["kind"] == "nas":
+                self.assertTrue(root["path"].startswith("nas://"))
+            else:
+                self.assertTrue(Path(root["path"]).is_absolute())
             self.assertIn("name", root)
             self.assertIn("id", root)
 
@@ -422,13 +425,22 @@ class TestFsManager(unittest.TestCase):
                 for method, url, kwargs in (
                     ("get", "/api/fs/roots", {}),
                     ("get", "/api/fs/list", {"params": {"path": str(self.root)}}),
+                    ("get", "/api/fs/stat", {"params": {"path": str(self.root / "alpha.txt")}}),
+                    ("get", "/api/fs/raw", {"params": {"path": str(self.root / "alpha.txt")}}),
+                    ("get", "/api/fs/text", {"params": {"path": str(self.root / "alpha.txt")}}),
                     ("post", "/api/fs/mkdir", {"json": {"parent": str(self.root), "name": "Nope"}}),
+                    ("get", "/api/cloud/configs", {}),
+                    ("post", "/api/cloud/test/google_drive", {}),
+                    ("get", "/api/cloud/browse/google_drive", {}),
+                    ("post", "/api/cloud/import", {"json": {"provider": "google_drive", "remote_path": "/x.mp4"}}),
+                    ("post", "/api/cloud/transfer", {"json": {"provider": "google_drive", "direction": "download", "items": []}}),
                 ):
                     r = getattr(remote, method)(url, **kwargs)
                     self.assertEqual(r.status_code, 403, f"{url} should be locked for remote clients")
                 # Local client still allowed
                 local = TestClient(fastmojo_app.app, client=("127.0.0.1", 51000))
                 self.assertEqual(local.get("/api/fs/roots").status_code, 200)
+                self.assertEqual(local.get("/api/cloud/configs").status_code, 200)
 
     def test_list_timeout_returns_fast_504(self):
         def slow_list(*_args, **_kwargs):

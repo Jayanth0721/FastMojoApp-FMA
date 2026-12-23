@@ -755,6 +755,24 @@ pub fn path_breadcrumbs(path: &str) -> Vec<(String, String)> {
     if path.is_empty() {
         return out;
     }
+    // Virtual NAS paths (`nas://<provider>/<remote posix path>`): provider root, then segments.
+    if path.to_ascii_lowercase().starts_with("nas://") {
+        let rest = &path[6..];
+        let (provider, tail) = rest.split_once('/').unwrap_or((rest, ""));
+        let root_target = format!("nas://{provider}/");
+        out.push((format!("NAS: {provider}"), root_target.clone()));
+        let mut acc = root_target;
+        for seg in tail.split('/').filter(|s| !s.is_empty() && *s != ".") {
+            if acc.ends_with('/') {
+                acc.push_str(seg);
+            } else {
+                acc.push('/');
+                acc.push_str(seg);
+            }
+            out.push((seg.to_string(), acc.clone()));
+        }
+        return out;
+    }
     // Virtual archive paths (`<archive path>::<inner posix path>`) show the containing folder,
     // the archive itself (targeting the archive root) and then each inner segment.
     if !path.to_ascii_lowercase().starts_with("nas://") {
@@ -835,6 +853,17 @@ pub fn parent_path(path: &str) -> Option<String> {
 /// Splits a path into its root prefix (`C:\`, `/`, `\\server\share\` or empty) and segments.
 fn split_path(path: &str) -> (String, Vec<String>) {
     let sep = if path.contains('\\') { '\\' } else { '/' };
+    if path.to_ascii_lowercase().starts_with("nas://") {
+        let rest = &path[6..];
+        let (provider, tail) = rest.split_once('/').unwrap_or((rest, ""));
+        let root = format!("nas://{provider}/");
+        let segs = tail
+            .split('/')
+            .filter(|s| !s.is_empty() && *s != ".")
+            .map(|s| s.to_string())
+            .collect();
+        return (root, segs);
+    }
     if let Some(rest) = path.strip_prefix("\\\\") {
         let parts: Vec<&str> = rest.split(['\\', '/']).filter(|s| !s.is_empty()).collect();
         if parts.len() >= 2 {
@@ -2110,6 +2139,13 @@ pub fn render_pane(
     let can_back = pane.history_idx > 0;
     let can_forward = pane.history_idx + 1 < pane.history.len();
     let can_up = parent_path(&path_now).is_some();
+    let nas_offline = pane.load_error.as_deref().is_some_and(|err| {
+        let low = err.to_ascii_lowercase();
+        low.contains("offline")
+            || low.contains("timed out")
+            || low.contains("network")
+            || low.contains("unreachable")
+    });
     let is_loading = pane.loading;
     let is_loading_more = pane.loading_more;
     let error_now = pane.load_error.clone();
@@ -2441,6 +2477,14 @@ pub fn render_pane(
                             _ => e.stop_propagation(),
                         }
                     },
+                }
+                if nas_offline {
+                    span {
+                        class: "fs-offline-chip",
+                        title: "The NAS share is offline or unreachable. Check the server address and network.",
+                        Icon { kind: IconKind::Alert, size: 12 }
+                        "Offline"
+                    }
                 }
                 button {
                     class: "fs-go-btn",

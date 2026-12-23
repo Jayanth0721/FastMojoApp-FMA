@@ -267,6 +267,10 @@ pub struct RemoteFile {
 pub struct CloudBrowseResponse {
     pub current_path: String,
     pub files: Vec<RemoteFile>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub offline: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -276,6 +280,44 @@ pub struct CloudImportResponse {
     pub size: u64,
     #[serde(default)]
     pub message: Option<String>,
+    #[serde(default)]
+    pub offline: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CloudTransferResult {
+    pub success: bool,
+    #[serde(default)]
+    pub filename: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub remote_path: String,
+    #[serde(default)]
+    pub local_path: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub offline: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CloudTransferResponse {
+    pub success: bool,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub direction: String,
+    #[serde(default)]
+    pub total: usize,
+    #[serde(default)]
+    pub succeeded: usize,
+    #[serde(default)]
+    pub failed: usize,
+    #[serde(default)]
+    pub offline: bool,
+    #[serde(default)]
+    pub results: Vec<CloudTransferResult>,
 }
 
 // ==========================================
