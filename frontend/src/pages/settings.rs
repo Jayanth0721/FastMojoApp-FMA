@@ -77,7 +77,7 @@ pub fn Settings() -> Element {
                     div { class: "setting-row",
                         div {
                             h2 { "Appearance" }
-                            p { "Choose between Light, high-contrast Dark, or Flux Modern Glass theme." }
+                            p { "Choose between Light, Obsidian Dark, Flux, or frosted sky-blue Glass theme." }
                         }
                         div { class: "segmented-control",
                             button {
@@ -97,6 +97,12 @@ pub fn Settings() -> Element {
                                 onclick: move |_| theme.mode.set("flux".to_string()),
                                 Icon { kind: IconKind::Layers, size: 15 }
                                 span { "Flux" }
+                            }
+                            button {
+                                class: if theme_mode == "glass" { "selected" } else { "" },
+                                onclick: move |_| theme.mode.set("glass".to_string()),
+                                Icon { kind: IconKind::Eye, size: 15 }
+                                span { "Glass" }
                             }
                         }
                     }

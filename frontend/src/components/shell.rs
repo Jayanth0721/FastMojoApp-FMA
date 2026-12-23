@@ -236,6 +236,8 @@ pub fn AppShell() -> Element {
             cls.push_str(" dark");
         } else if theme_mode == "flux" {
             cls.push_str(" flux");
+        } else if theme_mode == "glass" {
+            cls.push_str(" glass");
         }
         if !desktop_open() {
             cls.push_str(" is-sidebar-collapsed");
@@ -389,13 +391,15 @@ pub fn AppShell() -> Element {
                         title: match theme_mode.as_str() {
                             "light" => "Theme: Light — tap to switch to Dark",
                             "dark" => "Theme: Dark — tap to switch to Flux",
-                            _ => "Theme: Flux — tap to switch to Light",
+                            "flux" => "Theme: Flux — tap to switch to Glass",
+                            _ => "Theme: Glass — tap to switch to Light",
                         },
                         aria_label: "Switch color theme",
                         onclick: move |_| {
                             let next = match theme.mode.read().as_str() {
                                 "light" => "dark",
                                 "dark" => "flux",
+                                "flux" => "glass",
                                 _ => "light",
                             };
                             theme.mode.set(next.to_string());
@@ -404,7 +408,8 @@ pub fn AppShell() -> Element {
                             kind: match theme_mode.as_str() {
                                 "light" => IconKind::Sun,
                                 "dark" => IconKind::Moon,
-                                _ => IconKind::Layers,
+                                "flux" => IconKind::Layers,
+                                _ => IconKind::Eye,
                             },
                             size: 17
                         }
@@ -665,6 +670,7 @@ pub fn AppShell() -> Element {
                                                                 let next_t = match theme.mode.read().as_str() {
                                                                     "light" => "dark",
                                                                     "dark" => "flux",
+                                                                    "flux" => "glass",
                                                                     _ => "light",
                                                                 };
                                                                 theme.mode.set(next_t.to_string());
@@ -766,6 +772,7 @@ pub fn AppShell() -> Element {
                                                                 let next_t = match theme.mode.read().as_str() {
                                                                     "light" => "dark",
                                                                     "dark" => "flux",
+                                                                    "flux" => "glass",
                                                                     _ => "light",
                                                                 };
                                                                 theme.mode.set(next_t.to_string());

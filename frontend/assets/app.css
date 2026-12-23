@@ -68,47 +68,47 @@
   --glass-blur: none;
 }
 
-/* Dark Theme – Concept B Dark Professional (Obsidian + Crimson) */
+/* Dark Theme – Obsidian Pro Terminal (True Black + Crisp Hairline Borders) */
 [data-theme="dark"],
 .app.dark {
-  --bg-canvas: #12141a;
-  --bg-surface: #181b23;
-  --bg-surface-elevated: #1f242f;
-  --bg-surface-hover: #262c3a;
-  --bg-surface-active: #2e3647;
+  --bg-canvas: #060709;
+  --bg-surface: #0c0e12;
+  --bg-surface-elevated: #12151b;
+  --bg-surface-hover: #181c24;
+  --bg-surface-active: #1f2530;
 
-  --border-subtle: #252a36;
-  --border-strong: #32394a;
-  --border-accent: rgba(239, 68, 68, 0.36);
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --border-accent: rgba(34, 197, 94, 0.36);
 
-  --text-primary: #f8fafc;
-  --text-secondary: #9ca3af;
-  --text-muted: #6b7280;
-  --text-inverse: #12141a;
+  --text-primary: #f1f5f9;
+  --text-secondary: #9aa3b2;
+  --text-muted: #647082;
+  --text-inverse: #060709;
 
-  --primary: #dc2626;
-  --primary-hover: #ef4444;
-  --primary-light: rgba(220, 38, 38, 0.2);
-  --primary-glow: rgba(220, 38, 38, 0.22);
+  --primary: #22c55e;
+  --primary-hover: #16a34a;
+  --primary-light: rgba(34, 197, 94, 0.16);
+  --primary-glow: rgba(34, 197, 94, 0.18);
 
-  --accent-cyan: #3b82f6;
-  --accent-cyan-light: rgba(59, 130, 246, 0.14);
-  --accent-emerald: #10b981;
-  --accent-emerald-light: rgba(16, 185, 129, 0.14);
+  --accent-cyan: #38bdf8;
+  --accent-cyan-light: rgba(56, 189, 248, 0.14);
+  --accent-emerald: #22c55e;
+  --accent-emerald-light: rgba(34, 197, 94, 0.16);
   --accent-amber: #f59e0b;
   --accent-amber-light: rgba(245, 158, 11, 0.14);
-  --accent-rose: #fb7185;
-  --accent-rose-light: rgba(251, 113, 133, 0.14);
+  --accent-rose: #ef4444;
+  --accent-rose-light: rgba(239, 68, 68, 0.16);
   --accent-violet: #60a5fa;
   --accent-violet-light: rgba(96, 165, 250, 0.14);
 
-  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.32);
-  --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.42);
-  --shadow-lg: 0 16px 36px rgba(0, 0, 0, 0.56);
-  --shadow-glow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.55);
+  --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.65);
+  --shadow-lg: 0 16px 36px rgba(0, 0, 0, 0.78);
+  --shadow-glow: 0 0 0 1px rgba(255, 255, 255, 0.06);
 
-  --glass-bg: #181b23;
-  --glass-border: #252a36;
+  --glass-bg: #0c0e12;
+  --glass-border: rgba(255, 255, 255, 0.08);
   --glass-blur: none;
 }
 
@@ -154,6 +154,50 @@
   --glass-bg: rgba(18, 24, 36, 0.76);
   --glass-border: rgba(148, 163, 184, 0.22);
   --glass-blur: blur(16px) saturate(145%);
+}
+
+/* Glass Theme – Frosted Sky-Blue Translucent (4th theme, balanced contrast) */
+[data-theme="glass"],
+.app.glass {
+  --bg-canvas: #24508a;
+  --bg-surface: rgba(15, 28, 52, 0.42);
+  --bg-surface-elevated: rgba(22, 38, 68, 0.54);
+  --bg-surface-hover: rgba(255, 255, 255, 0.16);
+  --bg-surface-active: rgba(255, 255, 255, 0.24);
+
+  --border-subtle: rgba(255, 255, 255, 0.2);
+  --border-strong: rgba(255, 255, 255, 0.34);
+  --border-accent: rgba(186, 230, 253, 0.58);
+
+  --text-primary: #f8fafc;
+  --text-secondary: rgba(241, 245, 249, 0.86);
+  --text-muted: rgba(226, 232, 240, 0.72);
+  --text-inverse: #0f172a;
+
+  --primary: #38bdf8;
+  --primary-hover: #7dd3fc;
+  --primary-light: rgba(56, 189, 248, 0.22);
+  --primary-glow: rgba(125, 211, 252, 0.26);
+
+  --accent-cyan: #7dd3fc;
+  --accent-cyan-light: rgba(125, 211, 252, 0.2);
+  --accent-emerald: #6ee7b7;
+  --accent-emerald-light: rgba(110, 231, 183, 0.2);
+  --accent-amber: #fcd34d;
+  --accent-amber-light: rgba(252, 211, 77, 0.2);
+  --accent-rose: #fda4af;
+  --accent-rose-light: rgba(253, 164, 175, 0.2);
+  --accent-violet: #bfdbfe;
+  --accent-violet-light: rgba(191, 219, 254, 0.2);
+
+  --shadow-sm: 0 4px 14px rgba(10, 24, 52, 0.22);
+  --shadow-md: 0 12px 30px rgba(10, 24, 52, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  --shadow-lg: 0 22px 52px rgba(10, 24, 52, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  --shadow-glow: 0 0 22px rgba(125, 211, 252, 0.22);
+
+  --glass-bg: rgba(15, 28, 52, 0.42);
+  --glass-border: rgba(255, 255, 255, 0.22);
+  --glass-blur: blur(22px) saturate(155%);
 }
 
 ::selection {
@@ -9541,6 +9585,43 @@ video.player-video::-webkit-media-text-track-container {
 [data-theme="flux"] .sidebar-link.active {
   background: rgba(59, 130, 246, 0.2);
   border-color: rgba(96, 165, 250, 0.4);
+  color: #ffffff;
+}
+
+/* Glass theme atmospheric sky-blue backdrop & frosted panels */
+[data-theme="glass"] .app-shell,
+.app.glass {
+  background:
+    radial-gradient(640px 420px at 12% 8%, rgba(255, 255, 255, 0.38), transparent 62%),
+    radial-gradient(560px 380px at 88% 18%, rgba(224, 242, 254, 0.34), transparent 58%),
+    radial-gradient(700px 420px at 56% 78%, rgba(186, 230, 253, 0.3), transparent 64%),
+    radial-gradient(480px 320px at 18% 90%, rgba(255, 255, 255, 0.26), transparent 60%),
+    linear-gradient(155deg, #2b5e9e 0%, #3a75b8 42%, #244f88 100%);
+  background-attachment: fixed;
+}
+
+[data-theme="glass"] .sidebar,
+[data-theme="glass"] .topbar,
+[data-theme="glass"] .settings-card,
+[data-theme="glass"] .media-card,
+[data-theme="glass"] .vault-card,
+[data-theme="glass"] .tutorial-card,
+[data-theme="glass"] .cmd-modal,
+[data-theme="glass"] .modal-dialog,
+[data-theme="glass"] .home-card,
+[data-theme="glass"] .home-module-card,
+[data-theme="glass"] .fs-shell,
+[data-theme="glass"] .fs-card {
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border-color: var(--glass-border);
+  box-shadow: var(--shadow-md);
+}
+
+[data-theme="glass"] .sidebar-link.active {
+  background: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.38);
   color: #ffffff;
 }
 
