@@ -59,6 +59,21 @@ class TestFsManager(unittest.TestCase):
             self.assertIn("name", root)
             self.assertIn("id", root)
 
+    def test_category_counts_scans_device_roots(self):
+        (self.root / "photo.jpg").write_bytes(b"1234")
+        (self.root / "clip.mp4").write_bytes(b"12345")
+        (self.root / "song.mp3").write_bytes(b"123")
+        with patch.object(fs_manager, "_device_category_roots", return_value=[self.root]):
+            r = self.client.get("/api/fs/category-counts")
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual(body["image"], {"count": 1, "bytes": 4})
+        self.assertEqual(body["video"], {"count": 1, "bytes": 5})
+        self.assertEqual(body["audio"], {"count": 1, "bytes": 3})
+        self.assertEqual(body["document"], {"count": 3, "bytes": 17})
+        self.assertEqual(body["scanned_files"], 6)
+        self.assertFalse(body["truncated"])
+
     # ---- list ----
 
     def test_list_sorted_folders_first_and_hidden_filtered(self):
@@ -424,6 +439,7 @@ class TestFsManager(unittest.TestCase):
             with patch("backend.services.storage_db.get_settings", return_value={"lan_full_access": False}):
                 for method, url, kwargs in (
                     ("get", "/api/fs/roots", {}),
+                    ("get", "/api/fs/category-counts", {}),
                     ("get", "/api/fs/list", {"params": {"path": str(self.root)}}),
                     ("get", "/api/fs/stat", {"params": {"path": str(self.root / "alpha.txt")}}),
                     ("get", "/api/fs/raw", {"params": {"path": str(self.root / "alpha.txt")}}),

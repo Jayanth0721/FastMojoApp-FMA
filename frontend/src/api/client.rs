@@ -2365,6 +2365,16 @@ impl ApiClient {
         fs_parse_json(resp).await
     }
 
+    pub async fn fs_category_counts(&self) -> Result<FsCategoryCountsResponse, String> {
+        let resp = self
+            .client
+            .get(self.url("/api/fs/category-counts"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
     pub async fn fs_list(
         &self,
         path: &str,

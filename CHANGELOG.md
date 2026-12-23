@@ -2,6 +2,16 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.01]
+
+### Added — File Manager (Arke-Inspired Phases A, B & C)
+- **Async Filesystem Explorer (`fs_manager`):** Drive & root discovery, fast paginated directory listing with offline timeout handling, category counts, mkdir, rename, copy, move, delete, and LAN privacy enforcement across both Python FastAPI and Rust `core-rs`.
+- **Background Job Queue & Productivity:** Parallel copy/move jobs with pause/resume/cancel, conflict resolution (`replace`/`keep both`), Recycle Bin & permanent delete, undo/redo journal, live-preview batch rename, and File Shelf staging tray (copy/move/convert/ZIP/transfer).
+- **Multi-View UI & Navigation:** `Details`, `List`, `Icons`, **Columns (Miller)** view, and **Photos Timeline** view with disk-cached async image/video thumbnails, tabs, and dual-pane split view.
+- **Instant Search & Virtual Archives:** Local filename index with structured filters (`type:`, `size:`, `modified:`), live scan fallback, and virtual archive browsing/extraction (`ZIP`, `TAR`, `7Z`).
+- **Offline-Fast NAS/WebDAV & Home Integration:** Offline-fast NAS/WebDAV integration, transfer queue, and updated Home/Shell File Manager UX.
+- Added [file_manager_implement.md](file_manager_implement.md) blueprint documenting the full module-wise design.
+
 ## [v0.9.0]
 
 ### Versioning

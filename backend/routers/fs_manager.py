@@ -73,6 +73,12 @@ def fs_roots(request: Request) -> dict[str, Any]:
     return fs_manager.list_roots()
 
 
+@router.get("/api/fs/category-counts")
+async def fs_category_counts(request: Request) -> dict[str, Any]:
+    _require_local(request)
+    return await _run_bounded(fs_manager.device_category_counts)
+
+
 @router.get("/api/fs/list")
 async def fs_list(
     request: Request,

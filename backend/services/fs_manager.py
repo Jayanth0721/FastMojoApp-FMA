@@ -52,10 +52,22 @@ def thumb_cache_dir() -> Path:
         return Path(override)
     return Path(tempfile.gettempdir()) / "FastMojoApp" / "fs_thumbnails"
 
-_IMAGE_EXTS = set(cfg.IMAGE_EXTENSIONS) | {".heic", ".avif", ".ico", ".raw"}
+_IMAGE_EXTS = set(cfg.IMAGE_EXTENSIONS) | {".heic", ".avif", ".ico", ".raw", ".jfif"}
 _AUDIO_EXTS = set(cfg.AUDIO_EXTENSIONS) | {".opus", ".aiff", ".amr"}
 _VIDEO_EXTS = set(cfg.VIDEO_EXTENSIONS) | {".ts", ".mts", ".m2ts", ".3gp"}
+_DOCUMENT_EXTS = {
+    ".pdf", ".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx",
+    ".txt", ".md", ".markdown", ".rtf", ".odt", ".ods", ".odp",
+    ".csv", ".epub", ".html", ".htm",
+}
 _ARCHIVE_EXTS = {".zip", ".7z", ".rar", ".tar", ".gz", ".bz2", ".xz", ".tgz", ".iso"}
+
+_DEVICE_SCAN_MAX_FILES = 20_000
+_DEVICE_SCAN_MAX_DEPTH = 6
+_DEVICE_SCAN_SKIP_DIRS = {
+    ".git", ".venv", "node_modules", "__pycache__", ".cache", "target",
+    "AppData", "$RECYCLE.BIN", "System Volume Information",
+}
 
 _WIN_RESERVED_NAMES = {
     "CON", "PRN", "AUX", "NUL",
@@ -334,6 +346,86 @@ def list_roots() -> dict[str, Any]:
 def _usage_fields(path: str) -> dict[str, Any]:
     total, free = _disk_usage(path)
     return {"total_bytes": total, "free_bytes": free}
+
+
+def _device_category_roots() -> list[Path]:
+    """Standard user folders (and pinned media roots) scanned for device category totals."""
+    home = Path.home()
+    candidates: list[Path] = []
+    for name in ("Pictures", "Videos", "Music", "Documents", "Downloads", "Desktop", "OneDrive"):
+        p = home / name
+        if p.is_dir():
+            candidates.append(p)
+    try:
+        from backend.services.storage_db import get_settings
+
+        for raw in get_settings().get("local_media_roots") or []:
+            if isinstance(raw, str) and raw.strip():
+                p = Path(raw.strip())
+                if p.is_dir():
+                    candidates.append(p)
+    except Exception:
+        pass
+    resolved: list[Path] = []
+    for c in candidates:
+        try:
+            r = c.resolve()
+        except OSError:
+            continue
+        if r not in resolved:
+            resolved.append(r)
+    # Skip roots nested inside another root to avoid double counting.
+    return [r for r in resolved if not any(other != r and other in r.parents for other in resolved)]
+
+
+def device_category_counts() -> dict[str, Any]:
+    """Count photos, videos, audio and documents stored in the device's user folders."""
+    totals = {key: {"count": 0, "bytes": 0} for key in ("image", "video", "audio", "document")}
+    scanned = 0
+    truncated = False
+    for root in _device_category_roots():
+        stack: list[tuple[Path, int]] = [(root, 0)]
+        while stack and not truncated:
+            current, depth = stack.pop()
+            try:
+                with os.scandir(current) as it:
+                    entries = list(it)
+            except OSError:
+                continue
+            for entry in entries:
+                if scanned >= _DEVICE_SCAN_MAX_FILES:
+                    truncated = True
+                    break
+                name = entry.name
+                if name.startswith(".") or name in _DEVICE_SCAN_SKIP_DIRS:
+                    continue
+                try:
+                    if entry.is_symlink():
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        if depth < _DEVICE_SCAN_MAX_DEPTH:
+                            stack.append((Path(entry.path), depth + 1))
+                        continue
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    scanned += 1
+                    ext = os.path.splitext(name)[1].lower()
+                    if ext in _VIDEO_EXTS:
+                        category = "video"
+                    elif ext in _AUDIO_EXTS:
+                        category = "audio"
+                    elif ext in _IMAGE_EXTS:
+                        category = "image"
+                    elif ext in _DOCUMENT_EXTS:
+                        category = "document"
+                    else:
+                        continue
+                    size = entry.stat(follow_symlinks=False).st_size
+                except OSError:
+                    continue
+                totals[category]["count"] += 1
+                totals[category]["bytes"] += int(size)
+    return {**totals, "scanned_files": scanned, "truncated": truncated}
 
 
 # ---------------------------------------------------------------------------

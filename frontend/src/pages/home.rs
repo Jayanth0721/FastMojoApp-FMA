@@ -75,6 +75,28 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
+fn format_storage_bytes(bytes: u64) -> String {
+    if bytes == 0 {
+        return "0 B".to_string();
+    }
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else if bytes < 1024 * 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes < 1024u64 * 1024 * 1024 * 1024 {
+        let gb = bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+        if gb >= 100.0 {
+            format!("{gb:.0} GB")
+        } else {
+            format!("{gb:.1} GB")
+        }
+    } else {
+        format!("{:.2} TB", bytes as f64 / (1024.0 * 1024.0 * 1024.0 * 1024.0))
+    }
+}
+
 #[component]
 pub fn Home() -> Element {
     let api = use_api_client();
@@ -82,6 +104,20 @@ pub fn Home() -> Element {
     let mut recent_files = use_signal(Vec::<RecentEntry>::new);
     let mut media_total = use_signal(|| 0usize);
     let mut note_total = use_signal(|| 0usize);
+    let mut storage_total = use_signal(|| 0u64);
+    let mut storage_free = use_signal(|| 0u64);
+    let mut storage_used = use_signal(|| 0u64);
+    let mut workspace_root = use_signal(String::new);
+    let mut video_count = use_signal(|| 0usize);
+    let mut video_bytes = use_signal(|| 0u64);
+    let mut audio_count = use_signal(|| 0usize);
+    let mut audio_bytes = use_signal(|| 0u64);
+    let mut image_count = use_signal(|| 0usize);
+    let mut image_bytes = use_signal(|| 0u64);
+    let mut document_count = use_signal(|| 0usize);
+    let mut document_bytes = use_signal(|| 0u64);
+    let mut converted_count = use_signal(|| 0usize);
+    let mut converted_bytes = use_signal(|| 0u64);
 
     // Quick File Convert state
     let mut quick_file = use_signal(|| None::<FileData>);
@@ -102,7 +138,32 @@ pub fn Home() -> Element {
         let api = api_init.clone();
         spawn(async move {
             let mut merged: Vec<RecentEntry> = Vec::new();
+            if let Ok(roots) = api.fs_roots().await {
+                workspace_root.set(roots.default_path.clone());
+                let ws = roots.default_path.to_lowercase();
+                let chosen = roots
+                    .roots
+                    .iter()
+                    .filter(|r| r.kind == "drive" && r.total_bytes.unwrap_or(0) > 0)
+                    .filter(|r| ws.starts_with(&r.path.to_lowercase()))
+                    .max_by_key(|r| r.path.len())
+                    .or_else(|| {
+                        roots
+                            .roots
+                            .iter()
+                            .find(|r| r.kind == "drive" && r.total_bytes.unwrap_or(0) > 0)
+                    });
+                if let Some(root) = chosen {
+                    let total = root.total_bytes.unwrap_or(0);
+                    let free = root.free_bytes.unwrap_or(0).min(total);
+                    storage_total.set(total);
+                    storage_free.set(free);
+                    storage_used.set(total.saturating_sub(free));
+                }
+            }
             if let Ok(conv) = api.list_converted().await {
+                converted_count.set(conv.files.len());
+                converted_bytes.set(conv.files.iter().map(|f| f.size).sum());
                 for f in conv.files.into_iter().take(4) {
                     let ext = f.filename.rsplit('.').next().unwrap_or("FILE").to_uppercase();
                     merged.push(RecentEntry {
@@ -125,6 +186,16 @@ pub fn Home() -> Element {
                     });
                 }
             }
+            if let Ok(counts) = api.fs_category_counts().await {
+                image_count.set(counts.image.count);
+                image_bytes.set(counts.image.bytes);
+                video_count.set(counts.video.count);
+                video_bytes.set(counts.video.bytes);
+                audio_count.set(counts.audio.count);
+                audio_bytes.set(counts.audio.bytes);
+                document_count.set(counts.document.count);
+                document_bytes.set(counts.document.bytes);
+            }
             if let Ok(items) = api.list_vault().await {
                 note_total.set(count_notes(&items));
             }
@@ -135,6 +206,17 @@ pub fn Home() -> Element {
 
     let current_quick_name = quick_name.read().clone();
     let available_targets = get_available_targets(&current_quick_name);
+    let total_disk = storage_total();
+    let free_disk = storage_free();
+    let used_disk = storage_used();
+    let has_disk = total_disk > 0;
+    let storage_pct = if has_disk {
+        ((used_disk as f64 / total_disk as f64) * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    let workspace_path = workspace_root();
+    let device_file_total = image_count() + video_count() + audio_count() + document_count();
 
     rsx! {
         div { class: "home-dashboard",
@@ -146,6 +228,106 @@ pub fn Home() -> Element {
                 }
                 div { class: "welcome-hero-art",
                     Logo { compact: false }
+                }
+            }
+
+            // Storage Overview
+            section { class: "home-section home-storage-section",
+                div { class: "home-section-head",
+                    h2 { "Storage" }
+                    Link { class: "view-all-link", to: Route::Settings {},
+                        span { "Manage" }
+                        Icon { kind: IconKind::ChevronRight, size: 14 }
+                    }
+                }
+
+                div { class: "home-storage-card",
+                    div { class: "home-storage-card-head",
+                        div { class: "home-storage-title",
+                            span { class: "home-storage-eyebrow", "All files" }
+                            if !workspace_path.is_empty() {
+                                span { class: "home-storage-path", title: "{workspace_path}", "{workspace_path}" }
+                            }
+                        }
+                        span { class: "home-storage-pct",
+                            if has_disk { "{storage_pct:.0}% used" } else { "Unavailable" }
+                        }
+                    }
+                    div { class: "home-storage-usage",
+                        strong { class: "home-storage-used",
+                            if has_disk { "{format_storage_bytes(used_disk)}" } else { "—" }
+                        }
+                        span { class: "home-storage-divider", "|" }
+                        span { class: "home-storage-total",
+                            if has_disk { "{format_storage_bytes(total_disk)}" } else { "—" }
+                        }
+                    }
+                    div { class: "home-storage-bar",
+                        div { class: "home-storage-bar-fill", style: "width: {storage_pct:.1}%;" }
+                    }
+                    div { class: "home-storage-meta",
+                        span {
+                            if has_disk { "{format_storage_bytes(free_disk)} free" } else { "Storage details unavailable" }
+                        }
+                        span { "{device_file_total} files on device · {converted_count()} converted · {note_total()} notes" }
+                    }
+                }
+
+                div { class: "home-storage-tiles",
+                    Link { class: "home-storage-tile", to: Route::Media {},
+                        span { class: "home-storage-tile-icon blue",
+                            Icon { kind: IconKind::Image, size: 28 }
+                        }
+                        div { class: "home-storage-tile-meta",
+                            strong { "Photos" }
+                            span { "{image_count()} · {format_storage_bytes(image_bytes())}" }
+                        }
+                    }
+                    Link { class: "home-storage-tile", to: Route::Media {},
+                        span { class: "home-storage-tile-icon violet",
+                            Icon { kind: IconKind::Video, size: 28 }
+                        }
+                        div { class: "home-storage-tile-meta",
+                            strong { "Videos" }
+                            span { "{video_count()} · {format_storage_bytes(video_bytes())}" }
+                        }
+                    }
+                    Link { class: "home-storage-tile", to: Route::Files {},
+                        span { class: "home-storage-tile-icon rose",
+                            Icon { kind: IconKind::File, size: 28 }
+                        }
+                        div { class: "home-storage-tile-meta",
+                            strong { "Documents" }
+                            span { "{document_count()} · {format_storage_bytes(document_bytes())}" }
+                        }
+                    }
+                    Link { class: "home-storage-tile", to: Route::Media {},
+                        span { class: "home-storage-tile-icon amber",
+                            Icon { kind: IconKind::Music, size: 28 }
+                        }
+                        div { class: "home-storage-tile-meta",
+                            strong { "Audio" }
+                            span { "{audio_count()} · {format_storage_bytes(audio_bytes())}" }
+                        }
+                    }
+                    Link { class: "home-storage-tile", to: Route::Convert {},
+                        span { class: "home-storage-tile-icon emerald",
+                            Icon { kind: IconKind::Convert, size: 28 }
+                        }
+                        div { class: "home-storage-tile-meta",
+                            strong { "Converted" }
+                            span { "{converted_count()} · {format_storage_bytes(converted_bytes())}" }
+                        }
+                    }
+                    Link { class: "home-storage-tile", to: Route::Vault {},
+                        span { class: "home-storage-tile-icon primary",
+                            Icon { kind: IconKind::Vault, size: 28 }
+                        }
+                        div { class: "home-storage-tile-meta",
+                            strong { "Notes" }
+                            span { "{note_total()} notes" }
+                        }
+                    }
                 }
             }
 

@@ -33,7 +33,11 @@ const THUMB_FFMPEG_TIMEOUT: Duration = Duration::from_millis(3500);
 
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "avi", "mkv", "mov", "webm", "flv", "wmv", "m4v", "ts", "mts", "m2ts", "3gp"];
 const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac", "wma", "opus", "aiff", "amr"];
-const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "tiff", "tif", "heic", "avif", "ico"];
+const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "tiff", "tif", "heic", "avif", "ico", "jfif", "raw"];
+const DOCUMENT_EXTENSIONS: &[&str] = &[
+    "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "txt", "md", "markdown", "rtf",
+    "odt", "ods", "odp", "csv", "epub", "html", "htm",
+];
 const ARCHIVE_EXTENSIONS: &[&str] = &["zip", "7z", "rar", "tar", "gz", "bz2", "xz", "tgz", "iso"];
 
 fn json_error(status: StatusCode, detail: &str) -> Response {
@@ -1030,6 +1034,77 @@ pub fn redo_last_sync(state: &AppState) -> Result<Value, (StatusCode, String)> {
 // Roots / places
 // ---------------------------------------------------------------------------
 
+#[cfg(windows)]
+fn disk_usage(path: &str) -> (Option<u64>, Option<u64>) {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    unsafe extern "system" {
+        fn GetDiskFreeSpaceExW(
+            lp_directory_name: *const u16,
+            lp_free_bytes_available_to_caller: *mut u64,
+            lp_total_number_of_bytes: *mut u64,
+            lp_total_number_of_free_bytes: *mut u64,
+        ) -> i32;
+    }
+
+    let wide: Vec<u16> = OsStr::new(path)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut free_available = 0u64;
+    let mut total = 0u64;
+    let mut total_free = 0u64;
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free_available,
+            &mut total,
+            &mut total_free,
+        )
+    };
+    if ok != 0 && total > 0 {
+        (Some(total), Some(total_free))
+    } else {
+        (None, None)
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn disk_usage(path: &str) -> (Option<u64>, Option<u64>) {
+    use std::ffi::CString;
+    use std::os::raw::{c_char, c_ulong};
+
+    unsafe extern "C" {
+        fn statvfs(path: *const c_char, buf: *mut c_ulong) -> i32;
+    }
+
+    let Ok(cpath) = CString::new(path) else {
+        return (None, None);
+    };
+    // Linux/Android `struct statvfs` starts with unsigned long fields
+    // f_bsize, f_frsize, f_blocks, f_bfree, f_bavail. Use an oversized
+    // aligned buffer so the full struct write stays in bounds.
+    let mut buf = [0 as c_ulong; 32];
+    let rc = unsafe { statvfs(cpath.as_ptr(), buf.as_mut_ptr()) };
+    if rc != 0 {
+        return (None, None);
+    }
+    let block_size = if buf[1] > 0 { buf[1] as u64 } else { buf[0] as u64 };
+    let total = (buf[2] as u64).saturating_mul(block_size);
+    let free = (buf[3] as u64).saturating_mul(block_size);
+    if total > 0 {
+        (Some(total), Some(free))
+    } else {
+        (None, None)
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+fn disk_usage(_path: &str) -> (Option<u64>, Option<u64>) {
+    (None, None)
+}
+
 /// `GET /api/fs/roots`: drives/mounts, user folders, workspace folders and pinned media roots.
 pub async fn fs_roots(State(state): State<AppState>) -> Response {
     let dirs = match state.inner.dirs.read() {
@@ -1051,16 +1126,27 @@ pub async fn fs_roots(State(state): State<AppState>) -> Response {
         for letter in b'A'..=b'Z' {
             let drive = format!("{}:\\", letter as char);
             if Path::new(&drive).exists() {
+                let (total, free) = disk_usage(&drive);
                 add(json!({
                     "id": format!("drive:{}", letter as char),
                     "name": format!("{}: (Drive)", letter as char),
                     "path": drive,
                     "kind": "drive",
+                    "total_bytes": total,
+                    "free_bytes": free,
                 }));
             }
         }
     } else {
-        add(json!({ "id": "drive:root", "name": "/", "path": "/", "kind": "drive" }));
+        let (root_total, root_free) = disk_usage("/");
+        add(json!({
+            "id": "drive:root",
+            "name": "/",
+            "path": "/",
+            "kind": "drive",
+            "total_bytes": root_total,
+            "free_bytes": root_free,
+        }));
         for mount_base in ["/mnt", "/media", "/storage", "/Volumes"] {
             if let Ok(rd) = fs::read_dir(mount_base) {
                 let mut names: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
@@ -1070,11 +1156,15 @@ pub async fn fs_roots(State(state): State<AppState>) -> Response {
                         .file_name()
                         .map(|n| n.to_string_lossy().to_string())
                         .unwrap_or_default();
+                    let mount_path = mount.to_string_lossy().to_string();
+                    let (total, free) = disk_usage(&mount_path);
                     add(json!({
                         "id": format!("mount:{}", mount.display()),
                         "name": name,
-                        "path": mount.to_string_lossy().to_string(),
+                        "path": mount_path,
                         "kind": "drive",
+                        "total_bytes": total,
+                        "free_bytes": free,
                     }));
                 }
             }
@@ -1162,6 +1252,149 @@ fn home_dir() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
         .filter(|p| p.is_dir())
+}
+
+fn device_category_for_path(path: &Path) -> Option<&'static str> {
+    let ext = path.extension().and_then(|s| s.to_str())?.to_ascii_lowercase();
+    let ext = ext.as_str();
+    if VIDEO_EXTENSIONS.contains(&ext) {
+        Some("video")
+    } else if AUDIO_EXTENSIONS.contains(&ext) {
+        Some("audio")
+    } else if IMAGE_EXTENSIONS.contains(&ext) {
+        Some("image")
+    } else if DOCUMENT_EXTENSIONS.contains(&ext) {
+        Some("document")
+    } else {
+        None
+    }
+}
+
+fn device_category_roots(extra_roots: &[String]) -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(home) = home_dir() {
+        for name in ["Pictures", "Videos", "Music", "Documents", "Downloads", "Desktop", "OneDrive"] {
+            let p = home.join(name);
+            if p.is_dir() {
+                candidates.push(p);
+            }
+        }
+    }
+    for raw in extra_roots {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.is_dir() {
+                candidates.push(p);
+            }
+        }
+    }
+    let mut resolved: Vec<PathBuf> = Vec::new();
+    for c in candidates {
+        let r = fs::canonicalize(&c).unwrap_or(c);
+        if !resolved.iter().any(|x| x == &r) {
+            resolved.push(r);
+        }
+    }
+    let all = resolved.clone();
+    resolved.retain(|r| !all.iter().any(|other| other != r && r.starts_with(other)));
+    resolved
+}
+
+fn device_category_counts_sync(extra_roots: &[String]) -> Value {
+    const MAX_FILES: usize = 20_000;
+    const MAX_DEPTH: usize = 6;
+    const SKIP: &[&str] = &[
+        ".git", ".venv", "node_modules", "__pycache__", ".cache", "target",
+        "AppData", "$RECYCLE.BIN", "System Volume Information",
+    ];
+    let mut image = (0usize, 0u64);
+    let mut video = (0usize, 0u64);
+    let mut audio = (0usize, 0u64);
+    let mut document = (0usize, 0u64);
+    let mut scanned = 0usize;
+    let mut truncated = false;
+
+    'roots: for root in device_category_roots(extra_roots) {
+        let mut stack = vec![(root, 0usize)];
+        while let Some((dir, depth)) = stack.pop() {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                if scanned >= MAX_FILES {
+                    truncated = true;
+                    break 'roots;
+                }
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.starts_with('.') || SKIP.contains(&name.as_str()) {
+                    continue;
+                }
+                let path = entry.path();
+                let Ok(meta) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if meta.file_type().is_symlink() {
+                    continue;
+                }
+                if meta.is_dir() {
+                    if depth < MAX_DEPTH {
+                        stack.push((path, depth + 1));
+                    }
+                    continue;
+                }
+                if !meta.is_file() {
+                    continue;
+                }
+                scanned += 1;
+                let Some(cat) = device_category_for_path(&path) else {
+                    continue;
+                };
+                let size = meta.len();
+                let slot = match cat {
+                    "image" => &mut image,
+                    "video" => &mut video,
+                    "audio" => &mut audio,
+                    _ => &mut document,
+                };
+                slot.0 += 1;
+                slot.1 = slot.1.saturating_add(size);
+            }
+        }
+    }
+
+    json!({
+        "image": { "count": image.0, "bytes": image.1 },
+        "video": { "count": video.0, "bytes": video.1 },
+        "audio": { "count": audio.0, "bytes": audio.1 },
+        "document": { "count": document.0, "bytes": document.1 },
+        "scanned_files": scanned,
+        "truncated": truncated,
+    })
+}
+
+/// `GET /api/fs/category-counts`: device-wide photo/video/audio/document totals from user folders.
+pub async fn fs_category_counts(State(state): State<AppState>) -> Response {
+    let extra_roots = state
+        .inner
+        .settings
+        .read()
+        .ok()
+        .map(|s| s.local_media_roots.clone())
+        .unwrap_or_default();
+    let res = tokio::task::spawn_blocking(move || device_category_counts_sync(&extra_roots))
+        .await
+        .unwrap_or_else(|_| {
+            json!({
+                "image": { "count": 0, "bytes": 0 },
+                "video": { "count": 0, "bytes": 0 },
+                "audio": { "count": 0, "bytes": 0 },
+                "document": { "count": 0, "bytes": 0 },
+                "scanned_files": 0,
+                "truncated": false,
+            })
+        });
+    Json(res).into_response()
 }
 
 // ---------------------------------------------------------------------------

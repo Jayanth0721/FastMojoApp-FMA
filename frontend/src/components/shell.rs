@@ -82,6 +82,12 @@ pub fn AppShell() -> Element {
         Some(Err(_)) => ("offline", "Local Mode", "Offline"),
         None => ("pending", "FastMojo", ""),
     };
+    let health_version = match health_state.health.read().as_ref() {
+        Some(Ok(info)) if !info.version.trim().is_empty() => {
+            info.version.trim().trim_start_matches('v').to_string()
+        }
+        _ => String::new(),
+    };
 
     // Full-screen Lost at Sea whenever backend is down (keeping /settings accessible).
     if matches!(health_state.health.read().as_ref(), Some(Err(_)))
@@ -377,6 +383,34 @@ pub fn AppShell() -> Element {
                 }
 
                 div { class: "sidebar-footer",
+                    button {
+                        class: "sidebar-link sidebar-theme-toggle",
+                        r#type: "button",
+                        title: match theme_mode.as_str() {
+                            "light" => "Theme: Light — tap to switch to Dark",
+                            "dark" => "Theme: Dark — tap to switch to Flux",
+                            _ => "Theme: Flux — tap to switch to Light",
+                        },
+                        aria_label: "Switch color theme",
+                        onclick: move |_| {
+                            let next = match theme.mode.read().as_str() {
+                                "light" => "dark",
+                                "dark" => "flux",
+                                _ => "light",
+                            };
+                            theme.mode.set(next.to_string());
+                        },
+                        Icon {
+                            kind: match theme_mode.as_str() {
+                                "light" => IconKind::Sun,
+                                "dark" => IconKind::Moon,
+                                _ => IconKind::Layers,
+                            },
+                            size: 17
+                        }
+                        span { "Theme" }
+                    }
+
                     Link {
                         class: "local-status-box",
                         to: Route::Settings {},
@@ -392,6 +426,9 @@ pub fn AppShell() -> Element {
                             div { class: "local-status-text",
                                 strong { "{status_title}" }
                                 span { "{status_sub}" }
+                                if !health_version.is_empty() {
+                                    span { class: "local-status-version", "v{health_version}" }
+                                }
                             }
                         }
                     }
@@ -441,38 +478,6 @@ pub fn AppShell() -> Element {
                             Icon { kind: IconKind::Search, size: 16 }
                             span { class: "cmd-trigger-text", "{search_placeholder}" }
                             kbd { class: "cmd-kbd", "Ctrl K" }
-                        }
-                    }
-
-                    div { class: "topbar-actions",
-                        div {
-                            class: "theme-switcher",
-                            role: "group",
-                            aria_label: "Color theme",
-                            button {
-                                class: if theme_mode == "light" { "theme-opt active-light" } else { "theme-opt" },
-                                aria_pressed: theme_mode == "light",
-                                title: "Switch to Light Professional theme",
-                                onclick: move |_| theme.mode.set("light".to_string()),
-                                Icon { kind: IconKind::Sun, size: 14 }
-                                span { "Light" }
-                            }
-                            button {
-                                class: if theme_mode == "dark" { "theme-opt active-dark" } else { "theme-opt" },
-                                aria_pressed: theme_mode == "dark",
-                                title: "Switch to Dark Professional theme",
-                                onclick: move |_| theme.mode.set("dark".to_string()),
-                                Icon { kind: IconKind::Moon, size: 14 }
-                                span { "Dark" }
-                            }
-                            button {
-                                class: if theme_mode == "flux" { "theme-opt active-flux" } else { "theme-opt" },
-                                aria_pressed: theme_mode == "flux",
-                                title: "Switch to Flux Modern Glass theme",
-                                onclick: move |_| theme.mode.set("flux".to_string()),
-                                Icon { kind: IconKind::Layers, size: 14 }
-                                span { "Flux" }
-                            }
                         }
                     }
                 }

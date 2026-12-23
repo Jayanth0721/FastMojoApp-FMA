@@ -1166,6 +1166,30 @@ pub struct FsRootsResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsCategoryCount {
+    #[serde(default)]
+    pub count: usize,
+    #[serde(default)]
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsCategoryCountsResponse {
+    #[serde(default)]
+    pub image: FsCategoryCount,
+    #[serde(default)]
+    pub video: FsCategoryCount,
+    #[serde(default)]
+    pub audio: FsCategoryCount,
+    #[serde(default)]
+    pub document: FsCategoryCount,
+    #[serde(default)]
+    pub scanned_files: usize,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct FsEntry {
     #[serde(default)]
     pub id: String,

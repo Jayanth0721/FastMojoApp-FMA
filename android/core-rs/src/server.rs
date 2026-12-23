@@ -349,6 +349,7 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/pdf/guided-pipeline", post(pdf_edit::pdf_guided_pipeline).layer(DefaultBodyLimit::disable()))
         // Phase A File Manager routes (local-only via lan_privacy_guard)
         .route("/api/fs/roots", get(fs_manager::fs_roots))
+        .route("/api/fs/category-counts", get(fs_manager::fs_category_counts))
         .route("/api/fs/list", get(fs_manager::fs_list))
         .route("/api/fs/stat", get(fs_manager::fs_stat))
         .route("/api/fs/mkdir", post(fs_manager::fs_mkdir))
