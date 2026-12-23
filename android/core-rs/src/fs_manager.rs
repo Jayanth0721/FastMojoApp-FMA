@@ -1922,16 +1922,22 @@ fn read_text_preview_sync(path: &Path, max_bytes: usize) -> Result<Value, (Statu
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
+pub(crate) fn test_journal_lock() -> std::sync::MutexGuard<'static, ()> {
+    static TEST_LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
+    let guard = TEST_LOCK
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    reset_journal();
+    guard
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex as StdMutex;
-
-    static TEST_LOCK: OnceLock<StdMutex<()>> = OnceLock::new();
 
     fn lock() -> std::sync::MutexGuard<'static, ()> {
-        let guard = TEST_LOCK.get_or_init(|| StdMutex::new(())).lock().unwrap_or_else(|e| e.into_inner());
-        reset_journal();
-        guard
+        test_journal_lock()
     }
 
     fn test_state(root: &Path) -> AppState {

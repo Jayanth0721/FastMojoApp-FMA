@@ -2439,14 +2439,8 @@ mod tests {
     use crate::fs_manager::{redo_last_sync, reset_journal, undo_last_sync};
     use std::sync::Mutex as StdMutex;
 
-    static TEST_LOCK: OnceLock<StdMutex<()>> = OnceLock::new();
-
     fn lock() -> std::sync::MutexGuard<'static, ()> {
-        let guard = TEST_LOCK
-            .get_or_init(|| StdMutex::new(()))
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        reset_journal();
+        let guard = crate::fs_manager::test_journal_lock();
         reset_jobs();
         reset_shelf();
         guard
