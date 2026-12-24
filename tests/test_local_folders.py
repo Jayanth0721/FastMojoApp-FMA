@@ -145,6 +145,94 @@ class TestLocalFolders(unittest.TestCase):
             if hasattr(cfg.subprocess, "CREATE_NO_WINDOW"):
                 self.assertEqual(kw.get("creationflags"), cfg.subprocess.CREATE_NO_WINDOW)
 
+    def test_local_sidecar_subtitles_scan_and_convert(self):
+        movies = self.root / "Subtitled"
+        movies.mkdir()
+        movie = movies / "Movie.2024.mkv"
+        movie.write_bytes(b"FAKE_VIDEO_DATA")
+        (movies / "Movie.2024.en.srt").write_text(
+            "1\n01:02:03,450 --> 01:02:05,000\nHello world\n",
+            encoding="utf-8",
+        )
+        (movies / "Movie.2024.hi.ass").write_text(
+            "[Script Info]\nTitle: Test\n\n[Events]\n"
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            "Dialogue: 0,0:00:01.50,0:00:03.25,Default,,0,0,0,,{\\i1}Namaste{\\i0}\n",
+            encoding="utf-8",
+        )
+        (movies / "Movie.2024.lrc").write_text(
+            "[ar:Artist]\n[00:01.50]First line\n[00:03.00]Second line\n",
+            encoding="utf-8",
+        )
+        (movies / "Movie.2024.smi").write_text(
+            "<SAMI><BODY><SYNC Start=1000><P>Hi<br>there"
+            "<SYNC Start=3000><P>Bye</BODY></SAMI>",
+            encoding="utf-8",
+        )
+        (movies / "Movie.2024.ta.vtt").write_bytes(
+            b"\xff\xfe" + "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nTamil VTT\n".encode("utf-16-le")
+        )
+        (movies / "Movie.srt").write_text(
+            "1\n00:00:00,500 --> 00:00:01,500\nShort name\n",
+            encoding="utf-8",
+        )
+        # Unrelated / malformed names must not be matched as sidecars.
+        (movies / "Other.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nX\n", encoding="utf-8")
+        (movies / "Movie.2024Extra.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nX\n", encoding="utf-8")
+        (movies / ".Movie.2024.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nX\n", encoding="utf-8")
+        (movies / "Movie.2024.txt").write_text("not a subtitle", encoding="utf-8")
+
+        embedded = [
+            {"sub_index": 0, "stream_index": 0, "language": "eng", "title": "Embedded", "codec": "SUBRIP"}
+        ]
+        with patch.object(media_service, "_local_scan_roots", return_value=[self.root]), patch.object(
+            media_service, "_probe_embedded_subtitle_tracks_for_path", return_value=embedded
+        ):
+            folders = self.client.get("/api/media/local-folders").json()["folders"]
+            folder = next(f for f in folders if f["name"] == "Subtitled")
+            items = self.client.get(f"/api/media/local-folders/{folder['id']}").json()["items"]
+            movie_item = next(it for it in items if it["name"] == "Movie.2024.mkv")
+
+            tracks = self.client.get(f"/api/media/local-tracks/{movie_item['id']}").json()["subtitles"]
+            self.assertEqual(len(tracks), 7)
+            self.assertEqual(tracks[0]["sub_index"], 0)
+            self.assertEqual(
+                [(t["sub_index"], t["language"], t["title"], t["codec"]) for t in tracks[1:]],
+                [
+                    (1, "en", "Movie.2024.en.srt", "SRT"),
+                    (2, "hi", "Movie.2024.hi.ass", "ASS"),
+                    (3, "und", "Movie.2024.lrc", "LRC"),
+                    (4, "und", "Movie.2024.smi", "SMI"),
+                    (5, "ta", "Movie.2024.ta.vtt", "VTT"),
+                    (6, "und", "Movie.srt", "SRT"),
+                ],
+            )
+
+            def sub_vtt(track: int):
+                r = self.client.get(f"/api/media/local-subtitles/{movie_item['id']}?track={track}")
+                self.assertEqual(r.status_code, 200, f"track={track} body={r.text}")
+                self.assertTrue(r.text.startswith("WEBVTT"))
+                return r.text
+
+            srt = sub_vtt(1)
+            self.assertIn("01:02:03.450 --> 01:02:05.000\nHello world", srt)
+            ass = sub_vtt(2)
+            self.assertIn("00:00:01.500 --> 00:00:03.250\nNamaste", ass)
+            lrc = sub_vtt(3)
+            self.assertIn("00:00:01.500 --> 00:00:03.000\nFirst line", lrc)
+            self.assertIn("00:00:03.000 --> 00:00:07.000\nSecond line", lrc)
+            smi = sub_vtt(4)
+            self.assertIn("00:00:01.000 --> 00:00:03.000\nHi\nthere", smi)
+            self.assertIn("00:00:03.000 --> 00:00:07.000\nBye", smi)
+            vtt = sub_vtt(5)
+            self.assertIn("Tamil VTT", vtt)
+            short_srt = sub_vtt(6)
+            self.assertIn("00:00:00.500 --> 00:00:01.500\nShort name", short_srt)
+            self.assertEqual(
+                self.client.get(f"/api/media/local-subtitles/{movie_item['id']}?track=99").status_code,
+                400,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

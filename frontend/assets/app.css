@@ -3317,6 +3317,8 @@ select.input option {
 video.player-video::cue {
   background-color: transparent !important;
   background: transparent !important;
+  font-family: "Roboto Medium", Roboto, "Segoe UI", sans-serif !important;
+  font-weight: 500 !important;
 }
 
 video.player-video::-webkit-media-text-track-container {
@@ -4338,7 +4340,8 @@ video.player-video::-webkit-media-text-track-container {
   transition: all 120ms ease;
   user-select: none;
   line-height: 1.35;
-  font-family: var(--font-sans);
+  font-family: "Roboto Medium", Roboto, "Segoe UI", sans-serif;
+  font-weight: 500;
 }
 
 .sub-color-swatches {
@@ -9082,6 +9085,34 @@ video.player-video::-webkit-media-text-track-container {
   background: linear-gradient(180deg, rgba(16, 20, 32, 0.1) 0%, rgba(16, 20, 32, 0.28) 55%, rgba(20, 24, 38, 0.98) 100%);
 }
 
+.music-card-art-fade.is-fallback {
+  background: linear-gradient(180deg, rgba(8, 12, 20, 0.28) 0%, rgba(8, 12, 20, 0.06) 38%, rgba(10, 14, 24, 0.5) 72%, rgba(16, 20, 32, 0.98) 100%);
+}
+
+/* MX Player-style audio fallback: app logo with a centered pause/play box */
+.music-card-art-fallback {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(8px, 2vh, 18px);
+  padding: 8% 18% 20%;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+.music-card-fallback-logo {
+  width: clamp(64px, 14vh, 104px);
+  height: clamp(64px, 14vh, 104px);
+  object-fit: contain;
+  border-radius: 20px;
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+}
+
 .music-card-min-btn {
   position: absolute;
   top: 12px;
@@ -9409,6 +9440,145 @@ video.player-video::-webkit-media-text-track-container {
   .music-card-body {
     gap: 10px;
     padding: 4px 18px 14px;
+  }
+}
+
+/* Mobile / narrow viewports: fullscreen audio player with full-bleed artwork */
+@media (max-width: 900px) {
+  .music-card-backdrop {
+    padding: 0;
+    background: #05070d;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    align-items: stretch;
+    justify-content: stretch;
+  }
+
+  .music-card-shell {
+    position: relative;
+    width: 100vw;
+    height: 100dvh;
+    max-height: none;
+    border-radius: 0;
+    border: none;
+    box-shadow: none;
+    background: #070a12;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+  }
+
+  .music-card-art {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    aspect-ratio: auto;
+    z-index: 0;
+    background: radial-gradient(circle at 50% 32%, #1e293b 0%, #10131f 58%, #05070d 100%);
+  }
+
+  .music-card-art-bg {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    opacity: 0.92;
+  }
+
+  .music-card-art.is-fallback .music-card-art-bg {
+    opacity: 1;
+  }
+
+  .music-card-art-fade {
+    z-index: 1;
+    background: linear-gradient(180deg, rgba(5, 7, 13, 0.18) 0%, rgba(5, 7, 13, 0.08) 32%, rgba(5, 7, 13, 0.7) 68%, rgba(7, 10, 18, 0.98) 100%);
+  }
+
+  .music-card-art-fallback {
+    inset: 0 0 auto 0;
+    height: calc(100dvh - 346px - env(safe-area-inset-bottom));
+    padding: max(48px, env(safe-area-inset-top)) 16% 0;
+    box-sizing: border-box;
+    justify-content: center;
+    gap: clamp(10px, 1.8vh, 18px);
+  }
+
+  .music-card-fallback-logo {
+    width: clamp(72px, 22vh, 180px);
+    height: clamp(72px, 22vh, 180px);
+    border-radius: clamp(20px, 6vw, 32px);
+  }
+
+  .music-card-body {
+    position: relative;
+    z-index: 3;
+    margin-top: auto;
+    padding: 18px 22px calc(22px + env(safe-area-inset-bottom));
+    gap: 18px;
+    background: linear-gradient(180deg, rgba(7, 10, 18, 0) 0%, rgba(7, 10, 18, 0.72) 24%, rgba(7, 10, 18, 0.96) 100%);
+  }
+
+  .music-card-title {
+    font-size: 1.45rem;
+  }
+
+  .music-card-artist {
+    font-size: 0.98rem;
+  }
+
+  .music-card-min-btn {
+    top: max(14px, env(safe-area-inset-top));
+    left: 16px;
+    width: 40px;
+    height: 40px;
+    z-index: 4;
+  }
+
+  .music-card-app-chip {
+    top: max(18px, calc(env(safe-area-inset-top) + 4px));
+    right: 18px;
+    z-index: 4;
+  }
+
+  .music-ctrl-play {
+    width: 68px;
+    height: 68px;
+  }
+
+  .music-island-pill {
+    width: min(94vw, 430px);
+    bottom: max(12px, env(safe-area-inset-bottom));
+  }
+}
+
+@media (max-width: 900px) and (max-height: 520px) {
+  /* Landscape phones: keep everything compact but still fullscreen */
+  .music-card-art-fallback {
+    flex-direction: row;
+    height: calc(100dvh - 276px - env(safe-area-inset-bottom));
+    padding: max(8px, env(safe-area-inset-top)) 12% 0;
+    gap: 18px;
+  }
+
+  .music-card-fallback-logo {
+    width: max(32px, min(76px, calc(100dvh - 288px)));
+    height: max(32px, min(76px, calc(100dvh - 288px)));
+    border-radius: 16px;
+  }
+
+  .music-card-body {
+    gap: 10px;
+    padding: 8px 22px calc(12px + env(safe-area-inset-bottom));
+  }
+
+  .music-card-title {
+    font-size: 1.1rem;
+  }
+
+  .music-card-meta {
+    gap: 2px;
   }
 }
 
@@ -11462,6 +11632,11 @@ video.player-video::-webkit-media-text-track-container {
   font-size: 0.86rem;
   line-height: 1.45;
   color: rgba(255, 255, 255, 0.68);
+}
+
+.lf-empty p.lf-perm-error {
+  color: #fca5a5;
+  font-weight: 600;
 }
 
 .lf-empty-actions {
