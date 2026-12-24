@@ -156,7 +156,18 @@ class MainActivity : AppCompatActivity() {
 
     private val localMediaPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) { /* Web UI refreshes /api/media/local-folders when the user taps Refresh or re-opens Folders. */ }
+    ) {
+        val granted = LocalMediaBridge.hasMediaPermission(this)
+        runOnUiThread {
+            if (!isDestroyed && !isFinishing) {
+                webView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('fma-local-media-permission', { detail: { granted: $granted } })); " +
+                        "if (window.__fma_on_local_permission) window.__fma_on_local_permission($granted);",
+                    null,
+                )
+            }
+        }
+    }
 
     private val storagePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),

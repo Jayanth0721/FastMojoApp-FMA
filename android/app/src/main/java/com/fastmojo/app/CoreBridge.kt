@@ -30,6 +30,7 @@ object CoreBridge {
     private val localFolderItemsHandlerRef = AtomicReference<((String) -> String)?>(null)
     private val localOpenFdHandlerRef = AtomicReference<((String) -> Int)?>(null)
     private val localPermRequestHandlerRef = AtomicReference<(() -> Unit)?>(null)
+    private val localSidecarsHandlerRef = AtomicReference<((String) -> String)?>(null)
 
     /** Loads `libfastmojo_core.so` once before any JNI call. */
     fun ensureNativeLoaded() {
@@ -100,11 +101,13 @@ object CoreBridge {
         listItems: ((String) -> String)?,
         openFd: ((String) -> Int)?,
         requestPermission: (() -> Unit)?,
+        listSidecars: ((String) -> String)? = null,
     ) {
         localFoldersHandlerRef.set(listFolders)
         localFolderItemsHandlerRef.set(listItems)
         localOpenFdHandlerRef.set(openFd)
         localPermRequestHandlerRef.set(requestPermission)
+        localSidecarsHandlerRef.set(listSidecars)
     }
 
     /** Clears all registered keep-awake listeners (primarily for isolated JVM unit tests). */
@@ -115,6 +118,7 @@ object CoreBridge {
         localFolderItemsHandlerRef.set(null)
         localOpenFdHandlerRef.set(null)
         localPermRequestHandlerRef.set(null)
+        localSidecarsHandlerRef.set(null)
         isKeepAwakeActive = false
         isUiAttached = false
     }
@@ -173,6 +177,14 @@ object CoreBridge {
     fun openLocalMediaFd(itemId: String): Int {
         val handler = localOpenFdHandlerRef.get() ?: return -1
         return runCatching { handler(itemId) }.getOrDefault(-1)
+    }
+
+    @JvmStatic
+    fun listLocalMediaSidecars(itemId: String): String {
+        val handler = localSidecarsHandlerRef.get()
+            ?: return """{"media_name":"","sidecars":[]}"""
+        return runCatching { handler(itemId) }
+            .getOrDefault("""{"media_name":"","sidecars":[]}""")
     }
 
     @JvmStatic

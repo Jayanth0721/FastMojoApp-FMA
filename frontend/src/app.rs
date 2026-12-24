@@ -18,6 +18,7 @@ const ANIME_JS: Asset = asset!("/assets/anime.min.js");
 const MOTION_JS: Asset = asset!("/assets/motion.js");
 const INTER_WOFF2: Asset = asset!("/assets/fonts/inter-latin.woff2");
 const JAKARTA_WOFF2: Asset = asset!("/assets/fonts/plus-jakarta-sans-latin.woff2");
+const ROBOTO_MEDIUM_WOFF2: Asset = asset!("/assets/fonts/roboto-medium-latin.woff2");
 
 // Web uses same-origin (FastAPI or dx serve proxy); native desktop calls FastAPI directly.
 #[cfg(target_arch = "wasm32")]
@@ -281,12 +282,14 @@ pub fn App() -> Element {
 
     let font_face_css = format!(
         "@font-face {{ font-family: 'Inter'; src: url('{INTER_WOFF2}') format('woff2'); font-weight: 100 900; font-style: normal; font-display: swap; }} \
-         @font-face {{ font-family: 'Plus Jakarta Sans'; src: url('{JAKARTA_WOFF2}') format('woff2'); font-weight: 200 800; font-style: normal; font-display: swap; }}"
+         @font-face {{ font-family: 'Plus Jakarta Sans'; src: url('{JAKARTA_WOFF2}') format('woff2'); font-weight: 200 800; font-style: normal; font-display: swap; }} \
+         @font-face {{ font-family: 'Roboto Medium'; src: url('{ROBOTO_MEDIUM_WOFF2}') format('woff2'); font-weight: 400 800; font-style: normal; font-display: swap; }}"
     );
 
     rsx! {
         document::Link { rel: "preload", r#as: "font", r#type: "font/woff2", crossorigin: "anonymous", href: INTER_WOFF2 }
         document::Link { rel: "preload", r#as: "font", r#type: "font/woff2", crossorigin: "anonymous", href: JAKARTA_WOFF2 }
+        document::Link { rel: "preload", r#as: "font", r#type: "font/woff2", crossorigin: "anonymous", href: ROBOTO_MEDIUM_WOFF2 }
         document::Link { rel: "stylesheet", href: APP_CSS }
         style { "{font_face_css}" }
         document::Script { src: ANIME_JS }

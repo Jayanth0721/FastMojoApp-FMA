@@ -275,7 +275,7 @@ pub fn Media() -> Element {
                     queue.push(MusicTrack {
                         name: t,
                         artist: a,
-                        url: api_audio.local_stream_url(&f.id),
+                        url: api_audio.local_stream_url(&f.url),
                         is_local: true,
                     });
                 }
@@ -300,6 +300,38 @@ pub fn Media() -> Element {
                 Err(e) => error.set(Some(e)),
             }
             loading.set(false);
+        });
+    });
+
+    // While the Folders sheet is open and media permission is still missing, poll for the
+    // grant (e.g. after the user toggles permissions in Android system settings and returns).
+    let api_perm_poll = api.clone();
+    use_effect(move || {
+        if !local_browser_open() || !local_folders_perm_req() {
+            return;
+        }
+        let api = api_perm_poll.clone();
+        spawn(async move {
+            loop {
+                let _ = document::eval("new Promise(r => setTimeout(r, 1200))").await;
+                if !local_browser_open() || !local_folders_perm_req() {
+                    break;
+                }
+                if let Ok(res) = api.list_local_folders().await {
+                    if !res.permission_required {
+                        local_folders_supported.set(res.supported);
+                        local_folders_perm_req.set(false);
+                        local_folders.set(res.folders);
+                        local_folders_error.set(None);
+                        if let Some((fid, _)) = local_active_folder.peek().clone() {
+                            if let Ok(items) = api.list_local_folder_items(&fid).await {
+                                local_folder_items.set(items.items);
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
         });
     });
 
@@ -1726,6 +1758,9 @@ pub fn Media() -> Element {
                                                 Icon { kind: IconKind::Folder, size: 42 }
                                                 h3 { "Allow media access" }
                                                 p { "Grant video and audio permission to list device folders here with zero upload." }
+                                                if let Some(err) = local_folders_error.read().as_ref() {
+                                                    p { class: "lf-perm-error", "{err}" }
+                                                }
                                                 div { class: "lf-empty-actions",
                                                     button {
                                                         class: "button primary sm",
@@ -1733,15 +1768,44 @@ pub fn Media() -> Element {
                                                         onclick: move |_| {
                                                             let api = api_perm.clone();
                                                             spawn(async move {
+                                                                local_folders_loading.set(true);
+                                                                local_folders_error.set(None);
                                                                 if let Err(e) = api.request_local_media_permission().await {
-                                                                    toast.error(e);
+                                                                    local_folders_error.set(Some(e));
+                                                                    local_folders_loading.set(false);
+                                                                    return;
                                                                 }
-                                                                let _ = document::eval("new Promise(r => setTimeout(r, 800))").await;
-                                                                if let Ok(res) = api.list_local_folders().await {
-                                                                    local_folders_supported.set(res.supported);
-                                                                    local_folders_perm_req.set(res.permission_required);
-                                                                    local_folders.set(res.folders);
+                                                                let mut granted = false;
+                                                                for _ in 0..40 {
+                                                                    let _ = document::eval("new Promise(r => setTimeout(r, 400))").await;
+                                                                    match api.list_local_folders().await {
+                                                                        Ok(res) => {
+                                                                            local_folders_supported.set(res.supported);
+                                                                            local_folders_perm_req.set(res.permission_required);
+                                                                            local_folders.set(res.folders);
+                                                                            if !res.permission_required {
+                                                                                local_folders_error.set(None);
+                                                                                granted = true;
+                                                                                break;
+                                                                            }
+                                                                        }
+                                                                        Err(e) => {
+                                                                            local_folders_error.set(Some(e));
+                                                                        }
+                                                                    }
                                                                 }
+                                                                if granted {
+                                                                    if let Some((fid, _)) = local_active_folder.peek().clone() {
+                                                                        if let Ok(res) = api.list_local_folder_items(&fid).await {
+                                                                            local_folder_items.set(res.items);
+                                                                        }
+                                                                    }
+                                                                } else {
+                                                                    local_folders_error.set(Some(
+                                                                        "Media access was not granted. Allow video and audio access in system settings, then tap Refresh.".to_string(),
+                                                                    ));
+                                                                }
+                                                                local_folders_loading.set(false);
                                                             });
                                                         },
                                                         "Allow Access"
@@ -4121,7 +4185,7 @@ fn MediaPlayerModal(
                             shadowCss = '0 0 8px rgba(0,0,0,0.95), 0 0 12px rgba(0,0,0,0.8)';
                         }
                         let fontWeight = weight === 'bold' ? '700' : '500';
-                        style.innerHTML = 'video::cue { font-size: ' + size + 'px !important; color: ' + color + ' !important; background-color: rgba(0, 0, 0, ' + alpha + ') !important; text-shadow: ' + shadowCss + ' !important; font-weight: ' + fontWeight + ' !important; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important; line-height: 1.35 !important; } video.player-video::-webkit-media-text-track-container { transform: translateY(-56px) !important; transition: transform 200ms ease !important; } .player-theatre-root:not(.hud-hidden) video.player-video::-webkit-media-text-track-container { transform: translateY(-96px) !important; }';
+                        style.innerHTML = 'video::cue { font-size: ' + size + 'px !important; color: ' + color + ' !important; background-color: rgba(0, 0, 0, ' + alpha + ') !important; text-shadow: ' + shadowCss + ' !important; font-weight: ' + fontWeight + ' !important; font-family: "Roboto Medium", Roboto, "Segoe UI", sans-serif !important; line-height: 1.35 !important; } video.player-video::-webkit-media-text-track-container { transform: translateY(-56px) !important; transition: transform 200ms ease !important; } .player-theatre-root:not(.hud-hidden) video.player-video::-webkit-media-text-track-container { transform: translateY(-96px) !important; }';
                         if (!document.getElementById('sub-custom-style')) {
                             document.head.appendChild(style);
                         }
@@ -4372,7 +4436,7 @@ fn MediaPlayerModal(
     let bg_alpha = (sub_bg_opacity() as f64) / 100.0;
     let weight_val = if sub_weight() == "bold" { "700" } else { "500" };
     let preview_style = format!(
-        "font-size: {}px; color: {}; background-color: rgba(0, 0, 0, {:.2}); text-shadow: {}; font-weight: {};",
+        "font-family: 'Roboto Medium', Roboto, 'Segoe UI', sans-serif; font-size: {}px; color: {}; background-color: rgba(0, 0, 0, {:.2}); text-shadow: {}; font-weight: {};",
         sub_size(), sub_color(), bg_alpha, preview_shadow, weight_val
     );
 

@@ -23,6 +23,8 @@ import org.json.JSONObject
 object LocalMediaBridge {
     private val FOLDER_ID_RE = Regex("^(v|a)_-?\\d+$")
     private val ITEM_ID_RE = Regex("^(v|a)_\\d+$")
+    private val SIDECAR_ID_RE = Regex("^s_\\d+$")
+    private val SUBTITLE_SIDECAR_EXTENSIONS = setOf("srt", "vtt", "ass", "ssa", "smi", "sami", "lrc")
     private const val MAX_ITEMS_PER_QUERY = 2_000
 
     @Volatile
@@ -41,13 +43,14 @@ object LocalMediaBridge {
             requestPermission = {
                 permissionRequester?.invoke()
             },
+            listSidecars = { itemId -> ctxListSidecarSubtitles(itemId) },
         )
     }
 
     fun detach() {
         permissionRequester = null
         appContext = null
-        CoreBridge.registerLocalMediaHandlers(null, null, null, null)
+        CoreBridge.registerLocalMediaHandlers(null, null, null, null, null)
     }
 
     /** Required runtime permissions for scanning local video/audio folders on the current API level. */
@@ -69,6 +72,15 @@ object LocalMediaBridge {
     internal fun isValidFolderId(folderId: String): Boolean = FOLDER_ID_RE.matches(folderId)
 
     internal fun isValidItemId(itemId: String): Boolean = ITEM_ID_RE.matches(itemId)
+
+    internal fun isValidSidecarId(itemId: String): Boolean = SIDECAR_ID_RE.matches(itemId)
+
+    private fun hasPermissionForPrefix(ctx: Context, prefix: String): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val perm = if (prefix == "v") Manifest.permission.READ_MEDIA_VIDEO else Manifest.permission.READ_MEDIA_AUDIO
+        ContextCompat.checkSelfPermission(ctx, perm) == PackageManager.PERMISSION_GRANTED
+    } else {
+        ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+    }
 
     private fun ctxListFolders(): String {
         val ctx = appContext ?: return unavailableJson()
@@ -93,19 +105,20 @@ object LocalMediaBridge {
         kind: String,
         out: JSONArray,
     ) {
-        val hasPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val perm = if (prefix == "v") Manifest.permission.READ_MEDIA_VIDEO else Manifest.permission.READ_MEDIA_AUDIO
-            ContextCompat.checkSelfPermission(ctx, perm) == PackageManager.PERMISSION_GRANTED
-        } else {
-            ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-        }
+        val hasPerm = hasPermissionForPrefix(ctx, prefix)
         if (!hasPerm) return
 
-        val projection = arrayOf(
+        val projectionList = mutableListOf(
             MediaStore.MediaColumns.BUCKET_ID,
             MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
             MediaStore.MediaColumns.SIZE,
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            projectionList.add(MediaStore.MediaColumns.RELATIVE_PATH)
+        } else {
+            projectionList.add(MediaStore.MediaColumns.DATA)
+        }
+        val projection = projectionList.toTypedArray()
         data class Acc(val name: String, var count: Int, var totalSize: Long)
         val buckets = LinkedHashMap<String, Acc>()
 
@@ -114,12 +127,24 @@ object LocalMediaBridge {
                 val idCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_ID)
                 val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
                 val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val pathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                } else {
+                    cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                }
                 var seen = 0
                 while (cursor.moveToNext() && seen < MAX_ITEMS_PER_QUERY) {
                     seen++
                     if (idCol < 0) continue
                     val bucketId = cursor.getInt(idCol).toString()
-                    val name = if (nameCol >= 0) cursor.getString(nameCol).orEmpty().ifBlank { "Internal Storage" } else "Internal Storage"
+                    val displayName = if (nameCol >= 0) cursor.getString(nameCol).orEmpty() else ""
+                    val pathHint = if (pathCol >= 0) cursor.getString(pathCol).orEmpty() else ""
+                    val fallbackName = pathHint
+                        .replace('\\', '/')
+                        .trimEnd('/')
+                        .substringAfterLast('/')
+                        .trim()
+                    val name = displayName.ifBlank { fallbackName.ifBlank { "Internal Storage" } }
                     val size = if (sizeCol >= 0) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
                     val existing = buckets[bucketId]
                     if (existing == null) {
@@ -247,9 +272,137 @@ object LocalMediaBridge {
             .toString()
     }
 
+    /**
+     * Best-effort external subtitle discovery for one MediaStore video/audio item.
+     *
+     * Queries `MediaStore.Files` in the media item's folder for sidecar subtitle extensions and
+     * returns `{media_name, sidecars:[{id:"s_<rowId>", name}]}`. On Android 11+ subtitle files
+     * indexed by the media scanner are readable through `MediaStore.Files` when the matching
+     * video/audio media permission is granted; unrecognized/unindexed files are simply omitted.
+     */
+    private fun ctxListSidecarSubtitles(itemId: String): String {
+        val empty = JSONObject().put("media_name", "").put("sidecars", JSONArray()).toString()
+        val ctx = appContext ?: return empty
+        if (!hasMediaPermission(ctx) || !isValidItemId(itemId)) return empty
+        val prefix = itemId.substringBefore('_')
+        val rawId = itemId.substringAfter('_').toLongOrNull() ?: return empty
+        if (rawId < 0L || !hasPermissionForPrefix(ctx, prefix)) return empty
+        val mediaCollection = if (prefix == "v") {
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        } else {
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        }
+
+        var mediaName = ""
+        var relativePath = ""
+        var parentPath = ""
+        runCatching {
+            val mediaProjection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                arrayOf(
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    MediaStore.MediaColumns.RELATIVE_PATH,
+                    MediaStore.MediaColumns.DATA,
+                )
+            } else {
+                arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.DATA)
+            }
+            ctx.contentResolver.query(
+                ContentUris.withAppendedId(mediaCollection, rawId),
+                mediaProjection,
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                    if (nameCol >= 0) mediaName = cursor.getString(nameCol).orEmpty()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val relCol = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                        if (relCol >= 0) relativePath = cursor.getString(relCol).orEmpty()
+                    }
+                    val dataCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                    if (dataCol >= 0) {
+                        val data = cursor.getString(dataCol).orEmpty()
+                        if (data.isNotBlank()) parentPath = data.substringBeforeLast('/', "").trimEnd('/')
+                    }
+                }
+            }
+        }
+        mediaName = mediaName.trim()
+        if (mediaName.isEmpty()) return empty
+        val useRelative = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && relativePath.isNotBlank()
+        if (!useRelative && parentPath.isBlank()) return empty
+
+        val sidecars = JSONArray()
+        val seenIds = HashSet<Long>()
+        runCatching {
+            val filesProjection = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME)
+            val selection: String
+            val selectionArgs: Array<String>
+            if (useRelative) {
+                val folderRelative = if (relativePath.endsWith("/")) relativePath else "$relativePath/"
+                selection = "${MediaStore.MediaColumns.RELATIVE_PATH} = ?"
+                selectionArgs = arrayOf(folderRelative)
+            } else {
+                selection = "${MediaStore.MediaColumns.DATA} LIKE ? ESCAPE '\\'"
+                selectionArgs = arrayOf(escapeLikeArg(parentPath) + "/%")
+            }
+            ctx.contentResolver.query(
+                MediaStore.Files.getContentUri("external"),
+                filesProjection,
+                selection,
+                selectionArgs,
+                "${MediaStore.MediaColumns.DISPLAY_NAME} COLLATE NOCASE ASC",
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                if (idCol < 0 || nameCol < 0) return@use
+                var seen = 0
+                while (cursor.moveToNext() && seen < MAX_ITEMS_PER_QUERY) {
+                    seen++
+                    val rowId = cursor.getLong(idCol)
+                    if (rowId < 0L || !seenIds.add(rowId)) continue
+                    val name = cursor.getString(nameCol).orEmpty().trim()
+                    if (name.isEmpty() || name.startsWith(".") || !isSubtitleSidecarName(name)) continue
+                    sidecars.put(
+                        JSONObject()
+                            .put("id", "s_$rowId")
+                            .put("name", name),
+                    )
+                }
+            }
+        }
+
+        return JSONObject()
+            .put("media_name", mediaName)
+            .put("sidecars", sidecars)
+            .toString()
+    }
+
+    private fun isSubtitleSidecarName(name: String): Boolean {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return ext in SUBTITLE_SIDECAR_EXTENSIONS
+    }
+
+    private fun escapeLikeArg(value: String): String = buildString {
+        for (ch in value) {
+            if (ch == '\\' || ch == '%' || ch == '_') append('\\')
+            append(ch)
+        }
+    }
+
     private fun ctxOpenItemFd(itemId: String): Int {
         val ctx = appContext ?: return -1
-        if (!hasMediaPermission(ctx) || !isValidItemId(itemId)) return -1
+        if (!hasMediaPermission(ctx)) return -1
+        if (isValidSidecarId(itemId)) {
+            val rawId = itemId.substringAfter('_').toLongOrNull() ?: return -1
+            if (rawId < 0L) return -1
+            val uri = ContentUris.withAppendedId(MediaStore.Files.getContentUri("external"), rawId)
+            return runCatching {
+                ctx.contentResolver.openFileDescriptor(uri, "r")?.detachFd() ?: -1
+            }.getOrDefault(-1)
+        }
+        if (!isValidItemId(itemId)) return -1
         val prefix = itemId.substringBefore('_')
         val rawId = itemId.substringAfter('_').toLongOrNull() ?: return -1
         if (rawId < 0L) return -1

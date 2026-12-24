@@ -411,6 +411,10 @@ class AndroidBridgeUnitTest {
         assertFalse(LocalMediaBridge.isValidItemId("v_-1"))
         assertFalse(LocalMediaBridge.isValidItemId("v_1;drop"))
         assertFalse(LocalMediaBridge.isValidItemId("../etc/passwd"))
+        assertTrue(LocalMediaBridge.isValidSidecarId("s_42"))
+        assertFalse(LocalMediaBridge.isValidSidecarId("s_-1"))
+        assertFalse(LocalMediaBridge.isValidSidecarId("s_1;drop"))
+        assertFalse(LocalMediaBridge.isValidSidecarId("v_42"))
 
         CoreBridge.clearKeepAwakeListeners()
         assertEquals(
@@ -422,6 +426,20 @@ class AndroidBridgeUnitTest {
             CoreBridge.listLocalMediaFolderItems("v_1"),
         )
         assertEquals(-1, CoreBridge.openLocalMediaFd("v_1"))
+        assertEquals(
+            """{"media_name":"","sidecars":[]}""",
+            CoreBridge.listLocalMediaSidecars("v_1"),
+        )
+
+        CoreBridge.registerLocalMediaHandlers(null, null, null, null) { id ->
+            """{"media_name":"$id.mkv","sidecars":[]}"""
+        }
+        assertTrue(CoreBridge.listLocalMediaSidecars("v_1").contains("v_1.mkv"))
+        CoreBridge.clearKeepAwakeListeners()
+        assertEquals(
+            """{"media_name":"","sidecars":[]}""",
+            CoreBridge.listLocalMediaSidecars("v_1"),
+        )
     }
 
     private class InMemoryAssetSource(

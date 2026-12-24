@@ -307,8 +307,8 @@ pub fn MusicPlayerOverlay() -> Element {
                         const targetUrl = {u_json}; \
                         if (a) {{ \
                             if (a.getAttribute('src') !== targetUrl) a.setAttribute('src', targetUrl); \
-                            a.load(); \
-                            a.play().catch(()=>{{}}); \
+                            try {{ a.load(); }} catch (_) {{}} \
+                            try {{ const p = a.play(); if (p && p.catch) p.catch(()=>{{}}); }} catch (_) {{}} \
                         }} \
                         const r = await fetch(targetUrl, {{ headers: {{ Range: 'bytes=0-1572863' }} }}); \
                         if (!r.ok) {{ dioxus.send(''); return; }} \
@@ -352,7 +352,7 @@ pub fn MusicPlayerOverlay() -> Element {
             id: "fma-global-audio",
             src: "{track.url}",
             autoplay: true,
-            preload: "metadata",
+            preload: "auto",
             style: "display: none;",
             onplay: move |_| {
                 state.playing.set(true);
@@ -435,13 +435,32 @@ pub fn MusicPlayerOverlay() -> Element {
                 div {
                     class: "music-card-shell",
                     onclick: move |e| e.stop_propagation(),
-                    div { class: "music-card-art",
-                        img {
-                            class: "music-card-art-bg",
-                            src: if let Some(ref c) = *cover_url.read() { c.clone() } else { LOGO_ASSET.to_string() },
-                            alt: "",
+                    div {
+                        class: if cover_url.read().is_some() { "music-card-art" } else { "music-card-art is-fallback" },
+                        {
+                            let has_cover = cover_url.read().is_some();
+                            let cover_src = cover_url.read().clone();
+                            rsx! {
+                                if let Some(c) = cover_src {
+                                    img {
+                                        class: "music-card-art-bg",
+                                        src: "{c}",
+                                        alt: "Cover art",
+                                    }
+                                } else {
+                                    div { class: "music-card-art-fallback",
+                                        img {
+                                            class: "music-card-fallback-logo",
+                                            src: LOGO_ASSET.to_string(),
+                                            alt: "FastMojo",
+                                        }
+                                    }
+                                }
+                                div {
+                                    class: if has_cover { "music-card-art-fade" } else { "music-card-art-fade is-fallback" },
+                                }
+                            }
                         }
-                        div { class: "music-card-art-fade" }
                         button {
                             class: "music-card-min-btn",
                             r#type: "button",
@@ -450,8 +469,10 @@ pub fn MusicPlayerOverlay() -> Element {
                             onclick: move |_| state.expanded.set(false),
                             Icon { kind: IconKind::ChevronDown, size: 18 }
                         }
-                        div { class: "music-card-app-chip", aria_hidden: "true",
-                            Icon { kind: IconKind::Play, size: 12 }
+                        if cover_url.read().is_some() {
+                            div { class: "music-card-app-chip", aria_hidden: "true",
+                                Icon { kind: IconKind::Play, size: 12 }
+                            }
                         }
                     }
                     div { class: "music-card-body",

@@ -365,6 +365,44 @@ mod android_jni {
             }
         });
 
+        let jvm_s = std::sync::Arc::clone(&jvm);
+        let ref_s = class_ref.clone();
+        let list_sidecars = std::sync::Arc::new(move |item_id: &str| -> String {
+            let empty = r#"{"media_name":"","sidecars":[]}"#.to_string();
+            let Ok(mut guard) = jvm_s.attach_current_thread() else {
+                return empty;
+            };
+            let Ok(jiid) = guard.new_string(item_id) else {
+                let _ = guard.exception_clear();
+                return empty;
+            };
+            let val = match guard.call_static_method(
+                &ref_s,
+                "listLocalMediaSidecars",
+                "(Ljava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(&jiid)],
+            ) {
+                Ok(v) => v,
+                Err(_) => {
+                    let _ = guard.exception_clear();
+                    return empty;
+                }
+            };
+            let Ok(jobj) = val.l() else {
+                let _ = guard.exception_clear();
+                return empty;
+            };
+            if jobj.is_null() {
+                return empty;
+            }
+            let jstr = JString::from(jobj);
+            let res: Result<String, _> = guard.get_string(&jstr).map(Into::into);
+            res.unwrap_or_else(|_| {
+                let _ = guard.exception_clear();
+                empty
+            })
+        });
+
         let jvm_p = jvm;
         let ref_p = class_ref;
         let request_permission = std::sync::Arc::new(move || {
@@ -383,6 +421,7 @@ mod android_jni {
             list_items,
             open_fd,
             request_permission,
+            list_sidecars,
         })
     }
 

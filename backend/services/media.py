@@ -1,5 +1,6 @@
 """Media storage, metadata inspection, and HTTP range-streaming service."""
 
+import html
 import mimetypes
 import re
 import shutil
@@ -338,7 +339,259 @@ def _probe_audio_tracks_for_path(file_path: Path) -> list[dict[str, Any]]:
         return []
 
 
-def _probe_subtitle_tracks_for_path(file_path: Path) -> list[dict[str, Any]]:
+SUBTITLE_SIDECAR_EXTENSIONS = (".srt", ".vtt", ".ass", ".ssa", ".smi", ".sami", ".lrc")
+
+_SUB_LANG_ALIASES = {
+    "en": "en", "eng": "en", "english": "en",
+    "hi": "hi", "hin": "hi", "hindi": "hi",
+    "te": "te", "tel": "te", "telugu": "te",
+    "ta": "ta", "tam": "ta", "tamil": "ta",
+    "ml": "ml", "mal": "ml", "malayalam": "ml",
+    "kn": "kn", "kan": "kn", "kannada": "kn",
+    "mr": "mr", "mar": "mr", "marathi": "mr",
+    "gu": "gu", "guj": "gu", "gujarati": "gu",
+    "pa": "pa", "pan": "pa", "punjabi": "pa",
+    "bn": "bn", "ben": "bn", "bengali": "bn",
+    "ur": "ur", "urd": "ur", "urdu": "ur",
+    "or": "or", "ori": "or", "odia": "or",
+    "as": "as", "asm": "as", "assamese": "as",
+    "ne": "ne", "nep": "ne", "nepali": "ne",
+    "si": "si", "sin": "si", "sinhala": "si",
+    "es": "es", "spa": "es", "spanish": "es",
+    "fr": "fr", "fre": "fr", "fra": "fr", "french": "fr",
+    "de": "de", "ger": "de", "deu": "de", "german": "de",
+    "it": "it", "ita": "it", "italian": "it",
+    "pt": "pt", "por": "pt", "portuguese": "pt",
+    "nl": "nl", "dut": "nl", "nld": "nl", "dutch": "nl",
+    "pl": "pl", "pol": "pl", "polish": "pl",
+    "ru": "ru", "rus": "ru", "russian": "ru",
+    "tr": "tr", "tur": "tr", "turkish": "tr",
+    "ar": "ar", "ara": "ar", "arabic": "ar",
+    "fa": "fa", "per": "fa", "fas": "fa", "persian": "fa",
+    "id": "id", "ind": "id", "indonesian": "id",
+    "vi": "vi", "vie": "vi", "vietnamese": "vi",
+    "th": "th", "tha": "th", "thai": "th",
+    "ja": "ja", "jpn": "ja", "japanese": "ja",
+    "ko": "ko", "kor": "ko", "korean": "ko",
+    "zh": "zh", "chi": "zh", "zho": "zh", "chinese": "zh",
+    "und": "und",
+}
+
+_SIDECAR_BOUNDARY_CHARS = " ._-(["
+_SUBTITLE_TIME_RE = re.compile(r"(?<!\d)(?:(\d{1,2}):)?(\d{1,2}:\d{2})[,.](\d{3})(?!\d)")
+_VTT_TIMESTAMP_MS_RE = re.compile(r"^(\d+):(\d{2}):(\d{2})[.:](\d{1,3})$")
+_LRC_TAG_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
+
+
+def _sidecar_subtitle_files(file_path: Path) -> list[Path]:
+    """Return sidecar subtitle files in the same folder whose names match the media filename."""
+    stem = file_path.stem.strip().lower()
+    if not stem:
+        return []
+    try:
+        entries = list(file_path.parent.iterdir())
+    except OSError:
+        return []
+    media_resolved: Path | None = None
+    matches: list[Path] = []
+    for entry in entries:
+        try:
+            if entry.name.startswith(".") or not entry.is_file() or entry.is_symlink():
+                continue
+        except OSError:
+            continue
+        if entry.suffix.lower() not in SUBTITLE_SIDECAR_EXTENSIONS:
+            continue
+        try:
+            if media_resolved is None:
+                media_resolved = file_path.resolve()
+            if entry.resolve() == media_resolved:
+                continue
+        except OSError:
+            pass
+        sub_stem = entry.stem.strip().lower()
+        if not sub_stem:
+            continue
+        if sub_stem == stem:
+            matches.append(entry)
+            continue
+        # Match `<movie>.<lang>.srt` and also shorter `<movie>.srt` for release-style names.
+        if sub_stem.startswith(stem) and sub_stem[len(stem)] in _SIDECAR_BOUNDARY_CHARS:
+            matches.append(entry)
+            continue
+        if stem.startswith(sub_stem) and stem[len(sub_stem)] in _SIDECAR_BOUNDARY_CHARS:
+            matches.append(entry)
+    matches.sort(key=lambda p: (p.name.lower(), p.name))
+    return matches
+
+
+def _infer_sidecar_language(file_path: Path, sub_path: Path) -> tuple[str, str]:
+    """Infer a short language label from a sidecar suffix like `Movie.en.srt`."""
+    stem = file_path.stem.strip().lower()
+    sub_stem = sub_path.stem.strip().lower()
+    remainder = sub_stem[len(stem):] if sub_stem.startswith(stem) else ""
+    tokens = [t for t in re.split(r"[ ._\-()\[\]]+", remainder) if t]
+    lang = "und"
+    for tok in tokens:
+        mapped = _SUB_LANG_ALIASES.get(tok)
+        if mapped:
+            lang = mapped
+            break
+        if tok in {"forced", "sdh", "cc", "default", "full", "sub", "subs", "subtitle", "subtitles"}:
+            continue
+        if tok.isalpha() and 2 <= len(tok) <= 3:
+            lang = tok
+            break
+    return lang, sub_path.name
+
+
+def _decode_subtitle_bytes(raw: bytes) -> str:
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            return raw.decode("utf-16")
+        except UnicodeDecodeError:
+            pass
+    for encoding in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def _fmt_vtt_ms(ms: int) -> str:
+    ms = max(0, int(ms))
+    hours = ms // 3_600_000
+    minutes = (ms % 3_600_000) // 60_000
+    seconds = (ms % 60_000) // 1000
+    millis = ms % 1000
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}.{millis:03d}"
+
+
+def _srt_to_webvtt(raw: str) -> str:
+    def _normalize_ts(match: re.Match[str]) -> str:
+        hours = int(match.group(1)) if match.group(1) else 0
+        return f"{hours:02d}:{match.group(2)}.{match.group(3)}"
+
+    lines: list[str] = []
+    for line in raw.lstrip("\ufeff").split("\n"):
+        if "-->" in line:
+            line = _SUBTITLE_TIME_RE.sub(_normalize_ts, line)
+        lines.append(line)
+    body = "\n".join(lines).strip()
+    return "WEBVTT\n\n" + body + "\n"
+
+
+def _ass_time_to_vtt(value: str) -> str | None:
+    m = _VTT_TIMESTAMP_MS_RE.match(value.strip())
+    if not m:
+        return None
+    hours = int(m.group(1))
+    millis = m.group(4).ljust(3, "0")[:3]
+    return f"{hours:02d}:{m.group(2)}:{m.group(3)}.{millis}"
+
+
+def _ass_to_webvtt(raw: str) -> str:
+    start_idx, end_idx, text_idx, num_fields = 1, 2, 9, 10
+    cues: list[str] = []
+    for line in raw.split("\n"):
+        stripped = line.strip()
+        if stripped.lower().startswith("format:"):
+            cols = [c.strip().lower() for c in stripped.split(":", 1)[1].split(",")]
+            if "start" in cols and "end" in cols and "text" in cols:
+                start_idx = cols.index("start")
+                end_idx = cols.index("end")
+                text_idx = cols.index("text")
+                num_fields = len(cols)
+        elif stripped.lower().startswith("dialogue:"):
+            parts = stripped.split(":", 1)[1].split(",", max(0, num_fields - 1))
+            if len(parts) <= max(start_idx, end_idx, text_idx):
+                continue
+            start_t = _ass_time_to_vtt(parts[start_idx])
+            end_t = _ass_time_to_vtt(parts[end_idx])
+            text = re.sub(r"\{[^}]*\}", "", parts[text_idx])
+            text = text.replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ").strip()
+            if start_t and end_t and text:
+                cues.append(f"{start_t} --> {end_t}\n{text}")
+    return "WEBVTT\n\n" + ("\n\n".join(cues) + "\n" if cues else "")
+
+
+def _smi_to_webvtt(raw: str) -> str:
+    syncs: list[tuple[int, str]] = []
+    pattern = re.compile(r"<sync\s+start\s*=\s*(\d+)[^>]*>([\s\S]*?)(?=<sync\s+start\s*=|</body>|$)", re.IGNORECASE)
+    for m in pattern.finditer(raw):
+        text = re.sub(r"<br\s*/?>", "\n", m.group(2), flags=re.IGNORECASE)
+        text = re.sub(r"<[^>]+>", "", text)
+        text = html.unescape(text).strip()
+        syncs.append((int(m.group(1)), text))
+    cues: list[str] = []
+    for i, (ms, text) in enumerate(syncs):
+        if not text:
+            continue
+        end_ms = syncs[i + 1][0] if i + 1 < len(syncs) else ms + 4000
+        if end_ms <= ms:
+            end_ms = ms + 500
+        cues.append(f"{_fmt_vtt_ms(ms)} --> {_fmt_vtt_ms(end_ms)}\n{text}")
+    return "WEBVTT\n\n" + ("\n\n".join(cues) + "\n" if cues else "")
+
+
+def _lrc_to_webvtt(raw: str) -> str:
+    items: list[tuple[int, str]] = []
+    for line in raw.split("\n"):
+        tags = list(_LRC_TAG_RE.finditer(line))
+        if not tags:
+            continue
+        text = re.sub(r"\[[^\]]+\]", "", line).strip()
+        for m in tags:
+            minutes = int(m.group(1))
+            seconds = int(m.group(2))
+            frac = m.group(3) or ""
+            if len(frac) == 1:
+                millis = int(frac) * 100
+            elif len(frac) == 2:
+                millis = int(frac) * 10
+            elif frac:
+                millis = int(frac[:3])
+            else:
+                millis = 0
+            items.append((minutes * 60_000 + seconds * 1000 + millis, text))
+    items.sort(key=lambda item: item[0])
+    cues: list[str] = []
+    for i, (ms, text) in enumerate(items):
+        if not text:
+            continue
+        end_ms = items[i + 1][0] if i + 1 < len(items) else ms + 4000
+        if end_ms <= ms:
+            end_ms = max(ms + 500, end_ms)
+        cues.append(f"{_fmt_vtt_ms(ms)} --> {_fmt_vtt_ms(end_ms)}\n{text}")
+    return "WEBVTT\n\n" + ("\n\n".join(cues) + "\n" if cues else "")
+
+
+def _extract_sidecar_subtitle_webvtt(sub_path: Path) -> str:
+    try:
+        raw_bytes = sub_path.read_bytes()
+    except OSError:
+        raise HTTPException(status_code=404, detail="Subtitle file not found")
+    raw = _decode_subtitle_bytes(raw_bytes).replace("\r\n", "\n").replace("\r", "\n")
+    ext = sub_path.suffix.lower()
+    stripped = raw.lstrip("\ufeff \t\n")
+    if ext == ".vtt" or stripped.upper().startswith("WEBVTT"):
+        body = stripped.strip()
+        if not body.upper().startswith("WEBVTT"):
+            body = "WEBVTT\n\n" + body
+        return body + "\n"
+    if ext == ".srt":
+        return _srt_to_webvtt(raw)
+    if ext in (".ass", ".ssa"):
+        return _ass_to_webvtt(raw)
+    if ext in (".smi", ".sami"):
+        return _smi_to_webvtt(raw)
+    if ext == ".lrc":
+        return _lrc_to_webvtt(raw)
+    raise HTTPException(status_code=400, detail="Unsupported external subtitle format")
+
+
+def _probe_embedded_subtitle_tracks_for_path(file_path: Path) -> list[dict[str, Any]]:
     """Return embedded subtitle stream metadata (sub_index, language, title, codec) via ffprobe."""
     ffprobe_bin = find_bundled_binary("ffprobe")
     if not ffprobe_bin:
@@ -384,6 +637,22 @@ def _probe_subtitle_tracks_for_path(file_path: Path) -> list[dict[str, Any]]:
         return []
 
 
+def _probe_subtitle_tracks_for_path(file_path: Path) -> list[dict[str, Any]]:
+    """Return embedded + matching sidecar subtitle tracks for a media file."""
+    tracks = list(_probe_embedded_subtitle_tracks_for_path(file_path))
+    embedded_count = len(tracks)
+    for offset, sub_path in enumerate(_sidecar_subtitle_files(file_path)):
+        lang, title = _infer_sidecar_language(file_path, sub_path)
+        tracks.append({
+            "sub_index": embedded_count + offset,
+            "stream_index": embedded_count + offset,
+            "language": lang,
+            "title": title,
+            "codec": sub_path.suffix.lstrip(".").upper(),
+        })
+    return tracks
+
+
 def probe_subtitle_tracks(filename: str) -> list[dict[str, Any]]:
     """Return embedded subtitle tracks for an uploaded media file."""
     clean_name = safe_filename(filename)
@@ -393,10 +662,8 @@ def probe_subtitle_tracks(filename: str) -> list[dict[str, Any]]:
     return _probe_subtitle_tracks_for_path(file_path)
 
 
-def _extract_subtitle_webvtt_for_path(file_path: Path, sub_track: int) -> str:
+def _extract_embedded_subtitle_webvtt_for_path(file_path: Path, sub_track: int) -> str:
     """Extract an embedded text subtitle stream to WebVTT via ffmpeg."""
-    if sub_track < 0:
-        raise HTTPException(status_code=400, detail="Invalid subtitle track index")
     ffmpeg_bin = find_bundled_binary("ffmpeg")
     if not ffmpeg_bin:
         raise HTTPException(status_code=503, detail="ffmpeg is required to extract embedded subtitles")
@@ -424,6 +691,20 @@ def _extract_subtitle_webvtt_for_path(file_path: Path, sub_track: int) -> str:
             detail="Subtitle track unavailable or image-based (PGS/VOBSUB cannot render as text)",
         )
     return out + "\n"
+
+
+def _extract_subtitle_webvtt_for_path(file_path: Path, sub_track: int) -> str:
+    """Extract an embedded subtitle stream or matching sidecar file as WebVTT."""
+    if sub_track < 0:
+        raise HTTPException(status_code=400, detail="Invalid subtitle track index")
+    embedded = _probe_embedded_subtitle_tracks_for_path(file_path)
+    if sub_track < len(embedded):
+        return _extract_embedded_subtitle_webvtt_for_path(file_path, sub_track)
+    sidecars = _sidecar_subtitle_files(file_path)
+    sidecar_idx = sub_track - len(embedded)
+    if sidecar_idx >= len(sidecars):
+        raise HTTPException(status_code=400, detail="Subtitle track unavailable")
+    return _extract_sidecar_subtitle_webvtt(sidecars[sidecar_idx])
 
 
 def extract_subtitle_webvtt(filename: str, sub_track: int = 0) -> str:
