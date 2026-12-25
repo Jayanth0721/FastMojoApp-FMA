@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "0.9.05"
+  #define MyAppVersion "0.9.06"
 #endif
 
 [Setup]
@@ -57,6 +57,9 @@ Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe\SupportedTypes
 Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe\SupportedTypes"; ValueType: string; ValueName: ".mp4a"; ValueData: ""
 Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe\SupportedTypes"; ValueType: string; ValueName: ".aac"; ValueData: ""
 Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe\SupportedTypes"; ValueType: string; ValueName: ".wma"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe\SupportedTypes"; ValueType: string; ValueName: ".pdf"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe\SupportedTypes"; ValueType: string; ValueName: ".docx"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe\SupportedTypes"; ValueType: string; ValueName: ".doc"; ValueData: ""
 
 [Run]
 Filename: "{app}\FastMojoApp.exe"; Description: "{cm:LaunchProgram,FastMojoApp}"; Flags: nowait postinstall

@@ -365,6 +365,46 @@ pub fn Home() -> Element {
                 document_count.set(counts.document.count);
                 document_bytes.set(counts.document.bytes);
             }
+            // Android MediaStore fallback: scoped storage can block raw directory scans, so merge local folder totals.
+            if let Ok(lf) = api.list_local_folders().await {
+                if lf.supported {
+                    let mut img_c = 0usize;
+                    let mut img_b = 0u64;
+                    let mut vid_c = 0usize;
+                    let mut vid_b = 0u64;
+                    let mut aud_c = 0usize;
+                    let mut aud_b = 0u64;
+                    for folder in lf.folders {
+                        match folder.kind.to_lowercase().as_str() {
+                            "image" | "images" | "photo" | "photos" => {
+                                img_c += folder.count;
+                                img_b = img_b.saturating_add(folder.total_size);
+                            }
+                            "video" | "videos" => {
+                                vid_c += folder.count;
+                                vid_b = vid_b.saturating_add(folder.total_size);
+                            }
+                            "audio" | "music" => {
+                                aud_c += folder.count;
+                                aud_b = aud_b.saturating_add(folder.total_size);
+                            }
+                            _ => {}
+                        }
+                    }
+                    if img_c > image_count() {
+                        image_count.set(img_c);
+                        image_bytes.set(img_b);
+                    }
+                    if vid_c > video_count() {
+                        video_count.set(vid_c);
+                        video_bytes.set(vid_b);
+                    }
+                    if aud_c > audio_count() {
+                        audio_count.set(aud_c);
+                        audio_bytes.set(aud_b);
+                    }
+                }
+            }
             if let Ok(items) = api.list_vault().await {
                 note_total.set(count_notes(&items));
             }

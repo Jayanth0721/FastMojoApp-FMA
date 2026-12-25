@@ -39,7 +39,7 @@ async fn test_health_storage_settings_persistence_and_sse_parity() {
         assert_eq!(resp.status(), 200);
         let body: serde_json::Value = resp.json().await.unwrap();
         assert_eq!(body["status"], "ok");
-        assert_eq!(body["version"], "0.9.05");
+        assert_eq!(body["version"], "0.9.06");
         assert_eq!(body["features"], json!(["media", "convert", "vault"]));
         assert!(body["capabilities"]["ffmpeg"].as_bool().unwrap());
         assert!(body["capabilities"]["pdf_editor"].as_bool().unwrap());

@@ -220,6 +220,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         CoreBridge.setUiAttached(true)
+        handleIncomingFileIntent(intent)
         blobTransferManager = ShareCastBridge.BlobTransferManager(File(cacheDir, "blob_downloads"))
         val bgColor = ContextCompat.getColor(this, R.color.fastmojo_bg)
         val rootLayout = FrameLayout(this).apply {
@@ -830,7 +831,9 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (!isDestroyed && !isFinishing) {
                         attachOriginScopedWebBridge(port)
-                        webView.loadUrl("http://127.0.0.1:$port/")
+                        val route = pendingIncomingRoute ?: "/"
+                        pendingIncomingRoute = null
+                        webView.loadUrl("http://127.0.0.1:$port$route")
                     }
                 }
             } else {
@@ -1065,6 +1068,67 @@ class MainActivity : AppCompatActivity() {
         }
         val js = "if (window.__fastmojo_native_tracks) window.__fastmojo_native_tracks(${arr});"
         webView.evaluateJavascript(js, null)
+    }
+
+    private var pendingIncomingRoute: String? = null
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingFileIntent(intent)
+        val route = pendingIncomingRoute ?: return
+        val port = serverPort
+        if (port > 0 && !isDestroyed && !isFinishing) {
+            pendingIncomingRoute = null
+            runOnUiThread {
+                webView.loadUrl("http://127.0.0.1:$port$route")
+            }
+        }
+    }
+
+    private fun handleIncomingFileIntent(incoming: Intent?) {
+        if (incoming?.action != Intent.ACTION_VIEW) return
+        val uri = incoming.data ?: return
+        val mime = (incoming.type ?: contentResolver.getType(uri) ?: "").lowercase()
+        val rawName = runCatching {
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment ?: "shared_document.pdf"
+        val safeName = rawName.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().ifEmpty { "shared_document.pdf" }
+        val uploadsDir = File(filesDir, "uploads").apply { mkdirs() }
+        val dest = File(uploadsDir, safeName)
+        val maxBytes = 100L * 1024L * 1024L
+        Thread {
+            val copied = runCatching {
+                contentResolver.openInputStream(uri)?.use { input ->
+                    dest.outputStream().use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > maxBytes) error("File exceeds 100 MB limit")
+                            output.write(buf, 0, n)
+                        }
+                    }
+                } ?: error("Unable to open shared file")
+                true
+            }.getOrDefault(false)
+            runOnUiThread {
+                if (!isDestroyed && !isFinishing) {
+                    if (copied) {
+                        Toast.makeText(this, "Imported $safeName", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this, "Could not import shared file", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }.start()
+        if (mime.contains("pdf") || mime.contains("word") || safeName.endsWith(".pdf", true) || safeName.endsWith(".docx", true) || safeName.endsWith(".doc", true)) {
+            pendingIncomingRoute = "/convert"
+        }
     }
 
     companion object {

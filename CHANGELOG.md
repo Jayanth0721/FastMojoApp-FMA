@@ -2,6 +2,11 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.06]
+- **Open With PDF & Word:** Added Android `ACTION_VIEW` intent-filters (`application/pdf`, `.doc`, `.docx`), `MainActivity.kt` URI import handler (safe copy into `filesDir/uploads/` + route to `/convert`), and Windows `installer.iss` "Open with" registration.
+- **Android MediaStore Storage Fallback:** Added `READ_MEDIA_IMAGES` and merged `api.list_local_folders()` counts/sizes into Home `Photos`/`Videos`/`Audio` tiles so Android stops showing `0`.
+- **Mobile File Manager Cascade Fix:** Moved mobile `@media` overrides to the end of `app.css`, fixed `.fs-status-bar` collision, hid `.fs-status-hint`, and made drives/filters/actions/breadcrumbs single-row horizontally scrollable.
+
 ## [v0.9.05]
 - **Home Storage Tile Format:** Renamed all 6 tiles to `Category (count)` with size displayed below (`Photos (N)`, `Videos (N)`, `Documents (N)`, `Audio (N)`, `Converted (N)`, `Notes (N)`).
 - **Android Device Category Scan:** Added `/storage/emulated/0` (and `/sdcard` fallback) user folders (`DCIM`, `Pictures`, `Movies`, `Music`, `Documents`, `Download`, `Android/media`, etc.) so Android stops reporting `0 files on device`.
