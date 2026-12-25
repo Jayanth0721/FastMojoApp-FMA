@@ -81,6 +81,30 @@ enum RightPanel {
     Inspector,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum ReadLayout {
+    Single,
+    TwoUp,
+    Continuous,
+}
+
+impl ReadLayout {
+    fn short_label(&self) -> &'static str {
+        match self {
+            ReadLayout::Single => "1P",
+            ReadLayout::TwoUp => "2P",
+            ReadLayout::Continuous => "All",
+        }
+    }
+    fn next(&self) -> ReadLayout {
+        match self {
+            ReadLayout::Single => ReadLayout::TwoUp,
+            ReadLayout::TwoUp => ReadLayout::Continuous,
+            ReadLayout::Continuous => ReadLayout::Single,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct WorkbenchCard {
     uid: usize,
@@ -247,18 +271,25 @@ const ALL_PALETTE_TOOLS: &[PaletteToolDef] = &[
     },
 ];
 
+#[derive(Clone, PartialEq)]
+struct CardHistoryEntry {
+    label: String,
+    cards: Vec<WorkbenchCard>,
+}
+
 fn hydrate_from_inspect(
     info: PdfInspectResponse,
     mut cards: Signal<Vec<WorkbenchCard>>,
     mut initial_cards: Signal<Vec<WorkbenchCard>>,
-    mut undo_stack: Signal<Vec<Vec<WorkbenchCard>>>,
-    mut redo_stack: Signal<Vec<Vec<WorkbenchCard>>>,
+    mut undo_stack: Signal<Vec<CardHistoryEntry>>,
+    mut redo_stack: Signal<Vec<CardHistoryEntry>>,
     mut next_uid: Signal<usize>,
     mut selected_idx: Signal<usize>,
     mut current_page: Signal<usize>,
     mut meta_title: Signal<String>,
     mut meta_author: Signal<String>,
     mut meta_subject: Signal<String>,
+    preserve_history: bool,
 ) {
     let mut uid = next_uid();
     let built: Vec<WorkbenchCard> = info
@@ -281,8 +312,10 @@ fn hydrate_from_inspect(
     next_uid.set(uid);
     cards.set(built.clone());
     initial_cards.set(built);
-    undo_stack.set(Vec::new());
-    redo_stack.set(Vec::new());
+    if !preserve_history {
+        undo_stack.set(Vec::new());
+        redo_stack.set(Vec::new());
+    }
     selected_idx.set(0);
     current_page.set(current_page().clamp(1, max_pg));
     meta_title.set(info.title);
@@ -291,15 +324,20 @@ fn hydrate_from_inspect(
 }
 
 fn push_undo(
-    mut undo_stack: Signal<Vec<Vec<WorkbenchCard>>>,
-    mut redo_stack: Signal<Vec<Vec<WorkbenchCard>>>,
+    mut undo_stack: Signal<Vec<CardHistoryEntry>>,
+    mut redo_stack: Signal<Vec<CardHistoryEntry>>,
+    label: impl Into<String>,
     snapshot: Vec<WorkbenchCard>,
 ) {
+    let entry = CardHistoryEntry {
+        label: label.into(),
+        cards: snapshot,
+    };
     undo_stack.with_mut(|st| {
         if st.len() >= 30 {
             st.remove(0);
         }
-        st.push(snapshot);
+        st.push(entry);
     });
     redo_stack.set(Vec::new());
 }
@@ -354,11 +392,18 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
     // High-DPI Rendered Canvas State (PyMuPDF)
     let mut current_page = use_signal(|| 1usize);
     let mut canvas_zoom = use_signal(|| 1.25_f64);
+    let mut reader_zoom = use_signal(|| 1.5_f64);
+    let mut reader_fullscreen = use_signal(|| true);
     let mut canvas_fit_width = use_signal(|| true);
     let mut canvas_rotate = use_signal(|| 0i32);
     let mut page_image = use_signal(String::new);
     let mut page_rendering = use_signal(|| false);
     let mut thumbs = use_signal(HashMap::<usize, String>::new);
+    let mut hidden_layers = use_signal(Vec::<String>::new);
+    let mut thumb_zoom = use_signal(|| 100i32);
+    let mut toc_filter = use_signal(String::new);
+    let mut read_layout = use_signal(|| ReadLayout::Single);
+    let mut companion_page_image = use_signal(String::new);
 
     // Search State ("Find text or tools")
     let mut find_query = use_signal(String::new);
@@ -368,8 +413,9 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
     // Card Organization + Undo/Redo Stacks
     let mut cards = use_signal(Vec::<WorkbenchCard>::new);
     let mut initial_cards = use_signal(Vec::<WorkbenchCard>::new);
-    let mut undo_stack = use_signal(Vec::<Vec<WorkbenchCard>>::new);
-    let mut redo_stack = use_signal(Vec::<Vec<WorkbenchCard>>::new);
+    let mut undo_stack = use_signal(Vec::<CardHistoryEntry>::new);
+    let mut redo_stack = use_signal(Vec::<CardHistoryEntry>::new);
+    let preserve_history_on_reload = use_signal(|| false);
     let mut next_uid = use_signal(|| 1usize);
     let mut selected_idx = use_signal(|| 0usize);
 
@@ -510,6 +556,44 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
 
     let card_len = cards.read().len();
     let has_pdf = !pdf_bytes.read().is_empty();
+    let is_dirty = !markup_items.read().is_empty()
+        || (*cards.read() != *initial_cards.read() && !cards.read().is_empty());
+
+    // Lightweight crash-recovery autosave (staged markups + card plan only; never caches decrypted PDF bytes).
+    use_effect(move || {
+        let name = pdf_name();
+        if name.is_empty() {
+            return;
+        }
+        let mk = markup_items.read().clone();
+        let cur_cards = cards.read().clone();
+        let init_cards = initial_cards.read().clone();
+        let dirty = !mk.is_empty() || (cur_cards != init_cards && !cur_cards.is_empty());
+        let key_json = serde_json::to_string(&format!("fma_pdf_autosave_{name}")).unwrap_or_else(|_| "\"\"".into());
+        if dirty {
+            let plan: Vec<PdfPageCardPlan> = cur_cards
+                .iter()
+                .map(|c| PdfPageCardPlan {
+                    source_page: c.source_page,
+                    rotate: c.rotate,
+                })
+                .collect();
+            let payload = serde_json::json!({
+                "name": name,
+                "markups": mk,
+                "card_plan": plan,
+            });
+            let payload_json = serde_json::to_string(&payload.to_string()).unwrap_or_else(|_| "\"{}\"".into());
+            let _ = document::eval(&format!(
+                "try {{ localStorage.setItem({key_json}, {payload_json}); }} catch (_) {{}}"
+            ));
+        } else {
+            let _ = document::eval(&format!(
+                "try {{ localStorage.removeItem({key_json}); }} catch (_) {{}}"
+            ));
+        }
+    });
+
     let active_ext_pdf = if has_pdf {
         Some((pdf_name(), pdf_bytes.read().clone()))
     } else {
@@ -524,17 +608,30 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
             let fname = pdf_name();
             let bytes = pdf_bytes.read().clone();
             let pwd = password();
+            let hidden = hidden_layers.read().clone();
             if bytes.is_empty() {
                 return;
             }
             let mut pr = page_rendering;
             let mut pimg = page_image;
+            let mut cimg = companion_page_image;
+            let layout_now = read_layout();
+            let total_pgs = cards.read().len().max(1);
             pr.set(true);
             spawn(async move {
-                if let Ok(res) = api.pdf_render_page(&fname, bytes, target_pg, z, &pwd).await {
+                if let Ok(res) = api.pdf_render_page(&fname, bytes.clone(), target_pg, z, &pwd, &hidden).await {
                     if res.success && !res.image.is_empty() {
                         pimg.set(res.image);
                     }
+                }
+                if layout_now == ReadLayout::TwoUp && target_pg < total_pgs {
+                    if let Ok(res2) = api.pdf_render_page(&fname, bytes, target_pg + 1, z, &pwd, &hidden).await {
+                        if res2.success && !res2.image.is_empty() {
+                            cimg.set(res2.image);
+                        }
+                    }
+                } else {
+                    cimg.set(String::new());
                 }
                 pr.set(false);
             });
@@ -553,6 +650,11 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
             let mut pr = page_rendering;
             let mut pimg = page_image;
             let mut th_sig = thumbs;
+            let mut hl_sig = hidden_layers;
+            let mut ph_sig = preserve_history_on_reload;
+            let keep_history = ph_sig();
+            ph_sig.set(false);
+            hl_sig.set(Vec::new());
             spawn(async move {
                 match api.pdf_inspect_with_password(&fname, raw.clone(), &pwd).await {
                     Ok(info) => {
@@ -570,6 +672,7 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                             meta_title,
                             meta_author,
                             meta_subject,
+                            keep_history,
                         );
                         if enc_locked {
                             toast_sig.info("PDF is encrypted — enter password to unlock.");
@@ -577,7 +680,7 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                         }
                         let pg_now = current_page().max(1);
                         pr.set(true);
-                        if let Ok(r) = api.pdf_render_page(&fname, raw.clone(), pg_now, z, &pwd).await {
+                        if let Ok(r) = api.pdf_render_page(&fname, raw.clone(), pg_now, z, &pwd, &[]).await {
                             if r.success {
                                 pimg.set(r.image);
                             }
@@ -618,6 +721,7 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
             let mut pname_sig = pdf_name;
             let mut pbytes_sig = pdf_bytes;
             let mut burl_sig = blob_url;
+            let mut ph_sig = preserve_history_on_reload;
             spawn(async move {
                 if let Ok(raw) = api.download_converted_bytes(&saved_filename).await {
                     pname_sig.set(saved_filename.clone());
@@ -634,6 +738,7 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                             burl_sig.set(burl);
                         }
                     }
+                    ph_sig.set(true);
                     load_doc(saved_filename, raw, pwd);
                 }
             });
@@ -672,6 +777,47 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                 || t.hint.to_lowercase().contains(&q_filter)
         })
         .collect();
+
+    let reader_page_count = inspect_info
+        .read()
+        .as_ref()
+        .map(|i| i.page_count)
+        .unwrap_or(0)
+        .max(card_len)
+        .max(1);
+    let reader_pg = current_page().clamp(1, reader_page_count);
+    let reader_zoom_pct = (reader_zoom() * 100.0).round() as i32;
+    let reader_page_px = (active_pg_dims.0 * reader_zoom()).clamp(320.0, 2200.0);
+    let reader_go = {
+        let render_fn = render_active_page.clone();
+        Callback::new(move |target: usize| {
+            let total = inspect_info
+                .read()
+                .as_ref()
+                .map(|i| i.page_count)
+                .unwrap_or(0)
+                .max(cards.read().len())
+                .max(1);
+            let pg = target.clamp(1, total);
+            current_page.set(pg);
+            render_fn(pg, reader_zoom());
+        })
+    };
+    let reader_zoom_by = {
+        let render_fn = render_active_page.clone();
+        Callback::new(move |delta: f64| {
+            let nz = (reader_zoom() + delta).clamp(0.75, 3.0);
+            reader_zoom.set(nz);
+            render_fn(current_page().max(1), nz);
+        })
+    };
+    let reader_close = {
+        let render_fn = render_active_page.clone();
+        Callback::new(move |_: ()| {
+            view.set(WorkbenchView::Canvas);
+            render_fn(current_page().max(1), canvas_zoom());
+        })
+    };
 
     rsx! {
         div { class: "pdfcraft-workbench acrobat-shell",
@@ -734,8 +880,16 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
 
                     if has_pdf {
                         div { class: "acrobat-doc-tab active",
+                            title: if is_dirty { "Unsaved changes (autosaved locally)" } else { "Saved" },
                             Icon { kind: IconKind::File, size: 14 }
                             span { class: "acrobat-doc-name", title: "{pdf_name}", "{pdf_name}" }
+                            if is_dirty {
+                                span {
+                                    style: "color:#fbbf24;font-size:10px;line-height:1;margin-left:2px;",
+                                    title: "Unsaved changes",
+                                    "●"
+                                }
+                            }
                             span { class: "acrobat-doc-pages", "{card_len}p" }
                         }
                     }
@@ -896,17 +1050,55 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                             span { "Apply ({markup_items.read().len()})" }
                         }
                     } else if view() == WorkbenchView::Cards && has_pdf {
-                        button {
-                            class: "button secondary sm",
-                            disabled: undo_stack.read().is_empty(),
-                            onclick: move |_| {
-                                if let Some(prev) = undo_stack.with_mut(|st| st.pop()) {
-                                    let cur = cards.read().clone();
-                                    redo_stack.with_mut(|r| r.push(cur));
-                                    cards.set(prev);
+                        {
+                            let undo_label = undo_stack
+                                .read()
+                                .last()
+                                .map(|e| format!("↶ Undo {}", e.label))
+                                .unwrap_or_else(|| "↶ Undo".to_string());
+                            let redo_label = redo_stack
+                                .read()
+                                .last()
+                                .map(|e| format!("↷ Redo {}", e.label))
+                                .unwrap_or_else(|| "↷ Redo".to_string());
+                            rsx! {
+                                button {
+                                    class: "button secondary sm",
+                                    disabled: undo_stack.read().is_empty(),
+                                    title: "{undo_label}",
+                                    onclick: move |_| {
+                                        if let Some(prev) = undo_stack.with_mut(|st| st.pop()) {
+                                            let cur = cards.read().clone();
+                                            redo_stack.with_mut(|r| {
+                                                r.push(CardHistoryEntry {
+                                                    label: prev.label.clone(),
+                                                    cards: cur,
+                                                });
+                                            });
+                                            cards.set(prev.cards);
+                                        }
+                                    },
+                                    "{undo_label}"
                                 }
-                            },
-                            "↶ Undo"
+                                button {
+                                    class: "button secondary sm",
+                                    disabled: redo_stack.read().is_empty(),
+                                    title: "{redo_label}",
+                                    onclick: move |_| {
+                                        if let Some(next) = redo_stack.with_mut(|r| r.pop()) {
+                                            let cur = cards.read().clone();
+                                            undo_stack.with_mut(|st| {
+                                                st.push(CardHistoryEntry {
+                                                    label: next.label.clone(),
+                                                    cards: cur,
+                                                });
+                                            });
+                                            cards.set(next.cards);
+                                        }
+                                    },
+                                    "{redo_label}"
+                                }
+                            }
                         }
                         button {
                             class: "button primary sm",
@@ -1041,6 +1233,7 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                                         let cls = item.color_cls;
                                         let load_forms_item = load_forms.clone();
                                         let load_sigs_item = load_sigs.clone();
+                                        let render_reader_item = render_active_page.clone();
                                         let is_active = match tid {
                                             "edit_pdf" => view() == WorkbenchView::Canvas && canvas_tool() == CanvasTool::Text,
                                             "export_pdf" => view() == WorkbenchView::Cards,
@@ -1142,7 +1335,12 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                                                             view.set(WorkbenchView::Guided);
                                                         }
                                                         "split" => view.set(WorkbenchView::SplitZip),
-                                                        "reader" => view.set(WorkbenchView::Reader),
+                                                        "reader" => {
+                                                            top_mode.set(TopMode::AllTools);
+                                                            reader_fullscreen.set(true);
+                                                            view.set(WorkbenchView::Reader);
+                                                            render_reader_item(current_page().max(1), reader_zoom());
+                                                        }
                                                         _ => {}
                                                     }
                                                 },
@@ -1293,7 +1491,13 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                                 }
 
                                 // Centered PDF Document Sheet on Darkroom Backdrop
-                                div { class: "acrobat-page-scroll",
+                                div {
+                                    class: "acrobat-page-scroll",
+                                    style: match read_layout() {
+                                        ReadLayout::TwoUp => "display:flex;flex-direction:row;align-items:flex-start;justify-content:center;gap:14px;flex-wrap:nowrap;",
+                                        ReadLayout::Continuous => "display:flex;flex-direction:column;align-items:center;gap:14px;",
+                                        ReadLayout::Single => "",
+                                    },
                                     if page_rendering() && page_image.read().is_empty() {
                                         div { class: "acrobat-loading-card", "Rendering high-DPI page {active_pg}…" }
                                     } else if !page_image.read().is_empty() {
@@ -1301,7 +1505,9 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                                             id: "acrobat-page-sheet",
                                             class: if canvas_tool() == CanvasTool::Select { "acrobat-page-sheet" } else { "acrobat-page-sheet tool-crosshair" },
                                             style: {
-                                                let w_style = if canvas_fit_width() {
+                                                let w_style = if read_layout() == ReadLayout::TwoUp {
+                                                    "max-width: 47%; width: 47%; flex-shrink: 0;".to_string()
+                                                } else if canvas_fit_width() {
                                                     "max-width: 780px; width: 94%;".to_string()
                                                 } else {
                                                     let px = (active_pg_dims.0 * canvas_zoom()).clamp(320.0, 1450.0);
@@ -1537,6 +1743,59 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                                                 }
                                             }
                                         }
+                                        if read_layout() == ReadLayout::TwoUp && active_pg < card_len {
+                                            div {
+                                                class: "acrobat-page-sheet",
+                                                style: format!("max-width: 47%; width: 47%; flex-shrink: 0; cursor: pointer; transform: rotate({}deg);", canvas_rotate()),
+                                                title: "Click to focus page {active_pg + 1}",
+                                                onclick: {
+                                                    let render_fn = render_active_page.clone();
+                                                    move |_| {
+                                                        let nxt = (active_pg + 1).min(card_len.max(1));
+                                                        current_page.set(nxt);
+                                                        render_fn(nxt, canvas_zoom());
+                                                    }
+                                                },
+                                                if !companion_page_image.read().is_empty() {
+                                                    img { class: "acrobat-page-img", src: "{companion_page_image}", alt: "PDF Page {active_pg + 1}" }
+                                                } else if let Some(th) = thumbs.read().get(&(active_pg + 1)).cloned() {
+                                                    img { class: "acrobat-page-img", src: "{th}", alt: "PDF Page {active_pg + 1}" }
+                                                } else {
+                                                    div { class: "acrobat-loading-card", "Loading page {active_pg + 1}…" }
+                                                }
+                                            }
+                                        }
+                                        if read_layout() == ReadLayout::Continuous {
+                                            for pg_i in 1..=card_len.max(1) {
+                                                if pg_i != active_pg {
+                                                    {
+                                                        let tsrc = thumbs.read().get(&pg_i).cloned();
+                                                        let render_fn = render_active_page.clone();
+                                                        rsx! {
+                                                            div {
+                                                                key: "cont-{pg_i}",
+                                                                class: "acrobat-page-sheet",
+                                                                style: format!(
+                                                                    "{} cursor: pointer; opacity: 0.92; transform: rotate({}deg);",
+                                                                    if canvas_fit_width() { "max-width: 780px; width: 94%;".to_string() } else { format!("width: {:.0}px;", (active_pg_dims.0 * canvas_zoom()).clamp(320.0, 1450.0)) },
+                                                                    canvas_rotate()
+                                                                ),
+                                                                title: "Click to edit page {pg_i}",
+                                                                onclick: move |_| {
+                                                                    current_page.set(pg_i);
+                                                                    render_fn(pg_i, canvas_zoom());
+                                                                },
+                                                                if let Some(src) = tsrc {
+                                                                    img { class: "acrobat-page-img", src: "{src}", alt: "PDF Page {pg_i}" }
+                                                                } else {
+                                                                    div { class: "acrobat-loading-card", "Page {pg_i}" }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     } else {
                                         div { class: "acrobat-loading-card", "Preparing canvas… Use 'Reader' or 'Organize pages' if PyMuPDF is initializing." }
                                     }
@@ -1599,7 +1858,7 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                                                                 e.stop_propagation();
                                                                 let cur = cards.read().clone();
                                                                 if i > 0 {
-                                                                    push_undo(undo_stack, redo_stack, cur.clone());
+                                                                    push_undo(undo_stack, redo_stack, format!("Move p.{} earlier", i + 1), cur.clone());
                                                                     let mut nxt = cur;
                                                                     nxt.swap(i, i - 1);
                                                                     cards.set(nxt);
@@ -1616,7 +1875,7 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                                                                 e.stop_propagation();
                                                                 let cur = cards.read().clone();
                                                                 if i + 1 < cur.len() {
-                                                                    push_undo(undo_stack, redo_stack, cur.clone());
+                                                                    push_undo(undo_stack, redo_stack, format!("Move p.{} later", i + 1), cur.clone());
                                                                     let mut nxt = cur;
                                                                     nxt.swap(i, i + 1);
                                                                     cards.set(nxt);
@@ -1631,7 +1890,7 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                                                             onclick: move |e| {
                                                                 e.stop_propagation();
                                                                 let cur = cards.read().clone();
-                                                                push_undo(undo_stack, redo_stack, cur.clone());
+                                                                push_undo(undo_stack, redo_stack, format!("Rotate p.{}", i + 1), cur.clone());
                                                                 let mut nxt = cur;
                                                                 nxt[i].rotate = (nxt[i].rotate + 90) % 360;
                                                                 cards.set(nxt);
@@ -1644,7 +1903,7 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                                                             onclick: move |e| {
                                                                 e.stop_propagation();
                                                                 let cur = cards.read().clone();
-                                                                push_undo(undo_stack, redo_stack, cur.clone());
+                                                                push_undo(undo_stack, redo_stack, format!("Duplicate p.{}", i + 1), cur.clone());
                                                                 let mut nxt = cur;
                                                                 let uid = next_uid();
                                                                 next_uid.set(uid + 1);
@@ -1663,7 +1922,7 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                                                                 e.stop_propagation();
                                                                 let cur = cards.read().clone();
                                                                 if cur.len() > 1 {
-                                                                    push_undo(undo_stack, redo_stack, cur.clone());
+                                                                    push_undo(undo_stack, redo_stack, format!("Remove p.{}", i + 1), cur.clone());
                                                                     let mut nxt = cur;
                                                                     nxt.remove(i);
                                                                     cards.set(nxt);
@@ -1704,14 +1963,145 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                                 }
                             }
                         } else if view() == WorkbenchView::Reader {
-                            if !blob_url.read().is_empty() {
-                                iframe {
-                                    class: "pdfcraft-reader-frame",
-                                    src: "{blob_url}",
-                                    title: "Live PDF Reader",
+                            div {
+                                class: if reader_fullscreen() { "pdfcraft-reader-shell is-fullscreen" } else { "pdfcraft-reader-shell" },
+                                tabindex: "0",
+                                onmounted: move |e| {
+                                    spawn(async move {
+                                        let _ = e.set_focus(true).await;
+                                    });
+                                },
+                                onkeydown: {
+                                    let go = reader_go.clone();
+                                    let close = reader_close.clone();
+                                    move |e: KeyboardEvent| {
+                                        if e.key() == Key::Escape {
+                                            e.stop_propagation();
+                                            if reader_fullscreen() {
+                                                reader_fullscreen.set(false);
+                                            } else {
+                                                close.call(());
+                                            }
+                                        } else if e.key() == Key::ArrowLeft {
+                                            e.stop_propagation();
+                                            go.call(reader_pg.saturating_sub(1).max(1));
+                                        } else if e.key() == Key::ArrowRight {
+                                            e.stop_propagation();
+                                            go.call((reader_pg + 1).min(reader_page_count));
+                                        }
+                                    }
+                                },
+                                div { class: "pdfcraft-reader-bar",
+                                    div { class: "pdfcraft-reader-title",
+                                        Icon { kind: IconKind::File, size: 15 }
+                                        span { class: "pdfcraft-reader-name", title: "{pdf_name}", "{pdf_name}" }
+                                        span { class: "pdfcraft-reader-badge", "PDF Reader" }
+                                    }
+                                    div { class: "pdfcraft-reader-controls",
+                                        button {
+                                            class: "pdfcraft-reader-btn",
+                                            r#type: "button",
+                                            title: "Previous page (Left arrow)",
+                                            aria_label: "Previous page",
+                                            disabled: page_rendering() || reader_pg <= 1,
+                                            onclick: {
+                                                let go = reader_go.clone();
+                                                move |_| go.call(reader_pg.saturating_sub(1).max(1))
+                                            },
+                                            Icon { kind: IconKind::ChevronLeft, size: 16 }
+                                        }
+                                        span { class: "pdfcraft-reader-count", "Page {reader_pg} / {reader_page_count}" }
+                                        button {
+                                            class: "pdfcraft-reader-btn",
+                                            r#type: "button",
+                                            title: "Next page (Right arrow)",
+                                            aria_label: "Next page",
+                                            disabled: page_rendering() || reader_pg >= reader_page_count,
+                                            onclick: {
+                                                let go = reader_go.clone();
+                                                move |_| go.call((reader_pg + 1).min(reader_page_count))
+                                            },
+                                            Icon { kind: IconKind::ChevronRight, size: 16 }
+                                        }
+                                        span { class: "pdfcraft-reader-divider" }
+                                        button {
+                                            class: "pdfcraft-reader-btn",
+                                            r#type: "button",
+                                            title: "Zoom out",
+                                            aria_label: "Zoom out",
+                                            disabled: reader_zoom() <= 0.75 || page_rendering(),
+                                            onclick: {
+                                                let zb = reader_zoom_by.clone();
+                                                move |_| zb.call(-0.25)
+                                            },
+                                            Icon { kind: IconKind::ZoomOut, size: 15 }
+                                        }
+                                        span { class: "pdfcraft-reader-zoom", "{reader_zoom_pct}%" }
+                                        button {
+                                            class: "pdfcraft-reader-btn",
+                                            r#type: "button",
+                                            title: "Zoom in",
+                                            aria_label: "Zoom in",
+                                            disabled: reader_zoom() >= 3.0 || page_rendering(),
+                                            onclick: {
+                                                let zb = reader_zoom_by.clone();
+                                                move |_| zb.call(0.25)
+                                            },
+                                            Icon { kind: IconKind::ZoomIn, size: 15 }
+                                        }
+                                        button {
+                                            class: "pdfcraft-reader-btn is-text",
+                                            r#type: "button",
+                                            title: "Fit page to width",
+                                            disabled: page_rendering(),
+                                            onclick: {
+                                                let go = reader_go.clone();
+                                                move |_| {
+                                                    reader_zoom.set(1.0);
+                                                    go.call(reader_pg);
+                                                }
+                                            },
+                                            "Fit"
+                                        }
+                                        button {
+                                            class: "pdfcraft-reader-btn is-accent",
+                                            r#type: "button",
+                                            title: if reader_fullscreen() { "Exit fullscreen" } else { "Enter fullscreen" },
+                                            aria_label: if reader_fullscreen() { "Exit fullscreen" } else { "Enter fullscreen" },
+                                            onclick: move |_| reader_fullscreen.set(!reader_fullscreen()),
+                                            Icon {
+                                                kind: if reader_fullscreen() { IconKind::Minimize } else { IconKind::Maximize },
+                                                size: 15
+                                            }
+                                        }
+                                        button {
+                                            class: "pdfcraft-reader-btn",
+                                            r#type: "button",
+                                            title: "Close reader",
+                                            aria_label: "Close reader",
+                                            onclick: {
+                                                let close = reader_close.clone();
+                                                move |_| close.call(())
+                                            },
+                                            Icon { kind: IconKind::Close, size: 16 }
+                                        }
+                                    }
                                 }
-                            } else {
-                                p { class: "status-text", "Loading PDF reader…" }
+                                div { class: "pdfcraft-reader-stage",
+                                    if page_rendering() && page_image.read().is_empty() {
+                                        div { class: "pdfcraft-reader-loading", "Rendering page {reader_pg}." }
+                                    } else if !page_image.read().is_empty() {
+                                        img {
+                                            class: "pdfcraft-reader-page",
+                                            src: "{page_image}",
+                                            alt: "Page {reader_pg}",
+                                            draggable: "false",
+                                            style: "width: {reader_page_px:.0}px;",
+                                        }
+                                    } else {
+                                        div { class: "pdfcraft-reader-loading", "No page preview available." }
+                                    }
+                                }
                             }
                         } else if view() == WorkbenchView::Security {
                             div { class: "acrobat-panel-scroll",
@@ -2633,27 +3023,64 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                             }
 
                             if right_panel() == RightPanel::Thumbnails {
-                                div { class: "acrobat-thumbs-list",
-                                    for idx in 1..=card_len.max(1) {
-                                        {
-                                            let is_cur = active_pg == idx;
-                                            let timg = thumbs.read().get(&idx).cloned();
-                                            let render_fn = render_active_page.clone();
-                                            rsx! {
-                                                button {
-                                                    key: "th-{idx}",
-                                                    class: if is_cur { "acrobat-thumb-btn active" } else { "acrobat-thumb-btn" },
-                                                    onclick: move |_| {
-                                                        current_page.set(idx);
-                                                        selected_idx.set(idx.saturating_sub(1));
-                                                        render_fn(idx, canvas_zoom());
-                                                    },
-                                                    if let Some(src) = timg {
-                                                        img { class: "acrobat-thumb-img", src: "{src}", alt: "P{idx}" }
-                                                    } else {
-                                                        div { class: "acrobat-thumb-placeholder", "Page {idx}" }
+                                {
+                                    let tz = thumb_zoom();
+                                    let cols = if tz >= 120 { 1 } else if tz <= 75 { 3 } else { 2 };
+                                    let page_labels: HashMap<usize, String> = inspect_info
+                                        .read()
+                                        .as_ref()
+                                        .map(|i| {
+                                            i.pages
+                                                .iter()
+                                                .filter(|p| !p.label.is_empty())
+                                                .map(|p| (p.page, p.label.clone()))
+                                                .collect()
+                                        })
+                                        .unwrap_or_default();
+                                    rsx! {
+                                        div { class: "pdfcraft-meta-kv", style: "padding: 6px 10px 2px;",
+                                            span { "Zoom" }
+                                            input {
+                                                r#type: "range",
+                                                min: "50",
+                                                max: "150",
+                                                step: "5",
+                                                value: "{tz}",
+                                                style: "flex:1;min-width:60px;",
+                                                oninput: move |e| {
+                                                    if let Ok(v) = e.value().parse::<i32>() {
+                                                        thumb_zoom.set(v.clamp(50, 150));
                                                     }
-                                                    span { class: "acrobat-thumb-num", "{idx}" }
+                                                },
+                                            }
+                                            strong { "{tz}%" }
+                                        }
+                                        div {
+                                            class: "acrobat-thumbs-list",
+                                            style: "grid-template-columns: repeat({cols}, minmax(0, 1fr));",
+                                            for idx in 1..=card_len.max(1) {
+                                                {
+                                                    let is_cur = active_pg == idx;
+                                                    let timg = thumbs.read().get(&idx).cloned();
+                                                    let lbl = page_labels.get(&idx).cloned().unwrap_or_else(|| idx.to_string());
+                                                    let render_fn = render_active_page.clone();
+                                                    rsx! {
+                                                        button {
+                                                            key: "th-{idx}",
+                                                            class: if is_cur { "acrobat-thumb-btn active" } else { "acrobat-thumb-btn" },
+                                                            onclick: move |_| {
+                                                                current_page.set(idx);
+                                                                selected_idx.set(idx.saturating_sub(1));
+                                                                render_fn(idx, canvas_zoom());
+                                                            },
+                                                            if let Some(src) = timg {
+                                                                img { class: "acrobat-thumb-img", src: "{src}", alt: "P{idx}" }
+                                                            } else {
+                                                                div { class: "acrobat-thumb-placeholder", "Page {lbl}" }
+                                                            }
+                                                            span { class: "acrobat-thumb-num", "{lbl}" }
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -2662,28 +3089,46 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                             } else if right_panel() == RightPanel::Bookmarks {
                                 {
                                     let toc = inspect_info.read().as_ref().map(|i| i.toc.clone()).unwrap_or_default();
+                                    let q = toc_filter.read().trim().to_lowercase();
                                     if toc.is_empty() {
                                         rsx! { p { class: "status-text", "No embedded PDF outline/bookmarks found in this file." } }
                                     } else {
+                                        let filtered: Vec<_> = toc
+                                            .into_iter()
+                                            .filter(|e| q.is_empty() || e.title.to_lowercase().contains(&q))
+                                            .collect();
                                         rsx! {
-                                            div { class: "pdfcraft-outline-list",
-                                                for (bi, entry) in toc.into_iter().enumerate() {
-                                                    {
-                                                        let render_fn = render_active_page.clone();
-                                                        let pg = entry.page;
-                                                        let pad = (entry.level.max(1) - 1) * 10;
-                                                        rsx! {
-                                                            button {
-                                                                key: "toc-{bi}",
-                                                                class: if active_pg == pg { "pdfcraft-outline-item active" } else { "pdfcraft-outline-item" },
-                                                                style: "padding-left: {8 + pad}px;",
-                                                                onclick: move |_| {
-                                                                    current_page.set(pg);
-                                                                    view.set(WorkbenchView::Canvas);
-                                                                    render_fn(pg, canvas_zoom());
-                                                                },
-                                                                span { "{entry.title}" }
-                                                                span { class: "pdfcraft-rot-chip", "P{pg}" }
+                                            div { style: "padding: 8px 10px 4px;",
+                                                input {
+                                                    class: "input-field",
+                                                    r#type: "search",
+                                                    placeholder: "Filter bookmarks…",
+                                                    value: "{toc_filter}",
+                                                    oninput: move |e| toc_filter.set(e.value()),
+                                                }
+                                            }
+                                            if filtered.is_empty() {
+                                                p { class: "status-text", "No bookmarks match \"{toc_filter}\"." }
+                                            } else {
+                                                div { class: "pdfcraft-outline-list",
+                                                    for (bi, entry) in filtered.into_iter().enumerate() {
+                                                        {
+                                                            let render_fn = render_active_page.clone();
+                                                            let pg = entry.page;
+                                                            let pad = (entry.level.max(1) - 1) * 10;
+                                                            rsx! {
+                                                                button {
+                                                                    key: "toc-{bi}",
+                                                                    class: if active_pg == pg { "pdfcraft-outline-item active" } else { "pdfcraft-outline-item" },
+                                                                    style: "padding-left: {8 + pad}px;",
+                                                                    onclick: move |_| {
+                                                                        current_page.set(pg);
+                                                                        view.set(WorkbenchView::Canvas);
+                                                                        render_fn(pg, canvas_zoom());
+                                                                    },
+                                                                    span { "{entry.title}" }
+                                                                    span { class: "pdfcraft-rot-chip", "P{pg}" }
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -2693,26 +3138,163 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                                     }
                                 }
                             } else if right_panel() == RightPanel::Layers {
-                                if markup_items.read().is_empty() {
-                                    p { class: "status-text", "Click Highlight, Sticky Note, Stamp, or Redact on the canvas to stage changes here." }
-                                } else {
-                                    div { class: "pdfcraft-outline-list",
-                                        for (idx, item) in markup_items.read().clone().into_iter().enumerate() {
-                                            div { key: "mk-{idx}", class: "pdfcraft-markup-row",
-                                                div { class: "pdfcraft-markup-meta",
-                                                    span { class: "format-chip", "P{item.page} · {item.kind}" }
-                                                    if !item.text.is_empty() {
-                                                        span { class: "pdfcraft-markup-txt", "{item.text}" }
+                                {
+                                    let doc_layers = inspect_info
+                                        .read()
+                                        .as_ref()
+                                        .map(|i| i.layers.clone())
+                                        .unwrap_or_default();
+                                    rsx! {
+                                        if !doc_layers.is_empty() {
+                                            div { class: "pdfcraft-inspector-box",
+                                                div { class: "pdfcraft-inspector-section", "PDF Layers (OCG)" }
+                                                div { class: "pdfcraft-inspector-list",
+                                                    for (li, lname) in doc_layers.into_iter().enumerate() {
+                                                        {
+                                                            let is_hidden = hidden_layers.read().iter().any(|x| x == &lname);
+                                                            let lname_toggle = lname.clone();
+                                                            let render_layer = render_active_page.clone();
+                                                            rsx! {
+                                                                label { key: "ocg-{li}", class: "pdfcraft-inspector-row", style: "cursor:pointer;",
+                                                                    span { style: "display:flex;align-items:center;gap:6px;min-width:0;",
+                                                                        input {
+                                                                            r#type: "checkbox",
+                                                                            checked: !is_hidden,
+                                                                            onchange: move |_| {
+                                                                                hidden_layers.with_mut(|list| {
+                                                                                    if let Some(pos) = list.iter().position(|x| x == &lname_toggle) {
+                                                                                        list.remove(pos);
+                                                                                    } else {
+                                                                                        list.push(lname_toggle.clone());
+                                                                                    }
+                                                                                });
+                                                                                render_layer(current_page().max(1), canvas_zoom());
+                                                                            },
+                                                                        }
+                                                                        strong { title: "{lname}", "{lname}" }
+                                                                    }
+                                                                    span {
+                                                                        class: if is_hidden { "pdfcraft-embed-badge warn" } else { "pdfcraft-embed-badge ok" },
+                                                                        if is_hidden { "Hidden" } else { "Shown" }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
+                                            }
+                                        }
+                                        if has_pdf {
+                                            div { style: "display:flex;gap:6px;padding:6px 10px 4px;",
                                                 button {
-                                                    class: "icon-button xs danger",
-                                                    onclick: move |_| {
-                                                        markup_items.with_mut(|l| {
-                                                            if idx < l.len() { l.remove(idx); }
-                                                        });
+                                                    class: "button secondary sm",
+                                                    style: "flex:1;",
+                                                    title: "Export comments & markups as XFDF XML",
+                                                    onclick: {
+                                                        let api_x = api.clone();
+                                                        let fname_x = pdf_name();
+                                                        let bytes_x = pdf_bytes.read().clone();
+                                                        let pwd_x = password();
+                                                        let mut ts = toast;
+                                                        move |_| {
+                                                            let api_c = api_x.clone();
+                                                            let fn_c = fname_x.clone();
+                                                            let by_c = bytes_x.clone();
+                                                            let pw_c = pwd_x.clone();
+                                                            spawn(async move {
+                                                                match api_c.pdf_xfdf_export(&fn_c, by_c, &pw_c).await {
+                                                                    Ok(res) if res.success => {
+                                                                        let xfdf_j = serde_json::to_string(&res.xfdf).unwrap_or_else(|_| "\"\"".into());
+                                                                        let out_n = serde_json::to_string(&format!("{}.xfdf", fn_c.trim_end_matches(".pdf"))).unwrap_or_else(|_| "\"annotations.xfdf\"".into());
+                                                                        let _ = document::eval(&format!(
+                                                                            "const url = URL.createObjectURL(new Blob([{xfdf_j}], {{type:'application/vnd.adobe.xfdf'}})); const a = document.createElement('a'); a.href=url; a.download={out_n}; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url), 10000);"
+                                                                        ));
+                                                                        ts.success(format!("Exported {} annotation(s) to XFDF", res.count));
+                                                                    }
+                                                                    Ok(res) => ts.error(res.error.unwrap_or_else(|| "XFDF export failed".into())),
+                                                                    Err(e) => ts.error(e),
+                                                                }
+                                                            });
+                                                        }
                                                     },
-                                                    Icon { kind: IconKind::Trash, size: 12 }
+                                                    Icon { kind: IconKind::Download, size: 12 }
+                                                    span { "Export XFDF" }
+                                                }
+                                                button {
+                                                    class: "button secondary sm",
+                                                    style: "flex:1;",
+                                                    title: "Import XFDF XML annotations into this PDF",
+                                                    onclick: {
+                                                        let api_i = api.clone();
+                                                        let sync_i = sync_saved_output.clone();
+                                                        let fname_i = pdf_name();
+                                                        let bytes_i = pdf_bytes.read().clone();
+                                                        let pwd_i = password();
+                                                        let out_i = output_name();
+                                                        let mut ts = toast;
+                                                        move |_| {
+                                                            let api_c = api_i.clone();
+                                                            let sync_c = sync_i.clone();
+                                                            let fn_c = fname_i.clone();
+                                                            let by_c = bytes_i.clone();
+                                                            let pw_c = pwd_i.clone();
+                                                            let on_c = if out_i.trim().is_empty() { "Annotated_XFDF".to_string() } else { out_i.clone() };
+                                                            spawn(async move {
+                                                                let mut ev = document::eval(
+                                                                    "const inp = document.createElement('input');
+                                                                     inp.type = 'file'; inp.accept = '.xfdf,.xml,text/xml';
+                                                                     inp.onchange = async () => {
+                                                                         const f = inp.files && inp.files[0];
+                                                                         if (!f) { dioxus.send(''); return; }
+                                                                         dioxus.send(await f.text());
+                                                                     };
+                                                                     inp.click();"
+                                                                );
+                                                                if let Ok(xml) = ev.recv::<String>().await {
+                                                                    if xml.trim().is_empty() {
+                                                                        return;
+                                                                    }
+                                                                    match api_c.pdf_xfdf_import(&fn_c, by_c, &xml, &on_c, &pw_c).await {
+                                                                        Ok(res) if res.success => {
+                                                                            ts.success(format!("Imported {} XFDF annotation(s)", res.imported));
+                                                                            if let Some(saved) = res.filename {
+                                                                                sync_c(saved);
+                                                                            }
+                                                                        }
+                                                                        Ok(res) => ts.error(res.error.unwrap_or_else(|| "XFDF import failed".into())),
+                                                                        Err(e) => ts.error(e),
+                                                                    }
+                                                                }
+                                                            });
+                                                        }
+                                                    },
+                                                    Icon { kind: IconKind::Upload, size: 12 }
+                                                    span { "Import XFDF" }
+                                                }
+                                            }
+                                        }
+                                        if markup_items.read().is_empty() {
+                                            p { class: "status-text", "Click Highlight, Sticky Note, Stamp, or Redact on the canvas to stage changes here." }
+                                        } else {
+                                            div { class: "pdfcraft-outline-list",
+                                                for (idx, item) in markup_items.read().clone().into_iter().enumerate() {
+                                                    div { key: "mk-{idx}", class: "pdfcraft-markup-row",
+                                                        div { class: "pdfcraft-markup-meta",
+                                                            span { class: "format-chip", "P{item.page} · {item.kind}" }
+                                                            if !item.text.is_empty() {
+                                                                span { class: "pdfcraft-markup-txt", "{item.text}" }
+                                                            }
+                                                        }
+                                                        button {
+                                                            class: "icon-button xs danger",
+                                                            onclick: move |_| {
+                                                                markup_items.with_mut(|l| {
+                                                                    if idx < l.len() { l.remove(idx); }
+                                                                });
+                                                            },
+                                                            Icon { kind: IconKind::Trash, size: 12 }
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -2758,17 +3340,36 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                                 }
                             } else if let Some(ref info) = *inspect_info.read() {
                                 div { class: "pdfcraft-inspector-box",
+                                    div { class: "pdfcraft-inspector-section", "Document" }
                                     div { class: "pdfcraft-meta-kv",
                                         span { "Pages" }
                                         strong { "{card_len} (orig {info.page_count})" }
                                     }
-                                    div { class: "pdfcraft-meta-kv",
-                                        span { "Security" }
-                                        strong { if info.encrypted { "Encrypted" } else { "Unlocked" } }
+                                    if !info.pdf_version.is_empty() {
+                                        div { class: "pdfcraft-meta-kv",
+                                            span { "PDF Version" }
+                                            strong { "PDF {info.pdf_version}" }
+                                        }
                                     }
                                     div { class: "pdfcraft-meta-kv",
                                         span { "Page Size" }
                                         strong { "{active_pg_dims.0 as i32} × {active_pg_dims.1 as i32} pt" }
+                                    }
+                                    div { class: "pdfcraft-meta-kv",
+                                        span { "Tagged PDF" }
+                                        strong { if info.tagged { "Yes" } else { "No" } }
+                                    }
+                                    div { class: "pdfcraft-meta-kv",
+                                        span { "Form Fields" }
+                                        strong { "{info.form_field_count}" }
+                                    }
+                                    div { class: "pdfcraft-meta-kv",
+                                        span { "Layers (OCG)" }
+                                        strong { "{info.layers.len()}" }
+                                    }
+                                    div { class: "pdfcraft-meta-kv",
+                                        span { "Attachments" }
+                                        strong { "{info.attachments.len()}" }
                                     }
                                     if !meta_title.read().trim().is_empty() {
                                         div { class: "pdfcraft-meta-kv",
@@ -2780,6 +3381,176 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                                         div { class: "pdfcraft-meta-kv",
                                             span { "Author" }
                                             strong { "{meta_author}" }
+                                        }
+                                    }
+                                    if !info.creator.trim().is_empty() {
+                                        div { class: "pdfcraft-meta-kv",
+                                            span { "Creator" }
+                                            strong { title: "{info.creator}", "{info.creator}" }
+                                        }
+                                    }
+                                    if !info.producer.trim().is_empty() {
+                                        div { class: "pdfcraft-meta-kv",
+                                            span { "Producer" }
+                                            strong { title: "{info.producer}", "{info.producer}" }
+                                        }
+                                    }
+
+                                    div { class: "pdfcraft-inspector-section", "Security & Permissions" }
+                                    div { class: "pdfcraft-meta-kv",
+                                        span { "Status" }
+                                        strong { if info.encrypted { "Encrypted" } else { "Unlocked" } }
+                                    }
+                                    if let Some(ref perms) = info.permissions {
+                                        div { class: "pdfcraft-perm-grid",
+                                            for (label, allowed) in [
+                                                ("Print", perms.print),
+                                                ("Print HQ", perms.print_hq),
+                                                ("Copy", perms.copy),
+                                                ("Modify", perms.modify),
+                                                ("Annotate", perms.annotate),
+                                                ("Fill Forms", perms.fill_forms),
+                                                ("Assemble", perms.assemble),
+                                                ("Accessibility", perms.accessibility),
+                                            ] {
+                                                div {
+                                                    key: "{label}",
+                                                    class: if allowed { "pdfcraft-perm-pill ok" } else { "pdfcraft-perm-pill denied" },
+                                                    span { if allowed { "✓" } else { "✕" } }
+                                                    span { "{label}" }
+                                                }
+                                            }
+                                        }
+                                        div { class: "pdfcraft-meta-kv",
+                                            span { "Open Password" }
+                                            strong { if perms.needs_password { "Required" } else { "None" } }
+                                        }
+                                    }
+
+                                    div { class: "pdfcraft-inspector-section",
+                                        "Fonts ({info.embedded_font_count}/{info.font_count} embedded)"
+                                    }
+                                    if info.fonts.is_empty() {
+                                        div { class: "pdfcraft-inspector-empty", "No font records detected." }
+                                    } else {
+                                        div { class: "pdfcraft-inspector-list",
+                                            for (fi, f) in info.fonts.iter().take(40).enumerate() {
+                                                div { key: "font-{fi}", class: "pdfcraft-inspector-row",
+                                                    div { class: "pdfcraft-inspector-row-main",
+                                                        strong { title: "{f.name}", "{f.name}" }
+                                                        span { class: "pdfcraft-inspector-sub",
+                                                            if f.subset { "{f.font_type} · Subset" } else { "{f.font_type}" }
+                                                        }
+                                                    }
+                                                    span {
+                                                        class: if f.embedded { "pdfcraft-embed-badge ok" } else { "pdfcraft-embed-badge warn" },
+                                                        if f.embedded { "Embedded" } else { "System" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if !info.layers.is_empty() {
+                                        div { class: "pdfcraft-inspector-section", "Layers ({info.layers.len()})" }
+                                        div { class: "pdfcraft-inspector-list",
+                                            for (li, lname) in info.layers.iter().enumerate() {
+                                                div { key: "layer-{li}", class: "pdfcraft-inspector-row",
+                                                    strong { title: "{lname}", "{lname}" }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if !info.attachments.is_empty() {
+                                        div { class: "pdfcraft-inspector-section", "Attachments ({info.attachments.len()})" }
+                                        div { class: "pdfcraft-inspector-list",
+                                            for (ai, att) in info.attachments.iter().enumerate() {
+                                                {
+                                                    let att_open_name = att.name.clone();
+                                                    let att_save_name = att.name.clone();
+                                                    let api_open = api.clone();
+                                                    let api_save = api.clone();
+                                                    let fname_open = pdf_name();
+                                                    let fname_save = pdf_name();
+                                                    let bytes_open = pdf_bytes.read().clone();
+                                                    let bytes_save = pdf_bytes.read().clone();
+                                                    let pwd_open = password();
+                                                    let pwd_save = password();
+                                                    let toast_open = toast;
+                                                    let toast_save = toast;
+                                                    rsx! {
+                                                        div { key: "att-{ai}", class: "pdfcraft-inspector-row",
+                                                            div { class: "pdfcraft-inspector-row-main",
+                                                                strong { title: "{att.name}", "{att.name}" }
+                                                                span { class: "pdfcraft-inspector-sub",
+                                                                    if att.size >= 1024 {
+                                                                        "{att.size / 1024} KB"
+                                                                    } else {
+                                                                        "{att.size} B"
+                                                                    }
+                                                                }
+                                                            }
+                                                            div { style: "display:flex;gap:4px;flex-shrink:0;",
+                                                                button {
+                                                                    class: "icon-button xs",
+                                                                    title: "Open attachment in new tab",
+                                                                    onclick: move |_| {
+                                                                        let api_c = api_open.clone();
+                                                                        let fn_c = fname_open.clone();
+                                                                        let by_c = bytes_open.clone();
+                                                                        let an_c = att_open_name.clone();
+                                                                        let pw_c = pwd_open.clone();
+                                                                        let mut ts = toast_open;
+                                                                        spawn(async move {
+                                                                            match api_c.pdf_extract_attachment(&fn_c, by_c, &an_c, &pw_c).await {
+                                                                                Ok(res) if res.success && !res.data_b64.is_empty() => {
+                                                                                    let b64_j = serde_json::to_string(&res.data_b64).unwrap_or_else(|_| "\"\"".into());
+                                                                                    let mime_j = serde_json::to_string(&res.mime).unwrap_or_else(|_| "\"application/octet-stream\"".into());
+                                                                                    let _ = document::eval(&format!(
+                                                                                        "const bin = atob({b64_j}); const arr = new Uint8Array(bin.length); for (let i=0;i<bin.length;i++) arr[i]=bin.charCodeAt(i); const url = URL.createObjectURL(new Blob([arr], {{type:{mime_j}}})); window.open(url, '_blank', 'noopener'); setTimeout(()=>URL.revokeObjectURL(url), 60000);"
+                                                                                    ));
+                                                                                }
+                                                                                Ok(res) => ts.error(res.error.unwrap_or_else(|| "Failed to open attachment".into())),
+                                                                                Err(e) => ts.error(e),
+                                                                            }
+                                                                        });
+                                                                    },
+                                                                    Icon { kind: IconKind::ArrowUpRight, size: 12 }
+                                                                }
+                                                                button {
+                                                                    class: "icon-button xs",
+                                                                    title: "Extract / download attachment",
+                                                                    onclick: move |_| {
+                                                                        let api_c = api_save.clone();
+                                                                        let fn_c = fname_save.clone();
+                                                                        let by_c = bytes_save.clone();
+                                                                        let an_c = att_save_name.clone();
+                                                                        let pw_c = pwd_save.clone();
+                                                                        let mut ts = toast_save;
+                                                                        spawn(async move {
+                                                                            match api_c.pdf_extract_attachment(&fn_c, by_c, &an_c, &pw_c).await {
+                                                                                Ok(res) if res.success && !res.data_b64.is_empty() => {
+                                                                                    let b64_j = serde_json::to_string(&res.data_b64).unwrap_or_else(|_| "\"\"".into());
+                                                                                    let mime_j = serde_json::to_string(&res.mime).unwrap_or_else(|_| "\"application/octet-stream\"".into());
+                                                                                    let name_j = serde_json::to_string(&res.name).unwrap_or_else(|_| "\"attachment\"".into());
+                                                                                    let _ = document::eval(&format!(
+                                                                                        "const bin = atob({b64_j}); const arr = new Uint8Array(bin.length); for (let i=0;i<bin.length;i++) arr[i]=bin.charCodeAt(i); const url = URL.createObjectURL(new Blob([arr], {{type:{mime_j}}})); const a = document.createElement('a'); a.href = url; a.download = {name_j}; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url), 10000);"
+                                                                                    ));
+                                                                                    ts.success(format!("Extracted {}", res.name));
+                                                                                }
+                                                                                Ok(res) => ts.error(res.error.unwrap_or_else(|| "Failed to extract attachment".into())),
+                                                                                Err(e) => ts.error(e),
+                                                                            }
+                                                                        });
+                                                                    },
+                                                                    Icon { kind: IconKind::Download, size: 12 }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -2850,6 +3621,22 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                                 title: "Rotate Canvas +90°",
                                 onclick: move |_| canvas_rotate.set((canvas_rotate() + 90) % 360),
                                 Icon { kind: IconKind::Rotate, size: 14 }
+                            }
+                            button {
+                                class: if read_layout() != ReadLayout::Single { "acrobat-strip-btn active" } else { "acrobat-strip-btn" },
+                                style: "font-size: 10px; font-weight: 700;",
+                                title: "Reading layout: Single (1P) / Two-Up Facing (2P) / Continuous (All)",
+                                onclick: {
+                                    let render_fn = render_active_page.clone();
+                                    move |_| {
+                                        let nxt = read_layout().next();
+                                        read_layout.set(nxt);
+                                        if nxt == ReadLayout::TwoUp {
+                                            render_fn(active_pg, canvas_zoom());
+                                        }
+                                    }
+                                },
+                                "{read_layout().short_label()}"
                             }
                             button {
                                 class: if canvas_fit_width() { "acrobat-strip-btn active" } else { "acrobat-strip-btn" },

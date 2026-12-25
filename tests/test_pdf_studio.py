@@ -366,3 +366,368 @@ class PdfStudioEndpointTests(unittest.TestCase):
         self.assertTrue(r_pipe.json()["success"])
         self.assertEqual(len(r_pipe.json()["steps_applied"]), 4)
         self.created_files.append(r_pipe.json()["filename"])
+
+    def test_encrypted_metadata_edit_preserves_encryption(self) -> None:
+        img = _sample_image_bytes("SECRET PAGE")
+        r_scan = self.client.post(
+            "/api/pdf/images-to-pdf",
+            files=[("files", ("scan.png", img, "image/png"))],
+            data={"output_name": "_ut_enc_scan"},
+        )
+        self.assertTrue(r_scan.json()["success"])
+        self.created_files.append(r_scan.json()["filename"])
+        clear_bytes = (CONVERT_DIR / r_scan.json()["filename"]).read_bytes()
+
+        r_lock = self.client.post(
+            "/api/pdf/security-meta",
+            files={"file": ("scan.pdf", clear_bytes, "application/pdf")},
+            data={"title": "Locked Title", "new_password": "lock-pass", "output_name": "_ut_enc_locked"},
+        )
+        self.assertTrue(r_lock.json()["success"])
+        self.created_files.append(r_lock.json()["filename"])
+        locked_bytes = (CONVERT_DIR / r_lock.json()["filename"]).read_bytes()
+
+        # Metadata-only edit with current password must not silently strip encryption.
+        r_edit = self.client.post(
+            "/api/pdf/security-meta",
+            files={"file": ("locked.pdf", locked_bytes, "application/pdf")},
+            data={"title": "Edited Title", "current_password": "lock-pass", "output_name": "_ut_enc_edited"},
+        )
+        self.assertTrue(r_edit.json()["success"])
+        self.created_files.append(r_edit.json()["filename"])
+        edited_bytes = (CONVERT_DIR / r_edit.json()["filename"]).read_bytes()
+
+        r_locked = self.client.post(
+            "/api/pdf/inspect",
+            files={"file": ("edited.pdf", edited_bytes, "application/pdf")},
+        )
+        self.assertTrue(r_locked.json()["encrypted"])
+        self.assertEqual(r_locked.json()["page_count"], 0)
+
+        r_unlocked = self.client.post(
+            "/api/pdf/inspect",
+            files={"file": ("edited.pdf", edited_bytes, "application/pdf")},
+            data={"password": "lock-pass"},
+        )
+        self.assertTrue(r_unlocked.json()["encrypted"])
+        self.assertEqual(r_unlocked.json()["page_count"], 1)
+        self.assertEqual(r_unlocked.json()["title"], "Edited Title")
+
+        r_audit = self.client.post(
+            "/api/pdf/standards",
+            files={"file": ("edited.pdf", edited_bytes, "application/pdf")},
+            data={"fix_issues": "false", "password": "lock-pass"},
+        )
+        self.assertTrue(r_audit.json()["success"])
+        self.assertFalse(r_audit.json()["before"]["encryption_free"])
+
+        r_remove = self.client.post(
+            "/api/pdf/security-meta",
+            files={"file": ("edited.pdf", edited_bytes, "application/pdf")},
+            data={"current_password": "lock-pass", "remove_password": "true", "output_name": "_ut_enc_unlocked"},
+        )
+        self.assertTrue(r_remove.json()["success"])
+        self.created_files.append(r_remove.json()["filename"])
+        unlocked_bytes = (CONVERT_DIR / r_remove.json()["filename"]).read_bytes()
+        self.assertFalse(PdfReader(io.BytesIO(unlocked_bytes)).is_encrypted)
+
+    def test_certificate_signing_preserves_catalog_and_prior_signatures(self) -> None:
+        import pymupdf
+
+        img = _sample_image_bytes("SIGNED PAGE")
+        r_scan = self.client.post(
+            "/api/pdf/images-to-pdf",
+            files=[("files", ("scan.png", img, "image/png"))],
+            data={"output_name": "_ut_sign_scan"},
+        )
+        self.assertTrue(r_scan.json()["success"])
+        self.created_files.append(r_scan.json()["filename"])
+        scan_bytes = (CONVERT_DIR / r_scan.json()["filename"]).read_bytes()
+
+        doc = pymupdf.open(stream=scan_bytes, filetype="pdf")
+        doc.set_metadata({"title": "Keep Title", "author": "Keep Author", "subject": "Keep Subject"})
+        doc.set_toc([[1, "Chapter One", 1]])
+        widget = pymupdf.Widget()
+        widget.field_name = "existing_field"
+        widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+        widget.rect = pymupdf.Rect(50, 50, 200, 80)
+        widget.field_value = "hello"
+        doc.load_page(0).add_widget(widget)
+        fixture_bytes = doc.tobytes(garbage=3, deflate=True)
+        doc.close()
+
+        r_sign1 = self.client.post(
+            "/api/pdf/cert/sign",
+            files={"file": ("fixture.pdf", fixture_bytes, "application/pdf")},
+            data={"signer_name": "Signer One", "reason": "First", "output_name": "_ut_sign_1"},
+        )
+        self.assertTrue(r_sign1.json()["success"])
+        self.created_files.append(r_sign1.json()["filename"])
+        signed1 = (CONVERT_DIR / r_sign1.json()["filename"]).read_bytes()
+
+        r_sign2 = self.client.post(
+            "/api/pdf/cert/sign",
+            files={"file": ("signed1.pdf", signed1, "application/pdf")},
+            data={"signer_name": "Signer Two", "reason": "Second", "output_name": "_ut_sign_2"},
+        )
+        self.assertTrue(r_sign2.json()["success"])
+        self.created_files.append(r_sign2.json()["filename"])
+        signed2 = (CONVERT_DIR / r_sign2.json()["filename"]).read_bytes()
+        self.assertTrue(signed2.startswith(signed1), "second signature must append incrementally")
+
+        r_insp = self.client.post(
+            "/api/pdf/inspect",
+            files={"file": ("signed2.pdf", signed2, "application/pdf")},
+        )
+        self.assertEqual(r_insp.json()["title"], "Keep Title")
+        self.assertEqual([t["title"] for t in r_insp.json()["toc"]], ["Chapter One"])
+
+        r_forms = self.client.post(
+            "/api/pdf/forms/inspect",
+            files={"file": ("signed2.pdf", signed2, "application/pdf")},
+        )
+        self.assertIn("existing_field", [f["name"] for f in r_forms.json()["fields"]])
+
+        r_sigs = self.client.post(
+            "/api/pdf/cert/inspect",
+            files={"file": ("signed2.pdf", signed2, "application/pdf")},
+        )
+        self.assertEqual(r_sigs.json()["count"], 2)
+        self.assertEqual(
+            [(s["signer"], s["intact"]) for s in r_sigs.json()["signatures"]],
+            [("Signer One", True), ("Signer Two", True)],
+        )
+
+    def test_inspect_full_properties(self):
+        import pymupdf
+
+        doc = pymupdf.open()
+        page = doc.new_page(width=400, height=600)
+        page.insert_text((40, 80), "Inspector properties test", fontsize=12)
+        doc.set_metadata({"title": "Prop Doc", "author": "QA", "creator": "FastMojoTest", "producer": "PyMuPDF"})
+        widget = pymupdf.Widget()
+        widget.field_name = "user_name"
+        widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+        widget.rect = pymupdf.Rect(40, 120, 200, 150)
+        widget.field_value = "Ada"
+        page.add_widget(widget)
+        doc.embfile_add("notes.txt", b"hello attachment")
+        doc.add_ocg("Markup Layer")
+        raw = doc.tobytes(garbage=3, deflate=True)
+        doc.close()
+
+        r = self.client.post(
+            "/api/pdf/inspect",
+            files={"file": ("props.pdf", raw, "application/pdf")},
+        )
+        self.assertEqual(r.status_code, 200)
+        data = r.json()
+        self.assertTrue(data["success"])
+        self.assertTrue(data["pdf_version"].startswith("1."))
+        self.assertEqual(data["creator"], "FastMojoTest")
+        self.assertGreaterEqual(data["font_count"], 1)
+        self.assertEqual(data["form_field_count"], 1)
+        self.assertIn("Markup Layer", data["layers"])
+        self.assertEqual([a["name"] for a in data["attachments"]], ["notes.txt"])
+        self.assertEqual(data["attachments"][0]["size"], len(b"hello attachment"))
+        self.assertTrue(data["permissions"]["print"])
+        self.assertFalse(data["permissions"]["needs_password"])
+        self.assertIn("label", data["pages"][0])
+
+    def test_ocg_layer_toggle_and_attachment_extract(self):
+        import base64
+        import json as _json
+        import pymupdf
+
+        doc = pymupdf.open()
+        page = doc.new_page(width=300, height=300)
+        ocg = doc.add_ocg("SecretLayer", on=True)
+        shape = page.new_shape()
+        shape.draw_rect(pymupdf.Rect(40, 40, 260, 260))
+        shape.finish(color=(1, 0, 0), fill=(1, 0, 0), oc=ocg)
+        shape.commit()
+        payload = b"embedded file contents 123"
+        doc.embfile_add("data.txt", payload)
+        raw = doc.tobytes(garbage=3, deflate=True)
+        doc.close()
+
+        # Render with layer shown vs hidden — PNG bytes must differ
+        r_on = self.client.post(
+            "/api/pdf/render-page",
+            files={"file": ("layers.pdf", raw, "application/pdf")},
+            data={"page_num": "1", "zoom": "1.0", "hidden_layers_json": "[]"},
+        )
+        r_off = self.client.post(
+            "/api/pdf/render-page",
+            files={"file": ("layers.pdf", raw, "application/pdf")},
+            data={"page_num": "1", "zoom": "1.0", "hidden_layers_json": _json.dumps(["SecretLayer"])},
+        )
+        self.assertTrue(r_on.json()["success"])
+        self.assertTrue(r_off.json()["success"])
+        self.assertNotEqual(r_on.json()["image"], r_off.json()["image"])
+
+        # Extract embedded attachment
+        r_ext = self.client.post(
+            "/api/pdf/attachment/extract",
+            files={"file": ("layers.pdf", raw, "application/pdf")},
+            data={"name": "data.txt"},
+        )
+        self.assertTrue(r_ext.json()["success"])
+        self.assertEqual(r_ext.json()["name"], "data.txt")
+        self.assertEqual(base64.b64decode(r_ext.json()["data_b64"]), payload)
+
+    def test_lossless_merge_preserves_bookmarks_forms_attachments(self):
+        import pymupdf
+
+        # Build source A: 2 pages, bookmark on p2, form widget, attachment
+        a = pymupdf.open()
+        p1 = a.new_page(width=300, height=400)
+        p1.insert_text((40, 60), "Doc A Page 1")
+        w = pymupdf.Widget()
+        w.field_name = "field_a"
+        w.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+        w.rect = pymupdf.Rect(40, 100, 180, 125)
+        w.field_value = "alpha"
+        p1.add_widget(w)
+        p2 = a.new_page(width=300, height=400)
+        p2.insert_text((40, 60), "Doc A Page 2")
+        a.set_toc([[1, "Section A2", 2]])
+        a.embfile_add("a_note.txt", b"from A")
+        raw_a = a.tobytes(garbage=3, deflate=True)
+        a.close()
+
+        # Build source B: 1 page, bookmark on p1, attachment with same name (collision test)
+        b = pymupdf.open()
+        bp1 = b.new_page(width=300, height=400)
+        bp1.insert_text((40, 60), "Doc B Page 1")
+        b.set_toc([[1, "Section B1", 1]])
+        b.embfile_add("a_note.txt", b"from B")
+        raw_b = b.tobytes(garbage=3, deflate=True)
+        b.close()
+
+        r = self.client.post(
+            "/api/pdf/merge",
+            files=[
+                ("files", ("part_one.pdf", raw_a, "application/pdf")),
+                ("files", ("part_two.pdf", raw_b, "application/pdf")),
+            ],
+            data={"output_name": "_ut_lossless_merged"},
+        )
+        self.assertEqual(r.status_code, 200)
+        data = r.json()
+        self.assertTrue(data["success"])
+        self.assertEqual(data["pages"], 3)
+        self.assertEqual(data["bookmarks_preserved"], 2)
+        self.assertEqual(data["attachments_preserved"], 2)
+        self.created_files.append(data["filename"])
+
+        merged_bytes = (CONVERT_DIR / data["filename"]).read_bytes()
+        r_insp = self.client.post(
+            "/api/pdf/inspect",
+            files={"file": ("merged.pdf", merged_bytes, "application/pdf")},
+        )
+        insp = r_insp.json()
+        toc = [(t["level"], t["title"], t["page"]) for t in insp["toc"]]
+        self.assertEqual(
+            toc,
+            [
+                (1, "part_one", 1),
+                (2, "Section A2", 2),
+                (1, "part_two", 3),
+                (2, "Section B1", 3),
+            ],
+        )
+        self.assertEqual(insp["form_field_count"], 1)
+        self.assertEqual(len(insp["attachments"]), 2)
+        self.assertEqual(list(CONVERT_DIR.glob("*.pdf.tmp")), [])
+
+    def test_xfdf_export_and_import_roundtrip(self):
+        import xml.etree.ElementTree as ET
+        import pymupdf
+
+        src = pymupdf.open()
+        p = src.new_page(width=400, height=500)
+        p.insert_text((40, 80), "Review target line")
+        annot = p.add_text_annot((60, 120), "Needs typo fix")
+        annot.set_info(title="Reviewer", content="Needs typo fix")
+        annot.update()
+        src_bytes = src.tobytes(garbage=3, deflate=True)
+        src.close()
+
+        r_exp = self.client.post(
+            "/api/pdf/xfdf/export",
+            files={"file": ("review.pdf", src_bytes, "application/pdf")},
+        )
+        self.assertEqual(r_exp.status_code, 200)
+        exp = r_exp.json()
+        self.assertTrue(exp["success"])
+        self.assertEqual(exp["count"], 1)
+        self.assertIn("Needs typo fix", exp["xfdf"])
+        ET.fromstring(exp["xfdf"])  # Must be valid XML
+
+        # Import exported XFDF into a clean PDF
+        blank = pymupdf.open()
+        blank.new_page(width=400, height=500)
+        blank_bytes = blank.tobytes()
+        blank.close()
+
+        r_imp = self.client.post(
+            "/api/pdf/xfdf/import",
+            files={"file": ("blank.pdf", blank_bytes, "application/pdf")},
+            data={"xfdf_xml": exp["xfdf"], "output_name": "_ut_xfdf_imported"},
+        )
+        self.assertEqual(r_imp.status_code, 200)
+        imp = r_imp.json()
+        self.assertTrue(imp["success"])
+        self.assertEqual(imp["imported"], 1)
+        self.created_files.append(imp["filename"])
+
+        # Re-export to confirm comment survived roundtrip
+        imported_bytes = (CONVERT_DIR / imp["filename"]).read_bytes()
+        r_check = self.client.post(
+            "/api/pdf/xfdf/export",
+            files={"file": ("imp.pdf", imported_bytes, "application/pdf")},
+        )
+        self.assertEqual(r_check.json()["count"], 1)
+        self.assertIn("Needs typo fix", r_check.json()["xfdf"])
+
+    def test_ocr_pre_cleanup_and_suspect_scoring(self):
+        from PIL import Image
+        from backend.services.pdf_studio import _flag_ocr_suspect_words, _preprocess_ocr_image
+
+        noisy = Image.new("RGB", (120, 60), color=(210, 210, 210))
+        cleaned = _preprocess_ocr_image(noisy, auto_rotate=True, denoise=True, binarize=True)
+        self.assertEqual(cleaned.size, (120, 60))
+        unique_vals = set(cleaned.convert("L").getdata())
+        self.assertTrue(unique_vals.issubset({0, 255}))
+
+        words = _flag_ocr_suspect_words("Invoice total 420 lO0k @@bad")
+        suspects = [w["text"] for w in words if w["suspect"]]
+        self.assertIn("lO0k", suspects)
+        self.assertIn("@@bad", suspects)
+        self.assertNotIn("Invoice", suspects)
+
+    def test_preflight_a11y_and_xfa_audit(self):
+        import pymupdf
+
+        doc = pymupdf.open()
+        p1 = doc.new_page(width=400, height=600)
+        p1.insert_text((40, 80), "Preflight check text")
+        doc.new_page(width=600, height=400)  # Mixed landscape orientation
+        raw = doc.tobytes(garbage=3, deflate=True)
+        doc.close()
+
+        r = self.client.post(
+            "/api/pdf/preflight",
+            files={"file": ("check.pdf", raw, "application/pdf")},
+        )
+        self.assertEqual(r.status_code, 200)
+        data = r.json()
+        self.assertTrue(data["success"])
+        self.assertEqual(data["page_count"], 2)
+        self.assertFalse(data["a11y"]["tagged"])
+        self.assertTrue(data["preflight"]["mixed_orientations"])
+        self.assertFalse(data["xfa"]["detected"])
+        categories = {i["category"] for i in data["issues"]}
+        self.assertIn("a11y", categories)
+        self.assertIn("print", categories)

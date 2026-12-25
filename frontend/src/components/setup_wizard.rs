@@ -6,6 +6,7 @@ use crate::app::{BackendHealthState, SetupWizardState};
 use crate::components::blueprint::{BlueprintGraphic, BlueprintKind};
 use crate::components::icons::{Icon, IconKind};
 use crate::components::toast::use_toast;
+use crate::path_display::{friendly_storage_path, raw_storage_input};
 
 #[component]
 pub fn SetupWizardModal() -> Element {
@@ -133,8 +134,11 @@ pub fn SetupWizardModal() -> Element {
                                 input {
                                     id: "setup-workspace-root",
                                     class: "input",
-                                    value: "{root_dir}",
-                                    oninput: move |e| root_dir.set(e.value()),
+                                    value: "{friendly_storage_path(&root_dir())}",
+                                    oninput: move |e| {
+                                        let raw = raw_storage_input(&e.value(), &root_dir());
+                                        root_dir.set(raw);
+                                    },
                                     placeholder: "e.g. C:\\Users\\You\\FastMojoData",
                                 }
                                 button {
@@ -166,15 +170,15 @@ pub fn SetupWizardModal() -> Element {
                         div { class: "setup-preview-paths",
                             div { class: "storage-row",
                                 span { "Uploads" }
-                                code { "{resolved_uploads}" }
+                                code { "{friendly_storage_path(&resolved_uploads)}" }
                             }
                             div { class: "storage-row",
                                 span { "Converted" }
-                                code { "{resolved_converted}" }
+                                code { "{friendly_storage_path(&resolved_converted)}" }
                             }
                             div { class: "storage-row",
                                 span { "Vault" }
-                                code { "{resolved_vault}" }
+                                code { "{friendly_storage_path(&resolved_vault)}" }
                             }
                         }
 
@@ -191,15 +195,36 @@ pub fn SetupWizardModal() -> Element {
                             div { class: "setup-custom-subgrid",
                                 div {
                                     label { class: "label", "Uploads Folder" }
-                                    input { class: "input", value: "{uploads_dir}", oninput: move |e| uploads_dir.set(e.value()) }
+                                    input {
+                                        class: "input",
+                                        value: "{friendly_storage_path(&uploads_dir())}",
+                                        oninput: move |e| {
+                                            let raw = raw_storage_input(&e.value(), &uploads_dir());
+                                            uploads_dir.set(raw);
+                                        },
+                                    }
                                 }
                                 div {
                                     label { class: "label", "Converted Folder" }
-                                    input { class: "input", value: "{converted_dir}", oninput: move |e| converted_dir.set(e.value()) }
+                                    input {
+                                        class: "input",
+                                        value: "{friendly_storage_path(&converted_dir())}",
+                                        oninput: move |e| {
+                                            let raw = raw_storage_input(&e.value(), &converted_dir());
+                                            converted_dir.set(raw);
+                                        },
+                                    }
                                 }
                                 div {
                                     label { class: "label", "Vault Folder" }
-                                    input { class: "input", value: "{vault_dir}", oninput: move |e| vault_dir.set(e.value()) }
+                                    input {
+                                        class: "input",
+                                        value: "{friendly_storage_path(&vault_dir())}",
+                                        oninput: move |e| {
+                                            let raw = raw_storage_input(&e.value(), &vault_dir());
+                                            vault_dir.set(raw);
+                                        },
+                                    }
                                 }
                             }
                         }
@@ -285,19 +310,19 @@ pub fn SetupWizardModal() -> Element {
                         div { class: "setup-preview-paths",
                             div { class: "storage-row",
                                 span { "Workspace Root" }
-                                code { "{clean_root}" }
+                                code { "{friendly_storage_path(&clean_root)}" }
                             }
                             div { class: "storage-row",
                                 span { "Uploads" }
-                                code { "{resolved_uploads}" }
+                                code { "{friendly_storage_path(&resolved_uploads)}" }
                             }
                             div { class: "storage-row",
                                 span { "Converted" }
-                                code { "{resolved_converted}" }
+                                code { "{friendly_storage_path(&resolved_converted)}" }
                             }
                             div { class: "storage-row",
                                 span { "Vault" }
-                                code { "{resolved_vault}" }
+                                code { "{friendly_storage_path(&resolved_vault)}" }
                             }
                             div { class: "storage-row",
                                 span { "Auto-Create Folders" }

@@ -47,6 +47,18 @@ Target visual layout: **Adobe Acrobat Studio Chrome** (Darkroom Document Canvas,
 - [x] **One-Click Guided PDF Pipelines (`WorkbenchView::Guided`)**: Chain stamp, page numbers, PDF/A cleanup, compress, and AES-256 encryption into reusable actions.
 - [x] **Headless CLI & Local Automation Schema**: Expose `backend/services/pdf_studio.py` subcommands via `python -m backend.pdf_cli` (`schema`, `inspect`, `compress`, `merge`, `split`, `standards`, `ocr`, `guided-pipeline`, `batch`).
 
+### Newly Identified Gaps vs. `storytold/pdfcraft` (`24k★`, 36 crates)
+- [x] **Incremental / Atomic Save & Crash Recovery Autosave**: Preserve original bytes on save, temp-file atomic swap, dirty-tab indicator dot, 1-minute autosave & recovery prompt (keeping encrypted PDFs encrypted on disk).
+- [x] **Reading Layouts & Deep Navigation**: Single / Two-Up Facing / Continuous layout toggle (`1P` / `2P` / `All`), bookmark title search, PDF page labels (`i, ii, 1, 2…`), and thumbnail zoom slider (`50–150%`).
+- [x] **Optional Content Layers (OCG)**: Toggle PDF layers on/off with live page re-render.
+- [x] **Embedded File Attachments**: List, open, and extract embedded attachments inside PDFs.
+- [x] **Threaded Comments & XFDF**: Reply threads on annotations, restyle/delete, and XFDF annotation import/export.
+- [x] **Full Document Properties Inspector**: Embedded font list + embedding status, PDF version, tags, fields, layers, attachments, and granular permission matrix (user vs owner password).
+- [x] **OCR Pre-Cleanup & Confidence Verify UI**: Auto-rotate/deskew/denoise/binarize before OCR, confidence-colored word boxes, suspect navigation, and manual correction before committing searchable PDF.
+- [x] **Lossless Combine / Extract / Split Preservation**: Nest per-file source bookmarks under merged parent bookmarks, rewire internal links/destinations, and preserve interactive forms, layers, and attachments.
+- [x] **Named Undo/Redo History**: Human-readable step labels (e.g. `Undo Rotate pages`) and undo persisting across saves.
+- [x] **Specialized Print/Compliance Crates (`a11y`, `preflight`, `print`, `xfa`)**: Accessibility tag/lang/title audit, print preflight (unembedded fonts, low-DPI images, mixed orientations), and XFA form detection via `/api/pdf/preflight`.
+
 ---
 
 ## 3. Verification Status

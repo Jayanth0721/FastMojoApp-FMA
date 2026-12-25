@@ -7,6 +7,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional
 
+from backend.config import CONVERT_DIR, safe_resolve
 from backend.services.converter import convert_uploaded_document
 
 _EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="fastmojo-job")
@@ -57,6 +58,18 @@ def _run_convert_worker(
                 job["progress"] = 100
                 job["stage"] = "Failed"
                 job["error"] = str(exc)
+        return
+
+    with _LOCK:
+        job = _JOBS.get(job_id)
+        was_cancelled = not job or job["status"] == "cancelled"
+    if was_cancelled:
+        out_name = result.get("filename") if result.get("success") else None
+        if out_name:
+            try:
+                safe_resolve(CONVERT_DIR, str(out_name)).unlink(missing_ok=True)
+            except Exception:
+                pass
         return
 
     with _LOCK:

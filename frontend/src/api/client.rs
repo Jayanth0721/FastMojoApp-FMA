@@ -1193,13 +1193,68 @@ impl ApiClient {
         page_num: usize,
         zoom: f64,
         password: &str,
+        hidden_layers: &[String],
     ) -> Result<PdfRenderPageResponse, String> {
+        let hidden_json = serde_json::to_string(hidden_layers).unwrap_or_else(|_| "[]".to_string());
         self.post_multipart(
             "/api/pdf/render-page",
             vec![("file", filename.to_string(), bytes)],
             vec![
                 ("page_num", page_num.to_string()),
                 ("zoom", format!("{zoom:.2}")),
+                ("password", password.to_string()),
+                ("hidden_layers_json", hidden_json),
+            ],
+        )
+        .await
+    }
+
+    pub async fn pdf_extract_attachment(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+        attachment_name: &str,
+        password: &str,
+    ) -> Result<PdfAttachmentExtractResponse, String> {
+        self.post_multipart(
+            "/api/pdf/attachment/extract",
+            vec![("file", filename.to_string(), bytes)],
+            vec![
+                ("name", attachment_name.to_string()),
+                ("password", password.to_string()),
+            ],
+        )
+        .await
+    }
+
+    pub async fn pdf_xfdf_export(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+        password: &str,
+    ) -> Result<PdfXfdfExportResponse, String> {
+        self.post_multipart(
+            "/api/pdf/xfdf/export",
+            vec![("file", filename.to_string(), bytes)],
+            vec![("password", password.to_string())],
+        )
+        .await
+    }
+
+    pub async fn pdf_xfdf_import(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+        xfdf_xml: &str,
+        output_name: &str,
+        password: &str,
+    ) -> Result<PdfXfdfImportResponse, String> {
+        self.post_multipart(
+            "/api/pdf/xfdf/import",
+            vec![("file", filename.to_string(), bytes)],
+            vec![
+                ("xfdf_xml", xfdf_xml.to_string()),
+                ("output_name", output_name.to_string()),
                 ("password", password.to_string()),
             ],
         )

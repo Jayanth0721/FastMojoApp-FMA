@@ -18,6 +18,7 @@ use crate::components::fs_pane::{
 use crate::components::fs_quick_look::FsQuickLook;
 use crate::components::icons::{Icon, IconKind};
 use crate::components::toast::{use_toast, ToastState};
+use crate::path_display::friendly_storage_path;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -148,7 +149,7 @@ fn run_batch_preview(mut ui: Signal<UiState>, api: ApiClient) {
 fn root_item(root: &FsRoot, active: bool, navigate_to: Callback<String>) -> Element {
     let path = root.path.clone();
     let name = root.name.clone();
-    let title = root.path.clone();
+    let title = friendly_storage_path(&root.path);
     let icon = match root.kind.as_str() {
         "drive" => IconKind::Server,
         "workspace" => IconKind::Vault,
@@ -1608,6 +1609,7 @@ pub fn Files() -> Element {
         .and_then(|t| t.panes.get(t.active_pane))
         .map(|p| p.path.clone())
         .unwrap_or_default();
+    let active_path_display = friendly_storage_path(&active_path);
     let active_selected_count = active_tab
         .and_then(|t| t.panes.get(t.active_pane))
         .map(|p| p.selected.len())
@@ -1916,7 +1918,7 @@ pub fn Files() -> Element {
             div { class: "fs-title-row",
                 div { class: "fs-title-left",
                     h1 { "File Manager" }
-                    span { class: "fs-title-path", "{active_path}" }
+                    span { class: "fs-title-path", title: "{active_path_display}", "{active_path_display}" }
                 }
                 div { class: "fs-title-actions",
                     button {
@@ -2122,6 +2124,7 @@ pub fn Files() -> Element {
                                         {
                                             let e = entry.clone();
                                             let e_path = e.path.clone();
+                                            let e_path_display = friendly_storage_path(&e_path);
                                             let e_name = e.name.clone();
                                             let is_dir = e.is_dir;
                                             let kind = e.kind.clone();
@@ -2134,11 +2137,11 @@ pub fn Files() -> Element {
                                                 div {
                                                     key: "search-{e_path}",
                                                     class: "fs-search-item",
-                                                    title: "{e_path}",
+                                                    title: "{e_path_display}",
                                                     onclick: move |_| open_search_result.call(e.clone()),
                                                     Icon { kind: kind_icon(&kind, is_dir), size: 16 }
                                                     span { class: "fs-search-name", "{e_name}" }
-                                                    span { class: "fs-search-path", "{e_path}" }
+                                                    span { class: "fs-search-path", "{e_path_display}" }
                                                     span { class: "fs-search-size", "{size_label}" }
                                                 }
                                             }
@@ -2470,6 +2473,7 @@ pub fn Files() -> Element {
                                 {
                                     let item = item.clone();
                                     let path_for_remove = item.path.clone();
+                                    let item_path_display = friendly_storage_path(&item.path);
                                     let cls = if item.exists {
                                         "fs-shelf-item"
                                     } else {
@@ -2483,7 +2487,7 @@ pub fn Files() -> Element {
                                         format_bytes(item.size)
                                     };
                                     rsx! {
-                                        div { key: "{item.path}", class: "{cls}", title: "{item.path}",
+                                        div { key: "{item.path}", class: "{cls}", title: "{item_path_display}",
                                             Icon {
                                                 kind: if item.is_dir { IconKind::Folder } else { IconKind::File },
                                                 size: 14

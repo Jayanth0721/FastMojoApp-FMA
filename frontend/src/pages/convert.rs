@@ -210,7 +210,7 @@ fn get_available_targets(filename: &str) -> Vec<&'static str> {
     match ext.as_str() {
         // Documents
         "pdf" => vec!["docx", "pptx", "txt", "zip", "tar.gz"],
-        "docx" | "doc" => vec!["pdf", "pptx", "txt", "md", "zip", "tar.gz"],
+        "docx" => vec!["pdf", "pptx", "txt", "md", "zip", "tar.gz"],
         "pptx" | "ppt" => vec!["pdf", "docx", "txt", "md", "zip", "tar.gz"],
         "txt" => vec!["pdf", "pptx", "docx", "md", "zip", "tar.gz"],
         "md" => vec!["pdf", "pptx", "docx", "html", "txt", "zip", "tar.gz"],
@@ -231,8 +231,12 @@ fn get_available_targets(filename: &str) -> Vec<&'static str> {
         "yaml" | "yml" => vec!["json", "jsonl", "toml", "xml", "csv", "xlsx", "txt", "zip", "tar.gz"],
         "toml" => vec!["json", "jsonl", "yaml", "xml", "csv", "xlsx", "txt", "zip", "tar.gz"],
         "xml" => vec!["json", "jsonl", "yaml", "toml", "csv", "xlsx", "txt", "zip", "tar.gz"],
-        // Video / Audio (Media Extraction & Transcoding)
-        "mp4" | "mkv" | "mov" | "avi" | "webm" => vec!["mp4", "webm", "mov", "mkv", "avi", "gif", "apng", "mp3", "m4a", "wav", "aac", "flac", "ogg", "mp4a", "zip", "tar.gz"],
+        // Video / Audio (Media Extraction & Transcoding — no invalid self-targets)
+        "mp4" => vec!["webm", "mov", "mkv", "avi", "gif", "apng", "mp3", "m4a", "wav", "aac", "flac", "ogg", "mp4a", "zip", "tar.gz"],
+        "mkv" => vec!["mp4", "webm", "mov", "avi", "gif", "apng", "mp3", "m4a", "wav", "aac", "flac", "ogg", "mp4a", "zip", "tar.gz"],
+        "mov" => vec!["mp4", "webm", "mkv", "avi", "gif", "apng", "mp3", "m4a", "wav", "aac", "flac", "ogg", "mp4a", "zip", "tar.gz"],
+        "avi" => vec!["mp4", "webm", "mov", "mkv", "gif", "apng", "mp3", "m4a", "wav", "aac", "flac", "ogg", "mp4a", "zip", "tar.gz"],
+        "webm" => vec!["mp4", "mov", "mkv", "avi", "gif", "apng", "mp3", "m4a", "wav", "aac", "flac", "ogg", "mp4a", "zip", "tar.gz"],
         "mp3" => vec!["wav", "aac", "flac", "ogg", "m4a", "mp4a", "zip", "tar.gz"],
         "wav" => vec!["mp3", "aac", "flac", "ogg", "m4a", "mp4a", "zip", "tar.gz"],
         "aac" => vec!["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "zip", "tar.gz"],
@@ -264,7 +268,7 @@ fn get_default_target(filename: &str) -> Option<&'static str> {
     let ext = extract_ext_compound(filename);
     match ext.as_str() {
         "pdf" => Some("docx"),
-        "docx" | "doc" | "pptx" | "ppt" | "txt" | "md" => Some("pdf"),
+        "docx" | "pptx" | "ppt" | "txt" | "md" => Some("pdf"),
         "png" | "bmp" | "tiff" => Some("jpg"),
         "jpg" | "jpeg" | "webp" | "ico" | "gif" => Some("png"),
         "csv" => Some("xlsx"),
@@ -287,7 +291,7 @@ fn get_default_target(filename: &str) -> Option<&'static str> {
 fn get_file_category_icon(filename: &str) -> IconKind {
     let ext = extract_ext_compound(filename);
     match ext.as_str() {
-        "pdf" | "docx" | "doc" | "pptx" | "ppt" | "txt" | "md" | "epub" | "rtf" => IconKind::File,
+        "pdf" | "docx" | "pptx" | "ppt" | "txt" | "md" | "epub" | "rtf" => IconKind::File,
         "srt" | "vtt" | "ass" | "ssa" | "smi" | "sami" | "lrc" => IconKind::Subtitles,
         "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tiff" | "gif" | "ico" => IconKind::Image,
         "csv" | "xlsx" | "json" | "jsonl" | "ndjson" | "yaml" | "yml" | "toml" | "xml" => IconKind::Grid,
@@ -299,7 +303,7 @@ fn get_file_category_icon(filename: &str) -> IconKind {
 }
 
 const ACCEPTED_INPUT_FORMATS: &[&str] = &[
-    "pdf", "docx", "doc", "pptx", "ppt", "txt", "md",
+    "pdf", "docx", "pptx", "ppt", "txt", "md",
     "png", "jpg", "jpeg", "webp", "bmp", "tiff", "gif", "ico",
     "csv", "xlsx", "json", "jsonl", "ndjson", "yaml", "yml", "toml", "xml",
     "mp4", "mkv", "mov", "avi", "webm", "apng",
@@ -420,10 +424,13 @@ async fn execute_convert_job(
         }
     });
 
+    let mut transient_errs = 0u8;
     for _ in 0..720 {
         let _ = document::eval("new Promise(r => setTimeout(r, 250))").await;
         match api.convert_job_status(&job_id).await {
-            Ok(st) if st.success => match st.status.as_str() {
+            Ok(st) if st.success => {
+                transient_errs = 0;
+                match st.status.as_str() {
                 "completed" => {
                     let out = st.filename.unwrap_or_else(|| fname.clone());
                     let dir = st.direction.unwrap_or_else(|| "Converted".to_string());
@@ -476,7 +483,8 @@ async fn execute_convert_job(
                         }
                     });
                 }
-            },
+            }
+            }
             Ok(st) => {
                 let err = st.error.unwrap_or_else(|| "Job status error".to_string());
                 queue.with_mut(|q_list| {
@@ -487,6 +495,10 @@ async fn execute_convert_job(
                 return false;
             }
             Err(err) => {
+                transient_errs += 1;
+                if transient_errs < 3 {
+                    continue;
+                }
                 queue.with_mut(|q_list| {
                     if let Some(t) = q_list.iter_mut().find(|i| i.id == item_id) {
                         t.status = QueueItemStatus::Error(err);
@@ -497,6 +509,7 @@ async fn execute_convert_job(
         }
     }
 
+    let _ = api.convert_cancel_job(&job_id).await;
     queue.with_mut(|q_list| {
         if let Some(t) = q_list.iter_mut().find(|i| i.id == item_id) {
             t.status = QueueItemStatus::Error("Conversion timed out".to_string());
@@ -997,8 +1010,11 @@ pub fn Convert() -> Element {
                                                                     onclick: move |_| {
                                                                         let api = api.clone();
                                                                         let jid = cancel_id.clone();
+                                                                        let mut ts = toast;
                                                                         spawn(async move {
-                                                                            let _ = api.convert_cancel_job(&jid).await;
+                                                                            if let Err(err) = api.convert_cancel_job(&jid).await {
+                                                                                ts.error(format!("Cancel failed: {err}"));
+                                                                            }
                                                                         });
                                                                     },
                                                                     Icon { kind: IconKind::Close, size: 13 }
@@ -1453,7 +1469,7 @@ pub fn Convert() -> Element {
                 if let Some(rad_item) = rad_items.first().cloned() {
                     let batch_count = rad_items.len();
                     let targets = get_available_targets(&rad_item.name);
-                    let slice_targets: Vec<&'static str> = targets.into_iter().take(14).collect();
+                    let slice_targets: Vec<&'static str> = targets;
                     let count = slice_targets.len().max(1);
                     let step_deg = 360.0 / (count as f64);
                     let gap_deg = if count > 1 { 2.0 } else { 0.0 };

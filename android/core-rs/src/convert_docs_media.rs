@@ -272,10 +272,11 @@ fn default_target_for(src_ext: &str) -> Option<&'static str> {
 
 fn supported_formats_json() -> Value {
     let mut map = Map::new();
-    for (k, vals) in SUPPORTED_FORMATS_TABLE {
+    for (k, _) in SUPPORTED_FORMATS_TABLE {
+        let targets = supported_targets_for(k);
         map.insert(
             (*k).to_string(),
-            Value::Array(vals.iter().map(|v| json!(v)).collect()),
+            Value::Array(targets.into_iter().map(|v| json!(v)).collect()),
         );
     }
     json!({ "formats": Value::Object(map) })

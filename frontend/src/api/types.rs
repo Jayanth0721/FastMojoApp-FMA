@@ -327,6 +327,8 @@ pub struct CloudTransferResponse {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PdfPageMeta {
     pub page: usize,
+    #[serde(default)]
+    pub label: String,
     pub width: f64,
     pub height: f64,
     #[serde(default)]
@@ -340,6 +342,85 @@ pub struct PdfTocEntry {
     pub level: i32,
     pub title: String,
     pub page: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PdfFontInfo {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, rename = "type")]
+    pub font_type: String,
+    #[serde(default)]
+    pub embedded: bool,
+    #[serde(default)]
+    pub subset: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PdfAttachmentInfo {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub size: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PdfAttachmentExtractResponse {
+    pub success: bool,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub size: usize,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(default)]
+    pub data_b64: String,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PdfXfdfExportResponse {
+    pub success: bool,
+    #[serde(default)]
+    pub count: usize,
+    #[serde(default)]
+    pub xfdf: String,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PdfXfdfImportResponse {
+    pub success: bool,
+    #[serde(default)]
+    pub filename: Option<String>,
+    #[serde(default)]
+    pub imported: usize,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PdfPermissionsInfo {
+    #[serde(default)]
+    pub print: bool,
+    #[serde(default)]
+    pub modify: bool,
+    #[serde(default)]
+    pub copy: bool,
+    #[serde(default)]
+    pub annotate: bool,
+    #[serde(default)]
+    pub fill_forms: bool,
+    #[serde(default)]
+    pub accessibility: bool,
+    #[serde(default)]
+    pub assemble: bool,
+    #[serde(default)]
+    pub print_hq: bool,
+    #[serde(default)]
+    pub needs_password: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -359,6 +440,30 @@ pub struct PdfInspectResponse {
     pub subject: String,
     #[serde(default)]
     pub toc: Vec<PdfTocEntry>,
+    #[serde(default)]
+    pub pdf_version: String,
+    #[serde(default)]
+    pub creator: String,
+    #[serde(default)]
+    pub producer: String,
+    #[serde(default)]
+    pub keywords: String,
+    #[serde(default)]
+    pub tagged: bool,
+    #[serde(default)]
+    pub fonts: Vec<PdfFontInfo>,
+    #[serde(default)]
+    pub font_count: usize,
+    #[serde(default)]
+    pub embedded_font_count: usize,
+    #[serde(default)]
+    pub form_field_count: usize,
+    #[serde(default)]
+    pub layers: Vec<String>,
+    #[serde(default)]
+    pub attachments: Vec<PdfAttachmentInfo>,
+    #[serde(default)]
+    pub permissions: Option<PdfPermissionsInfo>,
     #[serde(default)]
     pub error: Option<String>,
 }

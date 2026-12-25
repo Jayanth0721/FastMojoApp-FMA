@@ -10,6 +10,22 @@ use crate::components::toast::{use_toast, ToastViewport};
 use crate::components::update_modal::{now_epoch_ms, stamp_last_check, UpdateModal};
 use crate::pages::LostAtSeaView;
 
+fn route_display_name(route: &Route) -> &'static str {
+    match route {
+        Route::Home {} => "Home",
+        Route::Media {} => "Media Library",
+        Route::Files {} => "File Manager",
+        Route::Convert {} => "Convert & PDF Studio",
+        Route::Vault {} => "Knowledge Vault",
+        Route::Settings {} => "Settings",
+        Route::Tutorial {} => "Studio Guide",
+        Route::WatchStream { .. } => "Media Library",
+        Route::MoviePartyView { .. } => "Home",
+        Route::TransferView { .. } => "Home",
+        Route::NotFound { .. } => "Home",
+    }
+}
+
 #[component]
 pub fn AppShell() -> Element {
     let mut theme = use_context::<ThemeState>();
@@ -30,6 +46,32 @@ pub fn AppShell() -> Element {
     let current_route = use_route::<Route>();
     let nav = use_navigator();
     let theme_mode = theme.mode.read().clone();
+
+    // Track the in-app route trail so the topbar Back button can use browser
+    // history when there is a previous in-app page and fall back to Home on
+    // deep-linked routes.
+    let mut route_trail = use_signal(|| vec![current_route.clone()]);
+    use_effect(use_reactive(&current_route, move |route| {
+        let mut trail = route_trail.write();
+        if trail.last() == Some(&route) {
+            return;
+        }
+        if trail.len() >= 2 && trail[trail.len() - 2] == route {
+            trail.pop();
+        } else {
+            trail.push(route);
+        }
+    }));
+    let show_topbar_back = !matches!(current_route, Route::Home {});
+    let back_target_label = {
+        let trail = route_trail.read();
+        let target = if trail.len() >= 2 {
+            trail[trail.len() - 2].clone()
+        } else {
+            Route::Home {}
+        };
+        format!("Back to {}", route_display_name(&target))
+    };
 
     // Global Ctrl+K / Cmd+K shortcut & Escape close
     use_effect(move || {
@@ -444,6 +486,23 @@ pub fn AppShell() -> Element {
             div { class: "workspace-shell",
                 header { class: "topbar",
                     div { class: "topbar-left",
+                        if show_topbar_back {
+                            button {
+                                class: "icon-button topbar-back-btn",
+                                r#type: "button",
+                                title: "{back_target_label}",
+                                aria_label: "{back_target_label}",
+                                onclick: move |_| {
+                                    mobile_open.set(false);
+                                    if route_trail.read().len() >= 2 {
+                                        nav.go_back();
+                                    } else {
+                                        nav.push(Route::Home {});
+                                    }
+                                },
+                                Icon { kind: IconKind::ChevronLeft, size: 20 }
+                            }
+                        }
                         button {
                             class: "icon-button desktop-only-btn",
                             title: if desktop_open() { "Collapse menu bar" } else { "Open menu bar" },

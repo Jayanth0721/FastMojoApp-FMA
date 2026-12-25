@@ -19,6 +19,7 @@ from typing import Any, Optional
 
 from PIL import Image, ImageEnhance, ImageOps
 from pypdf import PdfReader, PdfWriter
+from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject, NameObject, NumberObject
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, letter as LETTER
 from reportlab.lib.utils import ImageReader
@@ -45,13 +46,16 @@ WIN_OCR_SCRIPT = Path(__file__).resolve().parent / "_win_ocr.ps1"
 
 
 def _save_pdf_writer(writer: PdfWriter, output_name: str, default_stem: str) -> str:
-    """Persist a ``PdfWriter`` safely into ``CONVERT_DIR`` and return the saved filename."""
+    """Persist a ``PdfWriter`` atomically via temp file into ``CONVERT_DIR`` and return the saved filename."""
     CONVERT_DIR.mkdir(parents=True, exist_ok=True)
     stem = Path(safe_filename(output_name or default_stem)).stem or default_stem
     filename = f"{stem}.pdf"
     dest = safe_resolve(CONVERT_DIR, filename)
-    with open(dest, "wb") as fh:
+    tmp_dest = dest.with_suffix(".pdf.tmp")
+    with open(tmp_dest, "wb") as fh:
         writer.write(fh)
+        fh.flush()
+    tmp_dest.replace(dest)
     return filename
 
 
@@ -119,6 +123,49 @@ def _enhance_scan_image(img: Image.Image) -> Image.Image:
     return gray.convert("RGB")
 
 
+def _preprocess_ocr_image(
+    img: Image.Image,
+    auto_rotate: bool = True,
+    denoise: bool = True,
+    binarize: bool = False,
+) -> Image.Image:
+    """Pre-clean scan image before OCR: EXIF auto-rotate, grayscale, autocontrast, denoise, optional binarize."""
+    from PIL import ImageFilter
+
+    work = ImageOps.exif_transpose(img) if auto_rotate else img
+    gray = ImageOps.grayscale(work)
+    gray = ImageOps.autocontrast(gray, cutoff=2)
+    if denoise:
+        gray = gray.filter(ImageFilter.MedianFilter(size=3))
+    gray = ImageEnhance.Contrast(gray).enhance(1.5)
+    gray = ImageEnhance.Sharpness(gray).enhance(1.3)
+    if binarize:
+        gray = gray.point(lambda p: 255 if p > 175 else 0)
+    return gray.convert("RGB")
+
+
+def _flag_ocr_suspect_words(text: str) -> list[dict[str, Any]]:
+    """Heuristic confidence scorer returning words with ``suspect`` flags for verification review."""
+    tokens = re.findall(r"\S+", text or "")
+    results: list[dict[str, Any]] = []
+    for tok in tokens[:400]:
+        cleaned = tok.strip(".,;:!?()[]{}\"'")
+        has_alpha = any(ch.isalpha() for ch in cleaned)
+        has_digit = any(ch.isdigit() for ch in cleaned)
+        weird_chars = sum(1 for ch in cleaned if not ch.isalnum() and ch not in "-_'’/")
+        suspect = bool(
+            (has_alpha and has_digit and len(cleaned) >= 3)
+            or weird_chars >= 2
+            or (len(cleaned) == 1 and cleaned not in "aAI0123456789")
+        )
+        results.append({
+            "text": tok,
+            "confidence": 0.45 if suspect else 0.92,
+            "suspect": suspect,
+        })
+    return results
+
+
 def _strip_white_background(img: Image.Image, threshold: int = 228) -> Image.Image:
     """Convert bright white paper backdrop in signature/stamp images to transparency."""
     rgba = img.convert("RGBA")
@@ -156,6 +203,14 @@ def _open_pdf_reader(pdf_bytes: bytes, password: str = "") -> PdfReader:
     return reader
 
 
+def _pdf_input_is_encrypted(pdf_bytes: bytes) -> bool:
+    """Report whether the raw PDF carries an /Encrypt dictionary."""
+    try:
+        return bool(PdfReader(io.BytesIO(pdf_bytes)).is_encrypted)
+    except Exception:
+        return False
+
+
 def _open_pymupdf_doc(pdf_bytes: bytes, password: str = "") -> Any:
     if not PYMUPDF_AVAILABLE:
         raise RuntimeError("PyMuPDF (fitz) is required for raster page rendering and text search.")
@@ -166,11 +221,60 @@ def _open_pymupdf_doc(pdf_bytes: bytes, password: str = "") -> Any:
     return doc
 
 
+def _extract_pdf_version(pdf_bytes: bytes) -> str:
+    """Read the PDF header version (e.g. '1.7') from the raw bytes."""
+    m = re.search(rb"%PDF-(\d+\.\d+)", pdf_bytes[:1024])
+    return m.group(1).decode("ascii") if m else ""
+
+
+def _empty_inspect_properties(pdf_version: str = "", needs_password: bool = False) -> dict[str, Any]:
+    return {
+        "pdf_version": pdf_version,
+        "creator": "",
+        "producer": "",
+        "keywords": "",
+        "tagged": False,
+        "fonts": [],
+        "font_count": 0,
+        "embedded_font_count": 0,
+        "form_field_count": 0,
+        "layers": [],
+        "attachments": [],
+        "permissions": {
+            "print": False,
+            "modify": False,
+            "copy": False,
+            "annotate": False,
+            "fill_forms": False,
+            "accessibility": False,
+            "assemble": False,
+            "print_hq": False,
+            "needs_password": needs_password,
+        },
+    }
+
+
+def _pymupdf_permissions_map(perms: int, needs_password: bool) -> dict[str, bool]:
+    return {
+        "print": bool(perms & pymupdf.PDF_PERM_PRINT),
+        "modify": bool(perms & pymupdf.PDF_PERM_MODIFY),
+        "copy": bool(perms & pymupdf.PDF_PERM_COPY),
+        "annotate": bool(perms & pymupdf.PDF_PERM_ANNOTATE),
+        "fill_forms": bool(perms & pymupdf.PDF_PERM_FORM),
+        "accessibility": bool(perms & pymupdf.PDF_PERM_ACCESSIBILITY),
+        "assemble": bool(perms & pymupdf.PDF_PERM_ASSEMBLE),
+        "print_hq": bool(perms & pymupdf.PDF_PERM_PRINT_HQ),
+        "needs_password": bool(needs_password),
+    }
+
+
 def inspect_pdf(pdf_bytes: bytes, password: str = "") -> dict[str, Any]:
-    """Inspect a PDF and return page count, dimensions, metadata, ToC bookmarks, encryption state, and previews."""
+    """Inspect a PDF and return page count, dimensions, metadata, ToC, fonts, layers, attachments, permissions, and previews."""
+    pdf_version = _extract_pdf_version(pdf_bytes)
     if PYMUPDF_AVAILABLE:
         with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
             is_enc = bool(doc.is_encrypted or doc.needs_pass)
+            needs_pass = bool(doc.needs_pass)
             if doc.needs_pass and not doc.authenticate(password or ""):
                 return {
                     "success": True,
@@ -181,26 +285,101 @@ def inspect_pdf(pdf_bytes: bytes, password: str = "") -> dict[str, Any]:
                     "author": "",
                     "subject": "",
                     "toc": [],
+                    **_empty_inspect_properties(pdf_version=pdf_version, needs_password=True),
                     "error": "Password required to inspect encrypted pages.",
                 }
             meta = doc.metadata or {}
             pages = []
+            seen_fonts: dict[tuple[str, str, bool], dict[str, Any]] = {}
+            form_field_count = 0
             for i in range(len(doc)):
                 page = doc.load_page(i)
                 text = " ".join((page.get_text("text") or "").split())[:140]
+                page_label = ""
+                try:
+                    page_label = str(page.get_label() or "").strip()
+                except Exception:
+                    pass
                 pages.append(
                     {
                         "page": i + 1,
+                        "label": page_label,
                         "width": round(float(page.rect.width), 1),
                         "height": round(float(page.rect.height), 1),
                         "rotation": int(page.rotation or 0),
                         "preview": text,
                     }
                 )
+                try:
+                    for f in page.get_fonts(full=True):
+                        # (xref, ext, type, basefont, name, encoding, referencer)
+                        ext = str(f[1] or "").strip().lower()
+                        ftype = str(f[2] or "").strip()
+                        basefont = str(f[3] or f[4] or "Unknown").strip()
+                        embedded = bool(ext and ext != "n/a")
+                        subset = "+" in basefont and len(basefont.split("+", 1)[0]) == 6
+                        display_name = basefont.split("+", 1)[1] if subset else basefont
+                        key = (display_name, ftype, embedded)
+                        if key not in seen_fonts:
+                            seen_fonts[key] = {
+                                "name": display_name,
+                                "type": ftype,
+                                "embedded": embedded,
+                                "subset": subset,
+                            }
+                except Exception:
+                    pass
+                try:
+                    for _ in page.widgets() or []:
+                        form_field_count += 1
+                except Exception:
+                    pass
+
             toc = [
                 {"level": int(lvl), "title": str(title_txt), "page": max(1, int(pg))}
                 for lvl, title_txt, pg in doc.get_toc(simple=True)
             ]
+
+            tagged = False
+            try:
+                cat_xref = doc.pdf_catalog()
+                if cat_xref > 0:
+                    mark_key = doc.xref_get_key(cat_xref, "MarkInfo")
+                    if mark_key and mark_key[0] == "dict" and "/Marked true" in mark_key[1]:
+                        tagged = True
+                    elif mark_key and mark_key[0] == "xref":
+                        mx = int(mark_key[1].split()[0])
+                        marked = doc.xref_get_key(mx, "Marked")
+                        tagged = bool(marked and marked[1].lower() == "true")
+            except Exception:
+                pass
+
+            layers: list[str] = []
+            try:
+                ocgs = doc.get_ocgs() or {}
+                for info in ocgs.values():
+                    nm = str(info.get("name", "") or "").strip()
+                    if nm and nm not in layers:
+                        layers.append(nm)
+            except Exception:
+                pass
+
+            attachments: list[dict[str, Any]] = []
+            try:
+                for emb_name in doc.embfile_names() or []:
+                    size = 0
+                    try:
+                        emb_info = doc.embfile_info(emb_name) or {}
+                        size = int(emb_info.get("size") or emb_info.get("length") or 0)
+                    except Exception:
+                        pass
+                    attachments.append({"name": str(emb_name), "size": max(0, size)})
+            except Exception:
+                pass
+
+            fonts = sorted(seen_fonts.values(), key=lambda x: (not x["embedded"], x["name"].lower()))
+            embedded_font_count = sum(1 for f in fonts if f["embedded"])
+
             return {
                 "success": True,
                 "page_count": len(pages),
@@ -210,6 +389,18 @@ def inspect_pdf(pdf_bytes: bytes, password: str = "") -> dict[str, Any]:
                 "author": str(meta.get("author", "") or ""),
                 "subject": str(meta.get("subject", "") or ""),
                 "toc": toc,
+                "pdf_version": pdf_version,
+                "creator": str(meta.get("creator", "") or ""),
+                "producer": str(meta.get("producer", "") or ""),
+                "keywords": str(meta.get("keywords", "") or ""),
+                "tagged": tagged,
+                "fonts": fonts,
+                "font_count": len(fonts),
+                "embedded_font_count": embedded_font_count,
+                "form_field_count": form_field_count,
+                "layers": layers,
+                "attachments": attachments,
+                "permissions": _pymupdf_permissions_map(int(doc.permissions or 0), needs_pass),
             }
 
     reader = PdfReader(io.BytesIO(pdf_bytes))
@@ -226,6 +417,7 @@ def inspect_pdf(pdf_bytes: bytes, password: str = "") -> dict[str, Any]:
                 "author": "",
                 "subject": "",
                 "toc": [],
+                **_empty_inspect_properties(pdf_version=pdf_version, needs_password=True),
                 "error": "Password required to inspect encrypted pages.",
             }
 
@@ -245,6 +437,42 @@ def inspect_pdf(pdf_bytes: bytes, password: str = "") -> dict[str, Any]:
             }
         )
 
+    fields_map = {}
+    try:
+        fields_map = reader.get_fields() or {}
+    except Exception:
+        pass
+
+    attachments = []
+    try:
+        for nm, blobs in (reader.attachments or {}).items():
+            total_sz = sum(len(b) for b in (blobs if isinstance(blobs, list) else [blobs]))
+            attachments.append({"name": str(nm), "size": total_sz})
+    except Exception:
+        pass
+
+    tagged = False
+    try:
+        root = reader.trailer.get("/Root", {})
+        mark_info = root.get("/MarkInfo")
+        if hasattr(mark_info, "get_object"):
+            mark_info = mark_info.get_object()
+        tagged = bool(mark_info and mark_info.get("/Marked"))
+    except Exception:
+        pass
+
+    fallback_perms = {
+        "print": True,
+        "modify": True,
+        "copy": True,
+        "annotate": True,
+        "fill_forms": True,
+        "accessibility": True,
+        "assemble": True,
+        "print_hq": True,
+        "needs_password": is_enc,
+    }
+
     return {
         "success": True,
         "page_count": len(pages),
@@ -254,6 +482,18 @@ def inspect_pdf(pdf_bytes: bytes, password: str = "") -> dict[str, Any]:
         "author": str(meta.get("/Author", "") or ""),
         "subject": str(meta.get("/Subject", "") or ""),
         "toc": [],
+        "pdf_version": pdf_version,
+        "creator": str(meta.get("/Creator", "") or ""),
+        "producer": str(meta.get("/Producer", "") or ""),
+        "keywords": str(meta.get("/Keywords", "") or ""),
+        "tagged": tagged,
+        "fonts": [],
+        "font_count": 0,
+        "embedded_font_count": 0,
+        "form_field_count": len(fields_map),
+        "layers": [],
+        "attachments": attachments,
+        "permissions": fallback_perms,
     }
 
 
@@ -262,12 +502,38 @@ def render_pdf_page(
     page_num: int = 1,
     zoom: float = 1.4,
     password: str = "",
+    hidden_layers: Optional[list[str]] = None,
 ) -> dict[str, Any]:
-    """Render a single PDF page to a high-DPI PNG data URL using PyMuPDF."""
+    """Render a single PDF page to a high-DPI PNG data URL using PyMuPDF, with optional OCG layer hiding."""
     with _open_pymupdf_doc(pdf_bytes, password=password) as doc:
         total = len(doc)
         if total == 0:
             raise ValueError("PDF contains zero pages.")
+        hidden_set = {str(n).strip() for n in (hidden_layers or []) if str(n).strip()}
+        if hidden_set:
+            try:
+                toggled_ui = False
+                for cfg in doc.layer_ui_configs() or []:
+                    if cfg.get("type") != "checkbox":
+                        continue
+                    nm = str(cfg.get("text", "") or "").strip()
+                    if nm in hidden_set:
+                        doc.set_layer_ui_config(int(cfg["number"]), 2)  # 2 = OFF
+                        toggled_ui = True
+                if not toggled_ui:
+                    ocgs = doc.get_ocgs() or {}
+                    on_xrefs = []
+                    off_xrefs = []
+                    for xref, info in ocgs.items():
+                        nm = str(info.get("name", "") or "").strip()
+                        if nm in hidden_set:
+                            off_xrefs.append(int(xref))
+                        else:
+                            on_xrefs.append(int(xref))
+                    if off_xrefs:
+                        doc.set_layer(-1, basestate="ON", on=on_xrefs or None, off=off_xrefs)
+            except Exception:
+                pass
         idx = max(0, min(total - 1, int(page_num) - 1))
         scale = max(0.25, min(3.0, float(zoom)))
         page = doc.load_page(idx)
@@ -281,6 +547,187 @@ def render_pdf_page(
             "height": round(float(page.rect.height), 1),
             "image": f"data:image/png;base64,{b64}",
         }
+
+
+def extract_pdf_attachment(
+    pdf_bytes: bytes,
+    name: str,
+    password: str = "",
+) -> dict[str, Any]:
+    """Extract an embedded file attachment by name from a PDF."""
+    import mimetypes
+
+    target = (name or "").strip()
+    if not target:
+        return {"success": False, "error": "Attachment name is required."}
+
+    if PYMUPDF_AVAILABLE:
+        with _open_pymupdf_doc(pdf_bytes, password=password) as doc:
+            names = list(doc.embfile_names() or [])
+            if target not in names:
+                return {"success": False, "error": f"Attachment '{target}' not found."}
+            raw = doc.embfile_get(target)
+            mime, _ = mimetypes.guess_type(target)
+            return {
+                "success": True,
+                "name": Path(target).name or target,
+                "size": len(raw),
+                "mime": mime or "application/octet-stream",
+                "data_b64": base64.b64encode(raw).decode("ascii"),
+            }
+
+    reader = _open_pdf_reader(pdf_bytes, password=password)
+    attachments = reader.attachments or {}
+    if target not in attachments:
+        return {"success": False, "error": f"Attachment '{target}' not found."}
+    blobs = attachments[target]
+    raw = blobs[0] if isinstance(blobs, list) else blobs
+    mime, _ = mimetypes.guess_type(target)
+    return {
+        "success": True,
+        "name": Path(target).name or target,
+        "size": len(raw),
+        "mime": mime or "application/octet-stream",
+        "data_b64": base64.b64encode(raw).decode("ascii"),
+    }
+
+
+def export_pdf_xfdf(pdf_bytes: bytes, password: str = "") -> dict[str, Any]:
+    """Export PDF annotations (including reply threads via ``inreplyto``) as Adobe XFDF XML."""
+    import xml.etree.ElementTree as ET
+
+    if not PYMUPDF_AVAILABLE:
+        return {"success": False, "error": "PyMuPDF is required for XFDF export."}
+
+    root = ET.Element("xfdf", {"xmlns": "http://ns.adobe.com/xfdf/", "xml:space": "preserve"})
+    annots_el = ET.SubElement(root, "annots")
+    records: list[dict[str, Any]] = []
+
+    with _open_pymupdf_doc(pdf_bytes, password=password) as doc:
+        for p_idx in range(len(doc)):
+            page = doc.load_page(p_idx)
+            ph = float(page.rect.height)
+            for annot in page.annots() or []:
+                info = annot.info or {}
+                atype = (annot.type[1] or "Text").lower()
+                tag = atype if atype in {"text", "highlight", "underline", "strikeout", "freetext", "square", "circle", "stamp"} else "text"
+                r = annot.rect
+                # Convert PyMuPDF top-down Y to PDF bottom-up Y for XFDF
+                rect_str = f"{r.x0:.2f},{ph - r.y1:.2f},{r.x1:.2f},{ph - r.y0:.2f}"
+                attrs: dict[str, str] = {"page": str(p_idx), "rect": rect_str}
+                title = str(info.get("title", "") or "")
+                content = str(info.get("content", "") or "")
+                aname = str(info.get("id", "") or f"annot-{p_idx}-{len(records)}")
+                attrs["name"] = aname
+                if title:
+                    attrs["title"] = title
+                if info.get("irt"):
+                    attrs["inreplyto"] = str(info["irt"])
+                stroke = annot.colors.get("stroke") if annot.colors else None
+                if stroke and len(stroke) == 3:
+                    attrs["color"] = f"#{int(stroke[0]*255):02x}{int(stroke[1]*255):02x}{int(stroke[2]*255):02x}"
+                el = ET.SubElement(annots_el, tag, attrs)
+                if content:
+                    c_el = ET.SubElement(el, "contents")
+                    c_el.text = content
+                records.append({
+                    "page": p_idx + 1,
+                    "kind": tag,
+                    "name": aname,
+                    "author": title,
+                    "text": content,
+                    "in_reply_to": str(info.get("irt", "") or ""),
+                })
+
+    xml_str = '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode")
+    return {"success": True, "count": len(records), "annotations": records, "xfdf": xml_str}
+
+
+def import_pdf_xfdf(
+    pdf_bytes: bytes,
+    xfdf_xml: str,
+    output_name: str = "Annotated_XFDF",
+    password: str = "",
+) -> dict[str, Any]:
+    """Import XFDF XML annotations (comments, highlights, free text, replies) into a PDF."""
+    import xml.etree.ElementTree as ET
+
+    if not PYMUPDF_AVAILABLE:
+        return {"success": False, "error": "PyMuPDF is required for XFDF import."}
+    if not (xfdf_xml or "").strip():
+        return {"success": False, "error": "XFDF XML content is empty."}
+
+    try:
+        root = ET.fromstring(xfdf_xml)
+    except ET.ParseError as exc:
+        return {"success": False, "error": f"Invalid XFDF XML: {exc}"}
+
+    def _local(tag: str) -> str:
+        return tag.split("}", 1)[-1].lower()
+
+    annots_node = next((c for c in root if _local(c.tag) == "annots"), None)
+    if annots_node is None:
+        return {"success": False, "error": "No <annots> element found in XFDF."}
+
+    CONVERT_DIR.mkdir(parents=True, exist_ok=True)
+    stem = Path(safe_filename(output_name or "Annotated_XFDF")).stem or "Annotated_XFDF"
+    filename = f"{stem}.pdf"
+    dest = safe_resolve(CONVERT_DIR, filename)
+
+    imported = 0
+    with _open_pymupdf_doc(pdf_bytes, password=password) as doc:
+        total = len(doc)
+        for el in annots_node:
+            kind = _local(el.tag)
+            try:
+                p_idx = int(el.attrib.get("page", "0"))
+            except ValueError:
+                continue
+            if p_idx < 0 or p_idx >= total:
+                continue
+            rect_parts = [p.strip() for p in el.attrib.get("rect", "").split(",")]
+            if len(rect_parts) != 4:
+                continue
+            try:
+                x0, y0_pdf, x1, y1_pdf = (float(v) for v in rect_parts)
+            except ValueError:
+                continue
+            page = doc.load_page(p_idx)
+            ph = float(page.rect.height)
+            rect = pymupdf.Rect(x0, ph - y1_pdf, x1, ph - y0_pdf)
+            contents = ""
+            for child in el:
+                if _local(child.tag) in ("contents", "contents-richtext") and child.text:
+                    contents = child.text
+                    break
+            title = el.attrib.get("title", "")
+            annot = None
+            if kind == "highlight":
+                annot = page.add_highlight_annot(rect)
+            elif kind == "underline":
+                annot = page.add_underline_annot(rect)
+            elif kind == "strikeout":
+                annot = page.add_strikeout_annot(rect)
+            elif kind == "freetext":
+                annot = page.add_freetext_annot(rect, contents or "Note")
+            else:
+                annot = page.add_text_annot(rect.tl, contents or "Comment")
+            if annot is not None:
+                info = {}
+                if title:
+                    info["title"] = title
+                if contents:
+                    info["content"] = contents
+                if info:
+                    annot.set_info(info)
+                annot.update()
+                imported += 1
+
+        tmp_dest = dest.with_suffix(".pdf.tmp")
+        doc.save(str(tmp_dest), garbage=3, deflate=True)
+        tmp_dest.replace(dest)
+
+    return {"success": True, "filename": filename, "imported": imported}
 
 
 def render_pdf_thumbnails(
@@ -609,6 +1056,28 @@ def apply_pdf_form_ops(
     }
 
 
+def _pdf_has_signature_fields(reader: PdfReader) -> bool:
+    """Return True when the document already contains at least one /FT /Sig field."""
+    root = reader.trailer.get("/Root")
+    root_obj = root.get_object() if root is not None else None
+    acro = root_obj.get("/AcroForm") if root_obj is not None else None
+    acro_obj = acro.get_object() if acro is not None else None
+    if not isinstance(acro_obj, DictionaryObject):
+        return False
+    fields = acro_obj.get("/Fields") or []
+    for field_ref in fields:
+        field_obj = field_ref.get_object() if hasattr(field_ref, "get_object") else field_ref
+        if isinstance(field_obj, DictionaryObject) and str(field_obj.get("/FT", "")) == "/Sig":
+            return True
+    return False
+
+
+def _pdf_serialize_object(obj: Any) -> bytes:
+    buf = io.BytesIO()
+    obj.write_to_stream(buf)
+    return buf.getvalue()
+
+
 def _generate_local_signer_identity(common_name: str) -> tuple[Any, Any]:
     """Generate an in-memory RSA-2048 X.509 self-signed certificate for local signing."""
     from cryptography import x509
@@ -681,53 +1150,74 @@ def sign_pdf_with_certificate(
     pdf_date = now_utc.strftime("D:%Y%m%d%H%M%S+00'00'")
     display_date = now_utc.strftime("%Y-%m-%d %H:%M UTC")
 
-    # 1. Stamp visible certificate seal on target page via PyMuPDF
-    with _open_pymupdf_doc(pdf_bytes, password=password) as doc:
-        total = len(doc)
-        pg = max(1, min(total, int(page_num)))
-        page = doc.load_page(pg - 1)
-        pw = float(page.rect.width)
-        ph = float(page.rect.height)
-        rx = max(12.0, min(pw - 180.0, (float(x_pct) / 100.0) * pw))
-        ry = max(12.0, min(ph - 58.0, (float(y_pct) / 100.0) * ph))
-        seal_rect = pymupdf.Rect(rx, ry, rx + 172.0, ry + 50.0)
-        page.draw_rect(seal_rect, color=(0.15, 0.39, 0.92), fill=(0.95, 0.97, 1.0), width=1.1)
-        page.insert_text(
-            pymupdf.Point(rx + 7, ry + 14),
-            f"Digitally signed: {resolved_cn[:24]}",
-            fontsize=8.2,
-            color=(0.07, 0.14, 0.34),
-        )
-        page.insert_text(
-            pymupdf.Point(rx + 7, ry + 27),
-            f"Reason: {(reason or 'Approved')[:28]}",
-            fontsize=7.3,
-            color=(0.24, 0.30, 0.42),
-        )
-        page.insert_text(
-            pymupdf.Point(rx + 7, ry + 39),
-            f"Date: {display_date}",
-            fontsize=7.0,
-            color=(0.35, 0.41, 0.52),
-        )
-        base_bytes = doc.tobytes(garbage=2, deflate=True)
-        root_xref = doc.pdf_catalog()
-        next_obj = doc.xref_length()
+    original_reader = _open_pdf_reader(pdf_bytes, password=password)
+    has_existing_signatures = _pdf_has_signature_fields(original_reader)
+    total = len(original_reader.pages)
 
-    # 2. Append ISO 32000 /Type /Sig incremental update with fixed-width /ByteRange + /Contents
-    m_xref = re.search(rb"startxref\s+(\d+)\s+%%EOF", base_bytes[-128:])
-    prev_xref = int(m_xref.group(1)) if m_xref else 0
+    # 1. Stamp visible certificate seal on target page via PyMuPDF. If the file is
+    # already signed (and unencrypted), keep the original bytes untouched so earlier
+    # signatures stay valid and append the new signature as an incremental revision.
+    if has_existing_signatures and not original_reader.is_encrypted:
+        base_bytes = pdf_bytes
+    else:
+        with _open_pymupdf_doc(pdf_bytes, password=password) as doc:
+            total = len(doc)
+            pg = max(1, min(total, int(page_num)))
+            page = doc.load_page(pg - 1)
+            pw = float(page.rect.width)
+            ph = float(page.rect.height)
+            rx = max(12.0, min(pw - 180.0, (float(x_pct) / 100.0) * pw))
+            ry = max(12.0, min(ph - 58.0, (float(y_pct) / 100.0) * ph))
+            seal_rect = pymupdf.Rect(rx, ry, rx + 172.0, ry + 50.0)
+            page.draw_rect(seal_rect, color=(0.15, 0.39, 0.92), fill=(0.95, 0.97, 1.0), width=1.1)
+            page.insert_text(
+                pymupdf.Point(rx + 7, ry + 14),
+                f"Digitally signed: {resolved_cn[:24]}",
+                fontsize=8.2,
+                color=(0.07, 0.14, 0.34),
+            )
+            page.insert_text(
+                pymupdf.Point(rx + 7, ry + 27),
+                f"Reason: {(reason or 'Approved')[:28]}",
+                fontsize=7.3,
+                color=(0.24, 0.30, 0.42),
+            )
+            page.insert_text(
+                pymupdf.Point(rx + 7, ry + 39),
+                f"Date: {display_date}",
+                fontsize=7.0,
+                color=(0.35, 0.41, 0.52),
+            )
+            base_bytes = doc.tobytes(garbage=2, deflate=True)
+
+    # 2. Append ISO 32000 /Type /Sig incremental update with fixed-width /ByteRange + /Contents.
+    # Clone the existing Catalog/AcroForm/trailer so bookmarks, forms, metadata, attachments,
+    # optional-content configs and any prior signature fields survive the append.
+    base_reader = PdfReader(io.BytesIO(base_bytes))
+    base_root_ref = base_reader.trailer.raw_get("/Root")
+    base_root = base_root_ref.get_object()
+    trailer_size = int(base_reader.trailer.get("/Size", 0) or 0)
+    max_ref_obj = max(
+        [int(ref.idnum) for ref in [base_root_ref] if hasattr(ref, "idnum")]
+        + [int(v.idnum) for v in base_root.values() if hasattr(v, "idnum")]
+        + [0]
+    )
+    next_obj = max(trailer_size, max_ref_obj + 1, 1)
+
+    m_xref = re.findall(rb"startxref\s+(\d+)", base_bytes[-1024:])
+    prev_xref = int(m_xref[-1]) if m_xref else 0
 
     sig_obj = next_obj
     field_obj = next_obj + 1
-    root_obj = root_xref
+    acro_obj = next_obj + 2
+    root_obj = next_obj + 3
 
     hex_len = 16384
     contents_placeholder = "0" * hex_len
     br_placeholder = "0 0000000000 0000000000 0000000000"
 
     sig_dict_bytes = (
-        f"\n{sig_obj} 0 obj\n"
+        f"{sig_obj} 0 obj\n"
         f"<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached "
         f"/ByteRange [{br_placeholder}] "
         f"/Contents <{contents_placeholder}> "
@@ -744,43 +1234,94 @@ def sign_pdf_with_certificate(
         f"/F 132 /Rect [0 0 0 0] /V {sig_obj} 0 R >>\nendobj\n"
     ).encode("ascii")
 
-    # Preserve existing Root keys cleanly by reading Pages ref from base_bytes via PyMuPDF/pypdf
-    reader = PdfReader(io.BytesIO(base_bytes))
-    pages_ref = reader.trailer["/Root"].raw_get("/Pages")
-    pages_id = getattr(pages_ref, "idnum", 2)
+    # Preserve existing AcroForm entries (fields, fonts, XFA, etc.) and append our signature field.
+    new_acro = DictionaryObject()
+    existing_acro_ref = base_root.get("/AcroForm")
+    existing_acro = existing_acro_ref.get_object() if existing_acro_ref is not None else None
+    new_fields = ArrayObject()
+    if isinstance(existing_acro, DictionaryObject):
+        for key, value in existing_acro.items():
+            if key == "/Fields":
+                continue
+            new_acro[NameObject(key)] = value
+        existing_fields = existing_acro.get("/Fields")
+        if isinstance(existing_fields, ArrayObject):
+            new_fields.extend(existing_fields)
+        try:
+            sig_flags = int(existing_acro.get("/SigFlags", 0) or 0)
+        except (TypeError, ValueError):
+            sig_flags = 0
+    else:
+        sig_flags = 0
+    new_fields.append(IndirectObject(field_obj, 0, base_reader))
+    new_acro[NameObject("/Fields")] = new_fields
+    new_acro[NameObject("/SigFlags")] = NumberObject(sig_flags | 3)
+    acro_dict_bytes = (
+        f"{acro_obj} 0 obj\n".encode("ascii") + _pdf_serialize_object(new_acro) + b"\nendobj\n"
+    )
+
+    # Preserve every existing Catalog entry; only redirect /AcroForm to the updated form dictionary.
+    new_root = DictionaryObject()
+    for key, value in base_root.items():
+        if key == "/AcroForm":
+            continue
+        new_root[NameObject(key)] = value
+    new_root[NameObject("/AcroForm")] = IndirectObject(acro_obj, 0, base_reader)
     root_dict_bytes = (
-        f"{root_obj} 0 obj\n"
-        f"<< /Type /Catalog /Pages {pages_id} 0 R "
-        f"/AcroForm << /Fields [{field_obj} 0 R] /SigFlags 3 >> >>\nendobj\n"
-    ).encode("ascii")
+        f"{root_obj} 0 obj\n".encode("ascii") + _pdf_serialize_object(new_root) + b"\nendobj\n"
+    )
 
-    body_start = len(base_bytes)
-    sig_offset = body_start + 1  # skip leading \n
-    field_offset = body_start + len(sig_dict_bytes)
-    root_offset = field_offset + len(field_dict_bytes)
+    ordered_parts = [
+        (sig_obj, sig_dict_bytes),
+        (field_obj, field_dict_bytes),
+        (acro_obj, acro_dict_bytes),
+        (root_obj, root_dict_bytes),
+    ]
+    offsets: dict[int, int] = {}
+    cursor = len(base_bytes)
+    for obj_num, payload in ordered_parts:
+        offsets[obj_num] = cursor
+        cursor += len(payload)
+    xref_offset = cursor
+    body = b"".join(payload for _, payload in ordered_parts)
 
-    incr_body = sig_dict_bytes + field_dict_bytes + root_dict_bytes
-    xref_offset = body_start + len(incr_body)
-    total_size = max(root_obj + 1, field_obj + 1)
+    # Preserve trailer /Info, /ID and other entries; add xref pointer and drop old /Encrypt.
+    new_trailer = DictionaryObject()
+    for key, value in base_reader.trailer.items():
+        if key in ("/Prev", "/XRefStm", "/Size", "/Root", "/Encrypt"):
+            continue
+        new_trailer[NameObject(key)] = value
+    new_trailer[NameObject("/Size")] = NumberObject(root_obj + 1)
+    new_trailer[NameObject("/Root")] = IndirectObject(root_obj, 0, base_reader)
+    if prev_xref:
+        new_trailer[NameObject("/Prev")] = NumberObject(prev_xref)
 
+    xref_lines = ["xref\n"]
+    for obj_num in sorted(offsets):
+        xref_lines.append(f"{obj_num} 1\n{offsets[obj_num]:010d} 00000 n \n")
+    xref_lines.append("trailer\n")
     xref_section = (
-        f"xref\n"
-        f"{root_obj} 1\n{root_offset:010d} 00000 n \n"
-        f"{sig_obj} 2\n{sig_offset:010d} 00000 n \n{field_offset:010d} 00000 n \n"
-        f"trailer\n<< /Size {total_size} /Root {root_obj} 0 R /Prev {prev_xref} >>\n"
-        f"startxref\n{xref_offset}\n%%EOF\n"
-    ).encode("ascii")
+        "".join(xref_lines).encode("ascii")
+        + _pdf_serialize_object(new_trailer)
+        + f"\nstartxref\n{xref_offset}\n%%EOF\n".encode("ascii")
+    )
 
-    draft = bytearray(base_bytes + incr_body + xref_section)
+    draft = bytearray(base_bytes + body + xref_section)
 
+    sig_start = offsets[sig_obj]
+    sig_end = offsets[field_obj]
     contents_key = b"/Contents <"
-    c_key_idx = draft.find(contents_key, body_start)
+    c_key_idx = draft.find(contents_key, sig_start, sig_end)
+    if c_key_idx < 0:
+        raise RuntimeError("Unable to locate signature /Contents placeholder.")
     contents_start = c_key_idx + len(b"/Contents ")
     contents_end = contents_start + 1 + hex_len + 1  # includes '<' and '>'
 
     br_values = f"0 {contents_start:010d} {contents_end:010d} {len(draft) - contents_end:010d}".encode("ascii")
     br_key = b"/ByteRange [" + br_placeholder.encode("ascii") + b"]"
-    br_pos = draft.find(br_key, body_start)
+    br_pos = draft.find(br_key, sig_start, sig_end)
+    if br_pos < 0:
+        raise RuntimeError("Unable to locate signature /ByteRange placeholder.")
     draft[br_pos : br_pos + len(br_key)] = b"/ByteRange [" + br_values + b"]"
 
     signed_data = bytes(draft[:contents_start]) + bytes(draft[contents_end:])
@@ -840,7 +1381,18 @@ def inspect_pdf_signatures(pdf_bytes: bytes, password: str = "") -> dict[str, An
             der = bytes(raw_contents)
         der_trimmed = der.rstrip(b"\x00")
         cert_cn = str(v.get("/Name", "") or "")
-        intact = len(br) == 4 and (br[2] + br[3] == len(pdf_bytes))
+        # ByteRange must cover [0, br1] and [br2, br2 + br3] within the file.
+        # Earlier signatures in an incrementally updated PDF end before the
+        # current EOF, which is valid while the appended revision stays outside
+        # their signed range.
+        intact = (
+            len(br) == 4
+            and br[0] == 0
+            and br[1] >= 0
+            and br[2] >= br[1]
+            and br[3] >= 0
+            and br[2] + br[3] <= len(pdf_bytes)
+        )
         valid_pkcs7 = False
         if der_trimmed:
             try:
@@ -865,7 +1417,7 @@ def inspect_pdf_signatures(pdf_bytes: bytes, password: str = "") -> dict[str, An
     return {"success": True, "signatures": sigs, "count": len(sigs)}
 
 
-def _audit_pymupdf_standards(doc: Any) -> dict[str, Any]:
+def _audit_pymupdf_standards(doc: Any, encrypted: Optional[bool] = None) -> dict[str, Any]:
     js_count = 0
     for idx in range(len(doc)):
         page = doc.load_page(idx)
@@ -882,7 +1434,9 @@ def _audit_pymupdf_standards(doc: Any) -> dict[str, Any]:
     meta = doc.metadata or {}
     has_title = bool(str(meta.get("title", "") or "").strip())
     has_xmp = bool((doc.get_xml_metadata() or "").strip())
-    is_enc = bool(doc.is_encrypted)
+    # PyMuPDF clears ``is_encrypted`` after successful authentication, so use
+    # the caller-provided raw-input flag when auditing an unlocked document.
+    is_enc = bool(doc.is_encrypted) if encrypted is None else bool(encrypted)
     compliant = (not is_enc) and js_count == 0 and embedded_files == 0 and has_title and has_xmp
     return {
         "encryption_free": not is_enc,
@@ -905,8 +1459,9 @@ def apply_pdf_standards(
     output_name: str = "",
 ) -> dict[str, Any]:
     """Audit PDF/A archival readiness and optionally strip JS/attachments + inject PDF/A XMP metadata."""
+    was_encrypted = _pdf_input_is_encrypted(pdf_bytes)
     with _open_pymupdf_doc(pdf_bytes, password=password) as doc:
-        before = _audit_pymupdf_standards(doc)
+        before = _audit_pymupdf_standards(doc, encrypted=was_encrypted)
         if not fix_issues:
             return {"success": True, "fixed": False, "before": before, "after": before, "filename": None}
 
@@ -1103,9 +1658,82 @@ def images_to_pdf(
 
 
 def merge_pdfs(pdf_entries: list[tuple[str, bytes]], output_name: str = "Merged_Document") -> dict[str, Any]:
-    """Merge multiple uploaded PDF documents in order into one PDF."""
+    """Merge multiple PDF documents preserving nested bookmarks, links, annotations, forms, and attachments."""
     if len(pdf_entries) < 2:
         raise ValueError("Select at least 2 PDF files to merge.")
+
+    if PYMUPDF_AVAILABLE:
+        CONVERT_DIR.mkdir(parents=True, exist_ok=True)
+        stem = Path(safe_filename(output_name or "Merged_Document")).stem or "Merged_Document"
+        filename = f"{stem}.pdf"
+        dest = safe_resolve(CONVERT_DIR, filename)
+
+        merged_toc: list[list[Any]] = []
+        seen_attachments: set[str] = set()
+        page_offset = 0
+        bookmarks_preserved = 0
+        attachments_preserved = 0
+
+        with pymupdf.open() as out:
+            for src_name, raw in pdf_entries:
+                with pymupdf.open(stream=raw, filetype="pdf") as src:
+                    src_pages = len(src)
+                    if src_pages == 0:
+                        continue
+                    out.insert_pdf(
+                        src,
+                        from_page=0,
+                        to_page=src_pages - 1,
+                        links=True,
+                        annots=True,
+                        widgets=True,
+                    )
+                    label = Path(safe_filename(src_name or f"doc_{page_offset + 1}.pdf")).stem or "Document"
+                    merged_toc.append([1, label, page_offset + 1])
+                    try:
+                        for lvl, title_txt, pg in src.get_toc(simple=True):
+                            child_pg = max(1, min(src_pages, int(pg))) + page_offset
+                            merged_toc.append([max(2, int(lvl) + 1), str(title_txt), child_pg])
+                            bookmarks_preserved += 1
+                    except Exception:
+                        pass
+                    try:
+                        for emb_name in src.embfile_names() or []:
+                            emb_bytes = src.embfile_get(emb_name)
+                            target_name = emb_name
+                            if target_name in seen_attachments:
+                                p = Path(emb_name)
+                                target_name = f"{label}_{p.stem}{p.suffix}"
+                            n = 2
+                            while target_name in seen_attachments:
+                                p = Path(emb_name)
+                                target_name = f"{label}_{p.stem}_{n}{p.suffix}"
+                                n += 1
+                            out.embfile_add(target_name, emb_bytes)
+                            seen_attachments.add(target_name)
+                            attachments_preserved += 1
+                    except Exception:
+                        pass
+                    page_offset += src_pages
+
+            if merged_toc:
+                try:
+                    out.set_toc(merged_toc)
+                except Exception:
+                    pass
+
+            tmp_dest = dest.with_suffix(".pdf.tmp")
+            out.save(str(tmp_dest), garbage=3, deflate=True)
+            tmp_dest.replace(dest)
+
+        return {
+            "success": True,
+            "filename": filename,
+            "pages": page_offset,
+            "bookmarks_preserved": bookmarks_preserved,
+            "attachments_preserved": attachments_preserved,
+        }
+
     writer = PdfWriter()
     total_pages = 0
     for _, raw in pdf_entries:
@@ -1383,12 +2011,23 @@ def run_ocr_on_file(
     content: bytes,
     output_format: str = "txt",
     output_name: str = "",
+    pre_cleanup: bool = False,
+    binarize: bool = False,
 ) -> dict[str, Any]:
     """Perform offline OCR on an image or PDF and export TXT, DOCX, or searchable PDF."""
     clean = safe_filename(filename)
     ext = Path(clean).suffix.lower().lstrip(".")
     fmt = (output_format or "txt").strip().lower().lstrip(".")
     stem = Path(safe_filename(output_name or f"{Path(clean).stem}_ocr")).stem or "ocr_output"
+
+    def _prepare_bytes(raw_img: bytes) -> bytes:
+        if not pre_cleanup and not binarize:
+            return raw_img
+        with Image.open(io.BytesIO(raw_img)) as im:
+            cleaned = _preprocess_ocr_image(im, auto_rotate=True, denoise=True, binarize=binarize)
+            buf = io.BytesIO()
+            cleaned.save(buf, format="PNG")
+            return buf.getvalue()
 
     page_texts: list[tuple[str, Optional[bytes]]] = []
 
@@ -1402,12 +2041,12 @@ def run_ocr_on_file(
                 for img_obj in getattr(page, "images", []):
                     if first_img is None:
                         first_img = img_obj.data
-                    txt = _ocr_image_bytes(img_obj.data)
+                    txt = _ocr_image_bytes(_prepare_bytes(img_obj.data))
                     if txt:
                         ocr_parts.append(txt)
             page_texts.append(("\n".join(ocr_parts).strip(), first_img))
     elif ext in ("png", "jpg", "jpeg", "webp", "bmp", "tiff", "gif"):
-        txt = _ocr_image_bytes(content)
+        txt = _ocr_image_bytes(_prepare_bytes(content))
         page_texts.append((txt, content))
     else:
         raise ValueError(f"Unsupported OCR file '.{ext}'. Use PDF, PNG, JPG, WEBP, BMP, or TIFF.")
@@ -1481,12 +2120,136 @@ def run_ocr_on_file(
         dest = safe_resolve(CONVERT_DIR, out_filename)
         Path(dest).write_text(full_text, encoding="utf-8")
 
+    words = _flag_ocr_suspect_words(full_text)
+    suspect_count = sum(1 for w in words if w["suspect"])
     return {
         "success": True,
         "filename": out_filename,
         "text": full_text,
         "pages_processed": len(page_texts),
+        "pre_cleanup": bool(pre_cleanup),
+        "binarize": bool(binarize),
+        "words": words,
+        "suspect_count": suspect_count,
     }
+
+
+def audit_pdf_preflight(pdf_bytes: bytes, password: str = "") -> dict[str, Any]:
+    """Run offline accessibility (a11y), print preflight, and XFA form detection checks on a PDF."""
+    if not PYMUPDF_AVAILABLE:
+        return {"success": False, "error": "PyMuPDF is required for preflight & accessibility audits."}
+
+    issues: list[dict[str, str]] = []
+    with _open_pymupdf_doc(pdf_bytes, password=password) as doc:
+        page_count = len(doc)
+        meta = doc.metadata or {}
+        title = str(meta.get("title", "") or "").strip()
+
+        # Catalog checks: Tagged PDF (a11y), Language (a11y), XFA form detection
+        tagged = False
+        lang = ""
+        has_xfa = False
+        try:
+            cat_xref = doc.pdf_catalog()
+            if cat_xref > 0:
+                mark_key = doc.xref_get_key(cat_xref, "MarkInfo")
+                if mark_key and mark_key[0] == "dict" and "/Marked true" in mark_key[1]:
+                    tagged = True
+                elif mark_key and mark_key[0] == "xref":
+                    mx = int(mark_key[1].split()[0])
+                    marked = doc.xref_get_key(mx, "Marked")
+                    tagged = bool(marked and marked[1].lower() == "true")
+                lang_key = doc.xref_get_key(cat_xref, "Lang")
+                if lang_key and lang_key[0] == "string":
+                    lang = str(lang_key[1] or "").strip()
+                af_key = doc.xref_get_key(cat_xref, "AcroForm")
+                if af_key and af_key[0] == "dict" and "/XFA" in af_key[1]:
+                    has_xfa = True
+                elif af_key and af_key[0] == "xref":
+                    ax = int(af_key[1].split()[0])
+                    xfa_k = doc.xref_get_key(ax, "XFA")
+                    has_xfa = bool(xfa_k and xfa_k[0] not in ("null", ""))
+        except Exception:
+            pass
+
+        if not tagged:
+            issues.append({"severity": "warning", "category": "a11y", "message": "Document is not tagged (/MarkInfo /Marked true)."})
+        if not lang:
+            issues.append({"severity": "warning", "category": "a11y", "message": "Document language (/Lang) is not set."})
+        if not title:
+            issues.append({"severity": "warning", "category": "a11y", "message": "Document title metadata is missing."})
+        if has_xfa:
+            issues.append({"severity": "warning", "category": "xfa", "message": "PDF contains dynamic XFA form data; flatten or convert before archiving."})
+
+        unembedded_fonts: set[str] = set()
+        low_res_images = 0
+        orientations: set[str] = set()
+        text_pages = 0
+
+        for p_idx in range(page_count):
+            page = doc.load_page(p_idx)
+            w, h = float(page.rect.width), float(page.rect.height)
+            orientations.add("landscape" if w > h else "portrait")
+            if (page.get_text("text") or "").strip():
+                text_pages += 1
+            for f in page.get_fonts(full=True):
+                ext = str(f[1] or "").strip().lower()
+                name = str(f[3] or f[4] or "Unknown").strip()
+                if not ext or ext == "n/a":
+                    unembedded_fonts.add(name)
+            for img in page.get_images(full=True):
+                try:
+                    iw, ih = int(img[2] or 0), int(img[3] or 0)
+                    if iw > 0 and ih > 0 and w > 0 and h > 0:
+                        est_dpi = min(iw / (w / 72.0), ih / (h / 72.0))
+                        if est_dpi < 150.0:
+                            low_res_images += 1
+                except Exception:
+                    pass
+
+        if unembedded_fonts:
+            issues.append({
+                "severity": "error",
+                "category": "preflight",
+                "message": f"{len(unembedded_fonts)} unembedded font(s): {', '.join(sorted(unembedded_fonts)[:5])}.",
+            })
+        if low_res_images > 0:
+            issues.append({
+                "severity": "warning",
+                "category": "preflight",
+                "message": f"{low_res_images} image(s) below 150 DPI full-page print estimate.",
+            })
+        if len(orientations) > 1:
+            issues.append({
+                "severity": "info",
+                "category": "print",
+                "message": "Document mixes portrait and landscape page orientations.",
+            })
+        if page_count > 0 and text_pages == 0:
+            issues.append({
+                "severity": "warning",
+                "category": "a11y",
+                "message": "No selectable text found on any page (consider running OCR).",
+            })
+
+        error_count = sum(1 for i in issues if i["severity"] == "error")
+        warning_count = sum(1 for i in issues if i["severity"] == "warning")
+        return {
+            "success": True,
+            "page_count": page_count,
+            "pdf_version": _extract_pdf_version(pdf_bytes),
+            "a11y": {"tagged": tagged, "language": lang, "has_title": bool(title), "text_pages": text_pages},
+            "preflight": {
+                "unembedded_fonts": sorted(unembedded_fonts),
+                "low_res_images": low_res_images,
+                "mixed_orientations": len(orientations) > 1,
+                "ready_for_print": error_count == 0,
+            },
+            "xfa": {"detected": has_xfa},
+            "error_count": error_count,
+            "warning_count": warning_count,
+            "issues": issues,
+        }
 
 
 def apply_page_cards(
@@ -1689,6 +2452,7 @@ def update_pdf_security_and_meta(
     filename = f"{stem}.pdf"
     dest = safe_resolve(CONVERT_DIR, filename)
     pwd = (new_password or "").strip()
+    was_encrypted = _pdf_input_is_encrypted(pdf_bytes)
 
     if PYMUPDF_AVAILABLE:
         with _open_pymupdf_doc(pdf_bytes, password=current_password) as doc:
@@ -1710,6 +2474,10 @@ def update_pdf_security_and_meta(
                 save_kwargs["encryption"] = pymupdf.PDF_ENCRYPT_AES_256
                 save_kwargs["user_pw"] = pwd
                 save_kwargs["owner_pw"] = pwd
+            elif was_encrypted and not remove_password:
+                # Metadata-only edits to an unlocked PDF must not silently strip
+                # its encryption or permissions.
+                save_kwargs["encryption"] = pymupdf.PDF_ENCRYPT_KEEP
             out_bytes = doc.tobytes(**save_kwargs)
             page_count = len(doc)
         dest.write_bytes(out_bytes)
