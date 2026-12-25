@@ -12,6 +12,8 @@ AppSupportURL=https://github.com/Jayanth0721/FastMojoApp-FMA/issues
 DefaultDirName={localappdata}\Programs\FastMojoApp
 DefaultGroupName=FastMojoApp
 PrivilegesRequired=lowest
+CloseApplications=force
+RestartApplications=yes
 DisableProgramGroupPage=yes
 OutputDir=.
 OutputBaseFilename=FastMojoApp-Setup
@@ -57,4 +59,4 @@ Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe\SupportedTypes
 Root: HKA; Subkey: "Software\Classes\Applications\FastMojoApp.exe\SupportedTypes"; ValueType: string; ValueName: ".wma"; ValueData: ""
 
 [Run]
-Filename: "{app}\FastMojoApp.exe"; Description: "{cm:LaunchProgram,FastMojoApp}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\FastMojoApp.exe"; Description: "{cm:LaunchProgram,FastMojoApp}"; Flags: nowait postinstall

@@ -525,6 +525,16 @@ def install_downloaded_update() -> dict[str, Any]:
         return {"success": False, "file_path": path_str, "message": "No downloaded update ready yet."}
     try:
         if sys.platform == "win32":
+            if p.suffix.lower() == ".exe":
+                subprocess.Popen(
+                    [str(p), "/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"],
+                    close_fds=True,
+                )
+                return {
+                    "success": True,
+                    "file_path": str(p),
+                    "message": f"Installing {p.name} — FastMojoApp will close and restart automatically.",
+                }
             _os.startfile(str(p))
             return {"success": True, "file_path": str(p), "message": f"Launched {p.name}"}
         if sys.platform == "darwin":

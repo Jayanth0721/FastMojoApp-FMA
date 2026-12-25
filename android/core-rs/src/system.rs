@@ -668,7 +668,9 @@ pub async fn install_downloaded_update() -> Json<Value> {
     #[cfg(target_os = "windows")]
     {
         let res = if snap.file_path.to_ascii_lowercase().ends_with(".exe") {
-            std::process::Command::new(&p).spawn()
+            std::process::Command::new(&p)
+                .args(["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"])
+                .spawn()
         } else {
             std::process::Command::new("explorer")
                 .arg(format!("/select,{}", p.display()))
@@ -678,7 +680,7 @@ pub async fn install_downloaded_update() -> Json<Value> {
             Ok(_) => Json(json!({
                 "success": true,
                 "file_path": snap.file_path,
-                "message": format!("Launched {}", snap.asset_name)
+                "message": format!("Installing {} — app will close and restart automatically.", snap.asset_name)
             })),
             Err(e) => Json(json!({
                 "success": false,
