@@ -2,6 +2,12 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.03]
+- **Mobile Storage Fix:** Android `fs_roots` now probes `/storage/emulated/0` (Internal Storage) directly; Media Manager shows real `Device storage` (`Used X GB / Y GB`) instead of library-only totals.
+- **Future Work & Support (`/roadmap`):** White-paper checklist page added to sidebar navigation with open items and completed milestones.
+- **UI Polish:** Sidebar collapse `<` changed to hamburger menu icon; **Glass** theme updated to crisp daytime sky blue with reload persistence fix.
+- **Silent Windows In-App Update:** Launches Inno Setup with `/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS`, auto-relaunches after upgrade (`installer.iss`), and adds Android `REQUEST_INSTALL_PACKAGES` permission.
+
 ## [v0.9.02]
 - **PDF Studio (`storytold/pdfcraft` 10/10 Parity):**
   - Full Document Properties Inspector (PDF version, creator/producer, tagged status, form fields, OCG layers, embedded attachments, 8-flag permissions matrix, embedded font list & status).
