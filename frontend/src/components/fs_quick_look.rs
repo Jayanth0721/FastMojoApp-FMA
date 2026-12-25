@@ -25,7 +25,7 @@ fn format_bytes(bytes: u64) -> String {
 
 fn format_modified(ms: u64) -> String {
     if ms == 0 {
-        return "—".to_string();
+        return "-".to_string();
     }
     let secs = (ms / 1000) as i64;
     let days = secs.div_euclid(86_400);
@@ -72,23 +72,39 @@ pub fn FsQuickLook(
 
     let mut text_res = use_signal(|| Option::<FsTextResponse>::None);
     let mut pdf_img = use_signal(String::new);
+    let mut pdf_bytes = use_signal(Vec::<u8>::new);
+    let mut pdf_page = use_signal(|| 1usize);
+    let mut pdf_page_count = use_signal(|| 0usize);
+    let mut pdf_page_loading = use_signal(|| false);
+    let mut pdf_zoom = use_signal(|| 1.0_f64);
+    let mut pdf_fullscreen = use_signal(|| true);
     let mut loading = use_signal(|| false);
     let mut error = use_signal(|| Option::<String>::None);
     let mut media_busy = use_signal(|| false);
 
     let kind = entry.kind.clone();
+    let is_pdf = kind == "pdf";
     let ext = entry.ext.to_lowercase();
     let is_markdown = ext == "md" || ext == "markdown";
     let raw_url = api.fs_raw_url(&entry.path);
-    let entry_for_effect = entry.clone();
+
     let api_effect = api.clone();
+    let effect_name = entry.name.clone();
+    let effect_path = entry.path.clone();
+    let effect_kind = entry.kind.clone();
 
     use_effect(move || {
-        let path = entry_for_effect.path.clone();
-        let name = entry_for_effect.name.clone();
-        let kind = entry_for_effect.kind.clone();
+        let path = effect_path.clone();
+        let name = effect_name.clone();
+        let kind = effect_kind.clone();
         text_res.set(None);
         pdf_img.set(String::new());
+        pdf_bytes.set(Vec::new());
+        pdf_page.set(1);
+        pdf_page_count.set(0);
+        pdf_page_loading.set(false);
+        pdf_zoom.set(1.0);
+        pdf_fullscreen.set(true);
         error.set(None);
         loading.set(false);
 
@@ -107,20 +123,61 @@ pub fn FsQuickLook(
             let api = api_effect.clone();
             spawn(async move {
                 match api.fs_fetch_bytes(&path).await {
-                    Ok(bytes) => match api.pdf_render_page(&name, bytes, 1, 1.0, "").await {
-                        Ok(res) if res.success && !res.image.is_empty() => pdf_img.set(res.image),
-                        Ok(res) => error.set(Some(
-                            res.error
-                                .unwrap_or_else(|| "Could not render the first PDF page".to_string()),
-                        )),
-                        Err(err) => error.set(Some(err)),
-                    },
+                    Ok(bytes) => {
+                        pdf_bytes.set(bytes.clone());
+                        match api.pdf_render_page(&name, bytes, 1, 1.6, "", &[]).await {
+                            Ok(res) if res.success && !res.image.is_empty() => {
+                                pdf_img.set(res.image);
+                                pdf_page.set(res.page.max(1));
+                                pdf_page_count.set(res.page_count.max(1));
+                            }
+                            Ok(res) => error.set(Some(
+                                res.error
+                                    .unwrap_or_else(|| "Could not render the PDF preview".to_string()),
+                            )),
+                            Err(err) => error.set(Some(err)),
+                        }
+                    }
                     Err(err) => error.set(Some(err)),
                 }
                 loading.set(false);
             });
         }
     });
+
+    let go_pdf_page = {
+        let api = api.clone();
+        let name = entry.name.clone();
+        Callback::new(move |page: usize| {
+            let bytes = pdf_bytes.read().clone();
+            if bytes.is_empty() {
+                return;
+            }
+            let total = pdf_page_count().max(1);
+            let page = page.clamp(1, total);
+            let api = api.clone();
+            let name = name.clone();
+            pdf_page.set(page);
+            pdf_page_loading.set(true);
+            error.set(None);
+            spawn(async move {
+                match api.pdf_render_page(&name, bytes, page, 1.6, "", &[]).await {
+                    Ok(res) if res.success && !res.image.is_empty() => {
+                        pdf_img.set(res.image);
+                        if res.page_count > 0 {
+                            pdf_page_count.set(res.page_count);
+                        }
+                    }
+                    Ok(res) => error.set(Some(
+                        res.error
+                            .unwrap_or_else(|| format!("Could not render page {page}")),
+                    )),
+                    Err(err) => error.set(Some(err)),
+                }
+                pdf_page_loading.set(false);
+            });
+        })
+    };
 
     let size_label = if entry.is_dir {
         "Folder".to_string()
@@ -135,12 +192,41 @@ pub fn FsQuickLook(
     let entry_for_folder_footer = entry.clone();
     let api_media = api.clone();
 
+    let pdf_img_now = pdf_img.read().clone();
+    let pdf_error_now = error.read().clone();
+    let cur_pdf_page = pdf_page().clamp(1, pdf_page_count().max(1));
+    let total_pdf_pages = pdf_page_count().max(1);
+    let zoom_pct = (pdf_zoom() * 100.0).round() as i32;
+    let pdf_zoom_style = if (pdf_zoom() - 1.0).abs() < 0.01 {
+        "max-width: 100%; max-height: 100%; width: auto; height: auto;".to_string()
+    } else {
+        format!(
+            "width: {:.0}%; max-width: none; max-height: none; height: auto;",
+            pdf_zoom() * 100.0
+        )
+    };
+    let pdf_fullscreen_now = pdf_fullscreen();
+    let dialog_class = if is_pdf {
+        if pdf_fullscreen_now {
+            "fs-quicklook-dialog is-pdf is-pdf-fullscreen"
+        } else {
+            "fs-quicklook-dialog is-pdf"
+        }
+    } else {
+        "fs-quicklook-dialog"
+    };
+    let backdrop_class = if is_pdf && pdf_fullscreen_now {
+        "modal-backdrop fs-quicklook-backdrop is-pdf-fullscreen-backdrop"
+    } else {
+        "modal-backdrop fs-quicklook-backdrop"
+    };
+
     rsx! {
         div {
-            class: "modal-backdrop fs-quicklook-backdrop",
+            class: "{backdrop_class}",
             onclick: move |_| on_close.call(()),
             div {
-                class: "fs-quicklook-dialog",
+                class: "{dialog_class}",
                 tabindex: "0",
                 onclick: move |e| e.stop_propagation(),
                 onmounted: move |e| {
@@ -148,27 +234,141 @@ pub fn FsQuickLook(
                         let _ = e.set_focus(true).await;
                     });
                 },
-                onkeydown: move |e| {
-                    if e.key() == Key::Escape {
-                        e.stop_propagation();
-                        on_close.call(());
+                onkeydown: {
+                    let go_pdf = go_pdf_page.clone();
+                    move |e| {
+                        if e.key() == Key::Escape {
+                            e.stop_propagation();
+                            on_close.call(());
+                        } else if is_pdf && e.key() == Key::ArrowLeft {
+                            if cur_pdf_page > 1 {
+                                e.stop_propagation();
+                                go_pdf.call(cur_pdf_page - 1);
+                            }
+                        } else if is_pdf && e.key() == Key::ArrowRight {
+                            if cur_pdf_page < total_pdf_pages {
+                                e.stop_propagation();
+                                go_pdf.call(cur_pdf_page + 1);
+                            }
+                        }
                     }
                 },
                 div { class: "fs-quicklook-header",
                     div { class: "fs-quicklook-title",
                         Icon { kind: kind_icon(&kind, entry.is_dir), size: 18 }
                         span { class: "fs-quicklook-name", "{entry.name}" }
+                        if is_pdf {
+                            span { class: "fs-quicklook-pdf-badge", "PDF fullscreen viewer" }
+                        }
                     }
-                    button {
-                        class: "icon-button sm",
-                        r#type: "button",
-                        title: "Close (Esc)",
-                        onclick: move |_| on_close.call(()),
-                        Icon { kind: IconKind::Close, size: 16 }
+                    div { class: "fs-quicklook-header-actions",
+                        if is_pdf {
+                            button {
+                                class: "icon-button sm",
+                                r#type: "button",
+                                title: if pdf_fullscreen_now { "Exit fullscreen" } else { "Fullscreen" },
+                                aria_label: if pdf_fullscreen_now { "Exit fullscreen" } else { "Fullscreen" },
+                                onclick: move |_| pdf_fullscreen.set(!pdf_fullscreen()),
+                                Icon {
+                                    kind: if pdf_fullscreen_now { IconKind::Minimize } else { IconKind::Maximize },
+                                    size: 16
+                                }
+                            }
+                        }
+                        button {
+                            class: "icon-button sm",
+                            r#type: "button",
+                            title: "Close (Esc)",
+                            aria_label: "Close preview",
+                            onclick: move |_| on_close.call(()),
+                            Icon { kind: IconKind::Close, size: 16 }
+                        }
                     }
                 }
-                div { class: "fs-quicklook-body",
-                    if entry.is_dir {
+                div { class: if is_pdf { "fs-quicklook-body is-pdf" } else { "fs-quicklook-body" },
+                    if is_pdf {
+                        div { class: "fs-quicklook-pdf-wrap",
+                            div { class: "fs-quicklook-pdf-toolbar",
+                                div { class: "fs-quicklook-pdf-pager",
+                                    button {
+                                        class: "icon-button sm",
+                                        r#type: "button",
+                                        title: "Previous page (Left arrow)",
+                                        aria_label: "Previous page",
+                                        disabled: loading() || pdf_page_loading() || cur_pdf_page <= 1,
+                                        onclick: {
+                                            let go = go_pdf_page.clone();
+                                            move |_| go.call(cur_pdf_page.saturating_sub(1).max(1))
+                                        },
+                                        Icon { kind: IconKind::ChevronLeft, size: 16 }
+                                    }
+                                    span { class: "fs-quicklook-pdf-count", "Page {cur_pdf_page} / {total_pdf_pages}" }
+                                    button {
+                                        class: "icon-button sm",
+                                        r#type: "button",
+                                        title: "Next page (Right arrow)",
+                                        aria_label: "Next page",
+                                        disabled: loading() || pdf_page_loading() || cur_pdf_page >= total_pdf_pages,
+                                        onclick: {
+                                            let go = go_pdf_page.clone();
+                                            move |_| go.call((cur_pdf_page + 1).min(total_pdf_pages))
+                                        },
+                                        Icon { kind: IconKind::ChevronRight, size: 16 }
+                                    }
+                                }
+                                div { class: "fs-quicklook-pdf-zoom",
+                                    button {
+                                        class: "icon-button sm",
+                                        r#type: "button",
+                                        title: "Zoom out",
+                                        aria_label: "Zoom out",
+                                        disabled: pdf_zoom() <= 0.75,
+                                        onclick: move |_| pdf_zoom.set((pdf_zoom() - 0.25).max(0.75)),
+                                        Icon { kind: IconKind::ZoomOut, size: 15 }
+                                    }
+                                    span { class: "fs-quicklook-pdf-zoom-val", "{zoom_pct}%" }
+                                    button {
+                                        class: "icon-button sm",
+                                        r#type: "button",
+                                        title: "Zoom in",
+                                        aria_label: "Zoom in",
+                                        disabled: pdf_zoom() >= 3.0,
+                                        onclick: move |_| pdf_zoom.set((pdf_zoom() + 0.25).min(3.0)),
+                                        Icon { kind: IconKind::ZoomIn, size: 15 }
+                                    }
+                                    button {
+                                        class: "fs-quicklook-pdf-fit-btn",
+                                        r#type: "button",
+                                        title: "Fit page",
+                                        onclick: move |_| pdf_zoom.set(1.0),
+                                        "Fit"
+                                    }
+                                }
+                            }
+                            div { class: "fs-quicklook-pdf-stage",
+                                if loading() && pdf_img_now.is_empty() {
+                                    div { class: "fs-quicklook-loading", "Loading PDF preview." }
+                                } else if let Some(err) = pdf_error_now {
+                                    div { class: "fs-quicklook-error",
+                                        Icon { kind: IconKind::Alert, size: 24 }
+                                        p { "{err}" }
+                                    }
+                                } else if pdf_page_loading() {
+                                    div { class: "fs-quicklook-loading", "Rendering page {cur_pdf_page}." }
+                                } else if !pdf_img_now.is_empty() {
+                                    img {
+                                        class: "fs-quicklook-pdf-page",
+                                        src: "{pdf_img_now}",
+                                        alt: "{entry.name} - page {cur_pdf_page}",
+                                        style: "{pdf_zoom_style}",
+                                        draggable: "false",
+                                    }
+                                } else {
+                                    div { class: "fs-quicklook-loading", "No page preview available." }
+                                }
+                            }
+                        }
+                    } else if entry.is_dir {
                         div { class: "fs-quicklook-folder",
                             Icon { kind: IconKind::Folder, size: 56 }
                             p { "Folder preview" }
@@ -182,7 +382,7 @@ pub fn FsQuickLook(
                             }
                         }
                     } else if loading() {
-                        div { class: "fs-quicklook-loading", "Loading preview…" }
+                        div { class: "fs-quicklook-loading", "Loading preview." }
                     } else if let Some(err) = error() {
                         div { class: "fs-quicklook-error",
                             Icon { kind: IconKind::Alert, size: 24 }
@@ -220,23 +420,12 @@ pub fn FsQuickLook(
                                     }
                                 }
                             },
-                            "pdf" => rsx! {
-                                div { class: "fs-quicklook-media fs-quicklook-pdf",
-                                    if !pdf_img.read().is_empty() {
-                                        img {
-                                            class: "fs-quicklook-pdf-page",
-                                            src: "{pdf_img}",
-                                            alt: "{entry.name}",
-                                        }
-                                    }
-                                }
-                            },
                             "text" => rsx! {
                                 if let Some(res) = text_res() {
                                     if res.binary {
                                         div { class: "fs-quicklook-folder",
                                             Icon { kind: IconKind::File, size: 40 }
-                                            p { "Binary file — no text preview available." }
+                                            p { "Binary file - no text preview available." }
                                         }
                                     } else if is_markdown {
                                         div { class: "fs-quicklook-text-wrap",
@@ -277,10 +466,10 @@ pub fn FsQuickLook(
                 div { class: "fs-quicklook-footer",
                     div { class: "fs-quicklook-meta",
                         span { "{size_label}" }
-                        span { " · " }
+                        span { " - " }
                         span { "Modified {modified_label}" }
                         if entry.is_symlink {
-                            span { " · Symlink" }
+                            span { " - Symlink" }
                         }
                     }
                     div { class: "fs-quicklook-actions",

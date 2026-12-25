@@ -1,5 +1,6 @@
 """PDF Editor, Scan-to-PDF, Stamping, Annotation, and Offline OCR endpoints."""
 
+import json
 from typing import Optional
 from fastapi import APIRouter, File, Form, UploadFile
 
@@ -10,9 +11,13 @@ from backend.services.pdf_studio import (
     apply_pdf_form_ops,
     apply_pdf_markup,
     apply_pdf_standards,
+    audit_pdf_preflight,
     compare_pdfs,
     compress_pdf,
+    export_pdf_xfdf,
+    extract_pdf_attachment,
     images_to_pdf,
+    import_pdf_xfdf,
     inspect_pdf,
     inspect_pdf_forms,
     inspect_pdf_signatures,
@@ -184,6 +189,8 @@ async def pdf_ocr_endpoint(
     file: UploadFile = File(...),
     output_format: str = Form("txt"),
     output_name: str = Form(""),
+    pre_cleanup: bool = Form(False),
+    binarize: bool = Form(False),
 ) -> dict:
     try:
         content = await file.read()
@@ -192,6 +199,8 @@ async def pdf_ocr_endpoint(
             content,
             output_format=output_format,
             output_name=output_name,
+            pre_cleanup=pre_cleanup,
+            binarize=binarize,
         )
     except Exception as exc:
         return {"success": False, "error": str(exc)}
@@ -293,10 +302,74 @@ async def pdf_render_page_endpoint(
     page_num: int = Form(1),
     zoom: float = Form(1.4),
     password: str = Form(""),
+    hidden_layers_json: str = Form("[]"),
 ) -> dict:
     try:
         content = await file.read()
-        return render_pdf_page(content, page_num=page_num, zoom=zoom, password=password)
+        try:
+            hidden_layers = json.loads(hidden_layers_json or "[]")
+            if not isinstance(hidden_layers, list):
+                hidden_layers = []
+        except Exception:
+            hidden_layers = []
+        return render_pdf_page(
+            content,
+            page_num=page_num,
+            zoom=zoom,
+            password=password,
+            hidden_layers=hidden_layers,
+        )
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
+@router.post("/api/pdf/attachment/extract")
+async def pdf_extract_attachment_endpoint(
+    file: UploadFile = File(...),
+    name: str = Form(...),
+    password: str = Form(""),
+) -> dict:
+    try:
+        content = await file.read()
+        return extract_pdf_attachment(content, name=name, password=password)
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
+@router.post("/api/pdf/xfdf/export")
+async def pdf_xfdf_export_endpoint(
+    file: UploadFile = File(...),
+    password: str = Form(""),
+) -> dict:
+    try:
+        content = await file.read()
+        return export_pdf_xfdf(content, password=password)
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
+@router.post("/api/pdf/xfdf/import")
+async def pdf_xfdf_import_endpoint(
+    file: UploadFile = File(...),
+    xfdf_xml: str = Form(...),
+    output_name: str = Form("Annotated_XFDF"),
+    password: str = Form(""),
+) -> dict:
+    try:
+        content = await file.read()
+        return import_pdf_xfdf(content, xfdf_xml=xfdf_xml, output_name=output_name, password=password)
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
+@router.post("/api/pdf/preflight")
+async def pdf_preflight_endpoint(
+    file: UploadFile = File(...),
+    password: str = Form(""),
+) -> dict:
+    try:
+        content = await file.read()
+        return audit_pdf_preflight(content, password=password)
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 

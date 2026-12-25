@@ -2,6 +2,21 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.02]
+- **PDF Studio (`storytold/pdfcraft` 10/10 Parity):**
+  - Full Document Properties Inspector (PDF version, creator/producer, tagged status, form fields, OCG layers, embedded attachments, 8-flag permissions matrix, embedded font list & status).
+  - Interactive OCG Layer toggles with live page re-render (`set_layer_ui_config`) and embedded attachment Open/Extract (`/api/pdf/attachment/extract`).
+  - Named Undo/Redo history (`Move`, `Rotate`, `Duplicate`, `Remove`) persisting across saves.
+  - Lossless `merge_pdfs` preserving nested bookmarks, links, annotations, form widgets, and collision-safe embedded attachments.
+  - Reading layouts (`1P` / `2P` Two-Up Facing / `All` Continuous), bookmark search filter, PDF page labels, and thumbnail zoom slider (`50–150%`).
+  - Atomic temp-file PDF writes, amber dirty-tab indicator dot (`●`), and local crash-recovery autosave (metadata only; never caches decrypted bytes).
+  - XFDF annotation export/import with `inreplyto` thread metadata (`/api/pdf/xfdf/export`, `/api/pdf/xfdf/import`).
+  - OCR pre-cleanup (EXIF auto-rotate, denoise, optional binarize) & suspect-word confidence scoring.
+  - Accessibility (`a11y`), print preflight, orientation, and XFA detection audit (`/api/pdf/preflight`).
+- **Convert Reliability & Truth-in-Advertising (`feature_scope_fix.md`):**
+  - Reconciled README, frontend targets, and `/api/convert/formats` (removed invalid `.doc` and video self-targets, guarded `xlsxwriter`).
+  - Cleanup of cancelled job outputs, batch ZIP includes user `.zip` outputs while excluding self from history, transient poll retries (3×), timeout auto-cancel, and cancel error toast.
+
 ## [v0.9.01]
 
 ### Added — File Manager (Arke-Inspired Phases A, B & C)

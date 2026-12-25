@@ -6,6 +6,7 @@ use crate::app::Route;
 use crate::components::icons::{Icon, IconKind};
 use crate::components::logo::Logo;
 use crate::components::toast::use_toast;
+use crate::path_display::friendly_storage_path;
 
 #[derive(Clone, PartialEq)]
 struct RecentEntry {
@@ -216,6 +217,7 @@ pub fn Home() -> Element {
         0.0
     };
     let workspace_path = workspace_root();
+    let workspace_display_path = friendly_storage_path(&workspace_path);
     let device_file_total = image_count() + video_count() + audio_count() + document_count();
 
     rsx! {
@@ -245,8 +247,8 @@ pub fn Home() -> Element {
                     div { class: "home-storage-card-head",
                         div { class: "home-storage-title",
                             span { class: "home-storage-eyebrow", "All files" }
-                            if !workspace_path.is_empty() {
-                                span { class: "home-storage-path", title: "{workspace_path}", "{workspace_path}" }
+                            if !workspace_display_path.is_empty() {
+                                span { class: "home-storage-path", title: "{workspace_display_path}", "{workspace_display_path}" }
                             }
                         }
                         span { class: "home-storage-pct",

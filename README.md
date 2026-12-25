@@ -1,6 +1,6 @@
-# FastMojoApp (FMA) ⚡ v0.9.01
+# FastMojoApp (FMA) ⚡ v0.9.02
 
-[![Version](https://img.shields.io/badge/Version-v0.9.01-6366f1?style=for-the-badge)](https://github.com/Jayanth0721/FastMojoApp-FMA/releases/tag/v0.9.01)
+[![Version](https://img.shields.io/badge/Version-v0.9.02-6366f1?style=for-the-badge)](https://github.com/Jayanth0721/FastMojoApp-FMA/releases/tag/v0.9.02)
 [![GitHub Downloads](https://img.shields.io/github/downloads/Jayanth0721/FastMojoApp-FMA/total?style=for-the-badge&color=2563eb&label=Downloads)](https://github.com/Jayanth0721/FastMojoApp-FMA/releases)
 [![GitHub Release](https://img.shields.io/github/v/release/Jayanth0721/FastMojoApp-FMA?style=for-the-badge&color=0ea5e9)](https://github.com/Jayanth0721/FastMojoApp-FMA/releases)
 [![GitHub Stars](https://img.shields.io/github/stars/Jayanth0721/FastMojoApp-FMA?style=for-the-badge&color=f59e0b)](https://github.com/Jayanth0721/FastMojoApp-FMA/stargazers)
@@ -46,7 +46,7 @@ FastMojoApp grew out of a simple goal: replace three separate everyday desktop t
 
 ### 1. File & All-in-One PDF Studio
 - **Format Converter & Radial Format Wheel**: Drop or upload single/batch files to pop open an animated **Radial Format Wheel** around your file (`1-click Auto-Convert` supported):
-  - **Documents & E-Books**: `PDF ↔ DOCX/PPTX/TXT/MD/HTML`, `EPUB`, `RTF`
+  - **Documents & E-Books**: `PDF → DOCX / PPTX / TXT`, `DOCX / PPTX / TXT / MD → PDF`, `MD / EPUB / RTF → HTML`, plus universal `ZIP` / `TAR.GZ` packaging
   - **Images & Animations**: `PNG ↔ JPG/JPEG/WEBP/BMP/TIFF/GIF/APNG/ICO/PDF` with quality & Lanczos scaling
   - **Structured Data & Sheets**: `JSON ↔ JSONL/NDJSON ↔ YAML ↔ TOML ↔ XML ↔ CSV ↔ XLSX`
   - **Video & Audio**: `MP4`, `WEBM`, `MOV`, `MKV`, `AVI`, `GIF`, `APNG`, `MP3`, `M4A`, `WAV`, `AAC`, `FLAC`, `OGG`, `MP4A` with bitrate controls
@@ -77,7 +77,7 @@ FastMojoApp grew out of a simple goal: replace three separate everyday desktop t
 - **Installer-Style Setup Wizard**: On first launch (or anytime from Settings), pick a custom destination folder via native OS folder browser, configure local module permissions, and auto-create `uploads/`, `converted/`, and `vault/`.
 - **Edit Storage Directories Live**: Change `Workspace Root`, `Uploads`, `Converted`, or `Vault` paths right inside **Settings** without restarting.
 - **LAN Privacy Lock**: When launched on Windows Desktop (`desktop.py`), remote Wi-Fi guests can access only shared Wireless Cast & Movie Party streams while Vault, Converter, and Settings stay locked to localhost unless **Full LAN** is toggled on in Settings.
-- **Shell & Motion**: Fixed full-height sidebar navigation with collapse-to-fullscreen workspace expansion, dedicated Settings gear & menu-bar Refresh, `Inter` + `Plus Jakarta Sans` typography, Light / Dark / Flux themes, `Ctrl+K` Command Palette, and GPU-composited **Anime.js** choreography (`prefers-reduced-motion` aware).
+- **Shell & Motion**: Fixed full-height sidebar navigation with collapse-to-fullscreen workspace expansion, dedicated Settings gear & menu-bar Refresh, `Inter` + `Plus Jakarta Sans` typography, Light / Obsidian Dark / Flux / Glass themes, `Ctrl+K` Command Palette, and GPU-composited **Anime.js** choreography (`prefers-reduced-motion` aware).
 
 ### 5. Cloud & Home Server / NAS Integrations
 - Connect **CasaOS**, **TrueNAS**, **WebDAV**, or pre-configured **Google Drive** / **Dropbox** profiles, inspect status pings, and browse/import media cleanly over LAN.
@@ -88,12 +88,12 @@ FastMojoApp grew out of a simple goal: replace three separate everyday desktop t
 
 | Category | Input Formats | Target Formats |
 | :--- | :--- | :--- |
-| **Documents** | `PDF`, `DOCX`, `PPTX`, `PPT`, `TXT`, `MD` | `PDF`, `DOCX`, `PPTX`, `TXT`, `MD`, `HTML` |
-| **Images** | `PNG`, `JPG`, `JPEG`, `WEBP`, `BMP`, `TIFF`, `GIF`, `ICO` | `JPG`, `PNG`, `WEBP`, `PDF`, `BMP`, `ICO` (`MP4` from `GIF`) |
-| **Media (Video)** | `MP4`, `MKV`, `MOV`, `AVI`, `WEBM` | `MP3`, `WAV`, `AAC`, `FLAC`, `OGG`, `M4A`, `MP4A`, `GIF`, `MP4`, `WEBM` |
-| **Media (Audio)** | `MP3`, `WAV`, `AAC`, `FLAC`, `OGG`, `M4A`, `MP4A`, `WMA` | `MP3`, `WAV`, `AAC`, `FLAC`, `OGG`, `M4A`, `MP4A` |
-| **Data & Sheets** | `CSV`, `JSON` | `XLSX` (Excel), `JSON`, `HTML Table`, `CSV`, `TXT` |
-| **Archives** | Any converted files / split PDFs | `.zip` batch / split archives |
+| **Documents** | `PDF`, `DOCX`, `PPTX` *(OOXML)*, `TXT`, `MD`, `EPUB`, `RTF` | `PDF`, `DOCX`, `PPTX`, `TXT`, `MD`, `HTML` *(from `MD`/`EPUB`/`RTF`)* + `ZIP` / `TAR.GZ` |
+| **Images** | `PNG`, `JPG`, `JPEG`, `WEBP`, `BMP`, `TIFF`, `GIF`, `APNG`, `ICO` | `JPG`, `PNG`, `WEBP`, `PDF`, `BMP`, `ICO` (`MP4`/`APNG` from `GIF`) + `ZIP` / `TAR.GZ` |
+| **Media (Video)** | `MP4`, `MKV`, `MOV`, `AVI`, `WEBM` | Other video formats, `GIF`, `APNG`, `MP3`, `M4A`, `WAV`, `AAC`, `FLAC`, `OGG`, `MP4A` + `ZIP` / `TAR.GZ` |
+| **Media (Audio)** | `MP3`, `WAV`, `AAC`, `FLAC`, `OGG`, `M4A`, `MP4A` | Other audio formats + `ZIP` / `TAR.GZ` |
+| **Data & Sheets** | `CSV`, `XLSX`, `JSON`, `JSONL`/`NDJSON`, `YAML`/`YML`, `TOML`, `XML` | Cross-convert across formats + `HTML` *(from `CSV`/`XLSX`)*, `TXT` *(pretty JSON from structured data)*, `ZIP` / `TAR.GZ` |
+| **Archives** | `ZIP`, `TAR`, `TAR.GZ`/`TGZ`, `TAR.BZ2`/`TBZ2`, `TAR.XZ`/`TXZ`, `7Z`, `RAR` | Cross-convert between `ZIP`, `TAR`, `TAR.GZ`, `TAR.BZ2`, `TAR.XZ` |
 
 ---
 

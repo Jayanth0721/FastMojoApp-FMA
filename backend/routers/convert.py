@@ -10,6 +10,7 @@ from backend.services.converter import (
     create_batch_zip,
     delete_converted_file,
     get_converted_file_response,
+    get_supported_target_formats,
     list_converted_files,
 )
 from backend.services.jobs import cancel_job, get_job_status, submit_convert_job
@@ -40,7 +41,9 @@ async def convert_file(
 
 @router.get("/api/convert/formats")
 def convert_formats() -> dict:
-    return {"formats": SUPPORTED_FORMATS}
+    return {
+        "formats": {k: get_supported_target_formats(k) for k in SUPPORTED_FORMATS}
+    }
 
 
 @router.get("/api/convert/list")

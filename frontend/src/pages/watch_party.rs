@@ -141,6 +141,17 @@ pub fn WatchStream(filename: String) -> Element {
         div { class: "stream-solo-shell",
             div { class: "stream-solo-topbar",
                 div { class: "stream-solo-title-wrap",
+                    button {
+                        class: "stream-back-btn",
+                        r#type: "button",
+                        title: "Back to Media Library",
+                        aria_label: "Back to Media Library",
+                        onclick: move |_| {
+                            nav.push(Route::Media {});
+                        },
+                        Icon { kind: IconKind::ChevronLeft, size: 18 }
+                        span { "Back" }
+                    }
                     span { class: "stream-mode-chip", "Wireless Cast" }
                     h2 { class: "stream-solo-title", "{decoded_name}" }
                 }
@@ -597,9 +608,22 @@ pub fn MoviePartyView(party_id: String) -> Element {
         return rsx! {
             div { class: "party-join-backdrop",
                 div { class: "party-join-card",
-                    div { class: "party-join-badge",
-                        span { class: "live-dot-red" }
-                        span { "Movie Party • #{clean_pid}" }
+                    div { class: "party-join-top",
+                        button {
+                            class: "stream-back-btn",
+                            r#type: "button",
+                            title: "Back to Home",
+                            aria_label: "Back to Home",
+                            onclick: move |_| {
+                                nav.push(Route::Home {});
+                            },
+                            Icon { kind: IconKind::ChevronLeft, size: 16 }
+                            span { "Back" }
+                        }
+                        div { class: "party-join-badge",
+                            span { class: "live-dot-red" }
+                            span { "Movie Party • #{clean_pid}" }
+                        }
                     }
                     h1 { class: "party-join-title", "{movie_title}" }
                     p { class: "party-join-sub",
@@ -676,6 +700,17 @@ pub fn MoviePartyView(party_id: String) -> Element {
         div { class: "stream-solo-shell party-guest-shell",
             div { class: "stream-solo-topbar",
                 div { class: "stream-solo-title-wrap",
+                    button {
+                        class: "stream-back-btn",
+                        r#type: "button",
+                        title: "Back to Home",
+                        aria_label: "Back to Home",
+                        onclick: move |_| {
+                            nav.push(Route::Home {});
+                        },
+                        Icon { kind: IconKind::ChevronLeft, size: 18 }
+                        span { "Back" }
+                    }
                     span { class: "stream-mode-chip party-chip", "Movie Party • #{clean_pid}" }
                     h2 { class: "stream-solo-title", "{title_now}" }
                 }

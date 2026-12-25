@@ -15,6 +15,9 @@ use crate::api::types::{
 use crate::api::ApiClient;
 use crate::components::icons::{Icon, IconKind};
 use crate::components::update_modal::{read_local_pref, write_local_pref};
+use crate::path_display::{
+    android_breadcrumb_prefix, friendly_segment_label, friendly_storage_path, raw_storage_input,
+};
 
 pub const DETAILS_ROW_H: f64 = 30.0;
 pub const LIST_ROW_H: f64 = 38.0;
@@ -798,6 +801,25 @@ pub fn path_breadcrumbs(path: &str) -> Vec<(String, String)> {
                 return crumbs;
             }
         }
+    }
+    if let Some((label, root_target, rest)) = android_breadcrumb_prefix(path) {
+        out.push((label, root_target.clone()));
+        let mut acc = root_target;
+        for (i, seg) in rest.split('/').filter(|s| !s.is_empty() && *s != ".").enumerate() {
+            if acc.ends_with('/') {
+                acc.push_str(seg);
+            } else {
+                acc.push('/');
+                acc.push_str(seg);
+            }
+            let seg_label = if i == 0 {
+                friendly_segment_label(seg).to_string()
+            } else {
+                seg.to_string()
+            };
+            out.push((seg_label, acc.clone()));
+        }
+        return out;
     }
     if path.starts_with("\\\\") {
         let parts: Vec<&str> = path
@@ -1895,7 +1917,7 @@ fn render_miller_column(
     let highlight = in_path_child.unwrap_or_default().to_string();
     rsx! {
         div { class: "fs-miller-col ancestor",
-            div { class: "fs-miller-col-head", title: "{col_path}", span { "{col_title}" } }
+            div { class: "fs-miller-col-head", title: "{friendly_storage_path(&col_path)}", span { "{col_title}" } }
             div { class: "fs-miller-col-body",
                 if col.loading {
                     div { class: "fs-miller-empty", "Loading…" }
@@ -1921,7 +1943,7 @@ fn render_miller_column(
                                 div {
                                     key: "{epath}",
                                     class: "{row_cls}",
-                                    title: "{entry.path}",
+                                    title: "{friendly_storage_path(&entry.path)}",
                                     onclick: move |_| {
                                         if is_dir {
                                             nav.call(target.clone());
@@ -1981,7 +2003,7 @@ fn render_miller_preview(
                             div {
                                 key: "{epath}",
                                 class: "fs-miller-row",
-                                title: "{entry.path}",
+                                title: "{friendly_storage_path(&entry.path)}",
                                 onclick: move |_| {
                                     if is_dir {
                                         nav.call(target.clone());
@@ -2005,7 +2027,7 @@ fn render_miller_preview(
         }
         return rsx! {
             div { class: "fs-miller-col preview",
-                div { class: "fs-miller-col-head", title: "{dir}", span { "{dir_title}" } }
+                div { class: "fs-miller-col-head", title: "{friendly_storage_path(&dir)}", span { "{dir_title}" } }
                 div { class: "fs-miller-col-body",
                     for node in body {
                         {node}
@@ -2016,19 +2038,20 @@ fn render_miller_preview(
     }
     if let Some(entry) = preview_file {
         let entry = entry.clone();
+        let entry_path_display = friendly_storage_path(&entry.path);
         return rsx! {
             div { class: "fs-miller-col preview",
-                div { class: "fs-miller-col-head", title: "{entry.path}", span { "Preview" } }
+                div { class: "fs-miller-col-head", title: "{entry_path_display}", span { "Preview" } }
                 div { class: "fs-miller-col-body",
                     div { class: "fs-miller-preview-card",
                         div { class: "fs-miller-preview-icon",
                             Icon { kind: kind_icon(&entry.kind, false), size: 40 }
                         }
-                        div { class: "fs-miller-preview-name", title: "{entry.path}", "{entry.name}" }
+                        div { class: "fs-miller-preview-name", title: "{entry_path_display}", "{entry.name}" }
                         div { class: "fs-miller-preview-meta", "{type_label(&entry)}" }
                         div { class: "fs-miller-preview-meta", "{format_bytes(entry.size)}" }
                         div { class: "fs-miller-preview-meta", "Modified {format_modified(entry.modified_ms)}" }
-                        div { class: "fs-miller-preview-path", title: "{entry.path}", "{entry.path}" }
+                        div { class: "fs-miller-preview-path", title: "{entry_path_display}", "{entry_path_display}" }
                         button {
                             class: "btn-secondary fs-miller-preview-btn",
                             r#type: "button",
@@ -2162,6 +2185,8 @@ pub fn render_pane(
     let address_id = format!("fs-address-input-{pane_id}");
     let content_id = format!("fs-content-{pane_id}");
     let address_value = pane.address_input.clone();
+    let address_display = friendly_storage_path(&address_value);
+    let address_raw_hint = path_now.clone();
     let next_cursor_now = pane.next_cursor.clone();
     let marks: &HashMap<String, &'static str> = if pane_idx == 0 {
         &compare.left_marks
@@ -2426,7 +2451,7 @@ pub fn render_pane(
                                 button {
                                     class: if is_last { "fs-crumb current" } else { "fs-crumb" },
                                     r#type: "button",
-                                    title: "{target}",
+                                    title: "{friendly_storage_path(&target)}",
                                     onclick: move |_| navigate.call(target.clone()),
                                     "{label}"
                                 }
@@ -2448,8 +2473,11 @@ pub fn render_pane(
                     spellcheck: "false",
                     autocomplete: "off",
                     placeholder: "Type a path and press Enter (Ctrl+L)",
-                    value: "{address_value}",
-                    oninput: move |e| set_address.call(e.value()),
+                    value: "{address_display}",
+                    oninput: move |e| {
+                        let raw = raw_storage_input(&e.value(), &address_raw_hint);
+                        set_address.call(raw);
+                    },
                     onkeydown: move |e: KeyboardEvent| {
                         match e.key() {
                             Key::Enter => {
@@ -2883,7 +2911,7 @@ pub fn render_pane(
                                 }
                             }
                             div { key: "miller-current-{pane_id}", class: "fs-miller-col current",
-                                div { class: "fs-miller-col-head", title: "{path_now}", span { "{current_col_title}" } }
+                                div { class: "fs-miller-col-head", title: "{friendly_storage_path(&path_now)}", span { "{current_col_title}" } }
                                 div {
                                     class: "fs-miller-col-body fs-miller-scroll",
                                     onmounted: move |e| {
@@ -2951,7 +2979,7 @@ pub fn render_pane(
                                                         key: "{entry.path}",
                                                         class: "{cls}",
                                                         style: "{row_style}",
-                                                        title: "{entry.path}",
+                                                        title: "{friendly_storage_path(&entry.path)}",
                                                         onclick: move |e: MouseEvent| {
                                                             let ctrl = e.modifiers().contains(Modifiers::CONTROL) || e.modifiers().contains(Modifiers::META);
                                                             let shift = e.modifiers().contains(Modifiers::SHIFT);
@@ -3024,7 +3052,7 @@ pub fn render_pane(
                                                                     div {
                                                                         key: "{entry.path}",
                                                                         class: "{cls}",
-                                                                        title: "{entry.path}",
+                                                                        title: "{friendly_storage_path(&entry.path)}",
                                                                         onclick: move |e: MouseEvent| {
                                                                             let ctrl = e.modifiers().contains(Modifiers::CONTROL) || e.modifiers().contains(Modifiers::META);
                                                                             let shift = e.modifiers().contains(Modifiers::SHIFT);
@@ -3107,7 +3135,7 @@ pub fn render_pane(
                                             key: "{entry.path}",
                                             class: "{cls}",
                                             style: "{cell_style}",
-                                            title: "{entry.path}",
+                                            title: "{friendly_storage_path(&entry.path)}",
                                             onclick: move |e: MouseEvent| {
                                                 let ctrl = e.modifiers().contains(Modifiers::CONTROL) || e.modifiers().contains(Modifiers::META);
                                                 let shift = e.modifiers().contains(Modifiers::SHIFT);

@@ -522,6 +522,8 @@ def convert_media(
 
 def convert_csv_to_xlsx(content: bytes, out_path: str) -> None:
     """Convert CSV data to a formatted Excel XLSX workbook."""
+    if not XLSX_AVAILABLE:
+        raise RuntimeError("xlsxwriter is not installed; XLSX export is unavailable.")
     text = content.decode("utf-8", errors="replace")
     wb = xlsxwriter.Workbook(out_path)
     ws = wb.add_worksheet("Data")
@@ -1495,17 +1497,20 @@ def convert_uploaded_document(
 def create_batch_zip(filenames: Optional[list[str]] = None) -> Path:
     """Create a zip archive of converted files in CONVERT_DIR for batch download."""
     CONVERT_DIR.mkdir(parents=True, exist_ok=True)
-    zip_path = CONVERT_DIR / "FastMojo_Batch_Converted.zip"
+    batch_name = "FastMojo_Batch_Converted.zip"
+    zip_path = CONVERT_DIR / batch_name
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         if filenames:
             for fn in filenames:
                 clean = safe_filename(fn)
+                if clean == batch_name:
+                    continue
                 fp = safe_resolve(CONVERT_DIR, clean)
                 if fp.exists() and fp.is_file():
                     zf.write(fp, arcname=clean)
         else:
             for fp in CONVERT_DIR.iterdir():
-                if fp.is_file() and not fp.name.endswith(".zip") and not fp.name.startswith("."):
+                if fp.is_file() and fp.name != batch_name and not fp.name.startswith("."):
                     zf.write(fp, arcname=fp.name)
     return zip_path
 
@@ -1517,7 +1522,7 @@ def list_converted_files() -> list[dict[str, Any]]:
     files = [
         p
         for p in CONVERT_DIR.iterdir()
-        if p.is_file() and not p.name.startswith(".")
+        if p.is_file() and not p.name.startswith(".") and p.name != "FastMojo_Batch_Converted.zip"
     ]
     files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
     return [

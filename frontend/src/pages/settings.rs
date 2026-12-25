@@ -6,6 +6,7 @@ use crate::app::{BackendHealthState, SetupWizardState, ThemeState, UpdateState};
 use crate::components::icons::{Icon, IconKind};
 use crate::components::toast::use_toast;
 use crate::components::update_modal::{now_epoch_ms, stamp_last_check};
+use crate::path_display::{friendly_storage_path, raw_storage_input};
 
 #[component]
 pub fn Settings() -> Element {
@@ -214,17 +215,18 @@ pub fn Settings() -> Element {
                                             div { class: "setup-path-row",
                                                 input {
                                                     class: "input",
-                                                    value: "{storage_root}",
+                                                    value: "{friendly_storage_path(&storage_root())}",
                                                     oninput: move |e| {
                                                         let val = e.value();
-                                                        let clean = val.trim_end_matches(['/', '\\']);
+                                                        let raw = raw_storage_input(&val, &storage_root());
+                                                        let clean = raw.trim_end_matches(['/', '\\']);
                                                         let sep = if clean.contains('/') && !clean.contains('\\') { "/" } else { "\\" };
                                                         if !clean.is_empty() {
                                                             storage_uploads.set(format!("{clean}{sep}uploads"));
                                                             storage_converted.set(format!("{clean}{sep}converted"));
                                                             storage_vault.set(format!("{clean}{sep}vault"));
                                                         }
-                                                        storage_root.set(val);
+                                                        storage_root.set(raw);
                                                     },
                                                 }
                                                 button {
@@ -257,15 +259,36 @@ pub fn Settings() -> Element {
                                         }
                                         div { class: "pdf-field",
                                             label { class: "label", "Uploads Folder" }
-                                            input { class: "input", value: "{storage_uploads}", oninput: move |e| storage_uploads.set(e.value()) }
+                                            input {
+                                                class: "input",
+                                                value: "{friendly_storage_path(&storage_uploads())}",
+                                                oninput: move |e| {
+                                                    let raw = raw_storage_input(&e.value(), &storage_uploads());
+                                                    storage_uploads.set(raw);
+                                                },
+                                            }
                                         }
                                         div { class: "pdf-field",
                                             label { class: "label", "Converted Folder" }
-                                            input { class: "input", value: "{storage_converted}", oninput: move |e| storage_converted.set(e.value()) }
+                                            input {
+                                                class: "input",
+                                                value: "{friendly_storage_path(&storage_converted())}",
+                                                oninput: move |e| {
+                                                    let raw = raw_storage_input(&e.value(), &storage_converted());
+                                                    storage_converted.set(raw);
+                                                },
+                                            }
                                         }
                                         div { class: "pdf-field",
                                             label { class: "label", "Vault Folder" }
-                                            input { class: "input", value: "{storage_vault}", oninput: move |e| storage_vault.set(e.value()) }
+                                            input {
+                                                class: "input",
+                                                value: "{friendly_storage_path(&storage_vault())}",
+                                                oninput: move |e| {
+                                                    let raw = raw_storage_input(&e.value(), &storage_vault());
+                                                    storage_vault.set(raw);
+                                                },
+                                            }
                                         }
                                         div { class: "storage-edit-actions",
                                             button {
@@ -314,15 +337,15 @@ pub fn Settings() -> Element {
                                 } else {
                                     div { class: "storage-row",
                                         span { "Uploads" }
-                                        code { "{info.storage.uploads}" }
+                                        code { title: "{friendly_storage_path(&info.storage.uploads)}", "{friendly_storage_path(&info.storage.uploads)}" }
                                     }
                                     div { class: "storage-row",
                                         span { "Converted" }
-                                        code { "{info.storage.converted}" }
+                                        code { title: "{friendly_storage_path(&info.storage.converted)}", "{friendly_storage_path(&info.storage.converted)}" }
                                     }
                                     div { class: "storage-row",
                                         span { "Vault" }
-                                        code { "{info.storage.vault}" }
+                                        code { title: "{friendly_storage_path(&info.storage.vault)}", "{friendly_storage_path(&info.storage.vault)}" }
                                     }
                                 }
                             }
@@ -598,7 +621,7 @@ pub fn Settings() -> Element {
                             p { "Local-First Desktop & Web Productivity Suite • Zero Cloud Telemetry" }
                         }
                         div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap;",
-                            span { class: "badge badge-success", "v0.9.01 • AGPL-3.0 Open Source" }
+                            span { class: "badge badge-success", "v0.9.02 • AGPL-3.0 Open Source" }
                             button {
                                 class: "button secondary sm",
                                 disabled: checking_update(),
