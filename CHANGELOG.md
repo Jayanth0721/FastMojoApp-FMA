@@ -2,6 +2,14 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.05]
+- **Home Storage Tile Format:** Renamed all 6 tiles to `Category (count)` with size displayed below (`Photos (N)`, `Videos (N)`, `Documents (N)`, `Audio (N)`, `Converted (N)`, `Notes (N)`).
+- **Android Device Category Scan:** Added `/storage/emulated/0` (and `/sdcard` fallback) user folders (`DCIM`, `Pictures`, `Movies`, `Music`, `Documents`, `Download`, `Android/media`, etc.) so Android stops reporting `0 files on device`.
+- **Accurate Disk Totals & Root Label:** Switched Storage card disk readout to SI decimal GB/TB (`format_disk_bytes`) and displays the actual root drive/volume label instead of the app install subfolder.
+- **Cross-Source Category Click Handoff:** Clicking `Photos`/`Videos`/`Audio` opens Media pre-filtered to that format; clicking `Documents` opens File Manager running global `type:document` search across all sources (WhatsApp, Chrome, DCIM, etc.).
+- **Isometric 3D Storage Icons:** Replaced flat glyph icons with transparent flat-shaded isometric 3D SVG icons modeled after `media player.png`.
+- **Home Bottom Alignment:** Stretched `.home-bottom-grid` so Recent Files and Quick File Convert align flush with no dead empty gap below Recent Files.
+
 ## [v0.9.04]
 - **Android Friendly Storage Path Fix:** Fixed package name typo `/com.fastmojoapp.app/files` → `/com.fastmojo.app/files` in `path_display.rs` so Setup Wizard & Home show `Internal storage/FastMojoApp/...`.
 - **Music Player Polish:** Removed top-right blue square play badge (`.music-card-app-chip`) from expanded album-art player.

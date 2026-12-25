@@ -1294,6 +1294,33 @@ fn device_category_for_path(path: &Path) -> Option<&'static str> {
 
 fn device_category_roots(extra_roots: &[String]) -> Vec<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
+    if cfg!(target_os = "android") {
+        for base in ["/storage/emulated/0", "/sdcard"] {
+            let root = Path::new(base);
+            if !root.is_dir() {
+                continue;
+            }
+            for sub in [
+                "DCIM",
+                "Pictures",
+                "Movies",
+                "Music",
+                "Documents",
+                "Download",
+                "Downloads",
+                "Audio",
+                "Podcasts",
+                "Ringtones",
+                "Audiobooks",
+                "Android/media",
+            ] {
+                let p = root.join(sub);
+                if p.is_dir() {
+                    candidates.push(p);
+                }
+            }
+        }
+    }
     if let Some(home) = home_dir() {
         for name in ["Pictures", "Videos", "Music", "Documents", "Downloads", "Desktop", "OneDrive"] {
             let p = home.join(name);

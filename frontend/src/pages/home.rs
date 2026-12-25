@@ -2,7 +2,7 @@ use dioxus::html::{FileData, HasFileData};
 use dioxus::prelude::*;
 
 use crate::api::use_api_client;
-use crate::app::Route;
+use crate::app::{HandoffState, Route};
 use crate::components::icons::{Icon, IconKind};
 use crate::components::logo::Logo;
 use crate::components::toast::use_toast;
@@ -98,9 +98,170 @@ fn format_storage_bytes(bytes: u64) -> String {
     }
 }
 
+/// Decimal SI (1000-based) formatting for physical disk/partition totals (matches Android Settings & OEM specs).
+fn format_disk_bytes(bytes: u64) -> String {
+    if bytes == 0 {
+        return "0 B".to_string();
+    }
+    const KB: f64 = 1000.0;
+    const MB: f64 = 1000.0 * 1000.0;
+    const GB: f64 = 1000.0 * 1000.0 * 1000.0;
+    const TB: f64 = 1000.0 * 1000.0 * 1000.0 * 1000.0;
+    let b = bytes as f64;
+    if b < KB {
+        format!("{bytes} B")
+    } else if b < MB {
+        format!("{:.1} KB", b / KB)
+    } else if b < GB {
+        format!("{:.1} MB", b / MB)
+    } else if b < TB {
+        let gb = b / GB;
+        if gb >= 100.0 {
+            format!("{gb:.0} GB")
+        } else {
+            format!("{gb:.1} GB")
+        }
+    } else {
+        format!("{:.2} TB", b / TB)
+    }
+}
+
+/// Crisp flat-shaded isometric 3D icons matching the user's `media player.png` reference.
+fn iso_storage_icon(kind: &str) -> Element {
+    match kind {
+        // Isometric cinema camcorder directly modeled after `media player.png`
+        "video" => rsx! {
+            svg {
+                view_box: "0 0 64 64",
+                width: "54",
+                height: "54",
+                fill: "none",
+                // Body left face
+                polygon { points: "12,26 32,37 32,53 12,42", fill: "#4f7df3" }
+                // Body top face
+                polygon { points: "12,26 28,17 48,28 32,37", fill: "#7098ff" }
+                // Body right/front face
+                polygon { points: "32,37 48,28 48,44 32,53", fill: "#385ec9" }
+                // Cyan viewfinder LCD screen on left side
+                polygon { points: "16,32 24,36.5 24,42.5 16,38", fill: "#67e8f9" }
+                // Handle & boom mic
+                polygon { points: "22,23 30,18.5 34,20.8 26,25.3", fill: "#cbd5e1" }
+                polygon { points: "30,18.5 39,23.5 39,26 30,21", fill: "#94a3b8" }
+                polygon { points: "32,21 35,22.7 35,31 32,29.3", fill: "#b0b8c5" }
+                polygon { points: "39,21 47,16.5 55,21 47,25.5", fill: "#9ca3af" }
+                polygon { points: "39,21 47,25.5 47,31.5 39,27", fill: "#7c8594" }
+                polygon { points: "47,25.5 55,21 55,27 47,31.5", fill: "#64748b" }
+                // Flared lens hood
+                polygon { points: "42,39 54,32 54,48 42,51", fill: "#4a74e6" }
+                polygon { points: "45,40.5 52,36.5 52,45.5 45,48.5", fill: "#2e4fa8" }
+            }
+        },
+        // Isometric photo gallery frame
+        "photo" => rsx! {
+            svg {
+                view_box: "0 0 64 64",
+                width: "54",
+                height: "54",
+                fill: "none",
+                // Back stacked card
+                polygon { points: "16,22 40,10 54,18 30,30", fill: "#93c5fd" }
+                polygon { points: "30,30 54,18 54,38 30,50", fill: "#3b82f6" }
+                // Front photo card
+                polygon { points: "10,28 34,16 50,25 26,37", fill: "#60a5fa" }
+                polygon { points: "10,28 26,37 26,53 10,44", fill: "#2563eb" }
+                polygon { points: "26,37 50,25 50,41 26,53", fill: "#1d4ed8" }
+                // Sky & mountains inside front face
+                polygon { points: "13,32 23,37.8 23,49 13,43.2", fill: "#e0f2fe" }
+                polygon { points: "13,40 17,37 21,42 23,41 23,49 13,43.2", fill: "#0284c7" }
+                circle { cx: "16.5", cy: "36", r: "1.8", fill: "#facc15" }
+            }
+        },
+        // Isometric stacked documents
+        "document" => rsx! {
+            svg {
+                view_box: "0 0 64 64",
+                width: "54",
+                height: "54",
+                fill: "none",
+                // Bottom sheet
+                polygon { points: "14,40 34,29 50,38 30,49", fill: "#e2e8f0" }
+                polygon { points: "14,40 30,49 30,53 14,44", fill: "#cbd5e1" }
+                polygon { points: "30,49 50,38 50,42 30,53", fill: "#94a3b8" }
+                // Middle sheet
+                polygon { points: "14,32 34,21 50,30 30,41", fill: "#f8fafc" }
+                polygon { points: "14,32 30,41 30,45 14,36", fill: "#e2e8f0" }
+                polygon { points: "30,41 50,30 50,34 30,45", fill: "#cbd5e1" }
+                // Top sheet with rose PDF header stripe
+                polygon { points: "14,23 34,12 50,21 30,32", fill: "#fff1f2" }
+                polygon { points: "22,18.6 34,12 42,16.5 30,23.1", fill: "#f43f5e" }
+                polygon { points: "14,23 30,32 30,36 14,27", fill: "#e11d48" }
+                polygon { points: "30,32 50,21 50,25 30,36", fill: "#be123c" }
+            }
+        },
+        // Isometric audio speaker cube
+        "audio" => rsx! {
+            svg {
+                view_box: "0 0 64 64",
+                width: "54",
+                height: "54",
+                fill: "none",
+                polygon { points: "14,24 32,14 50,24 32,34", fill: "#fcd34d" }
+                polygon { points: "14,24 32,34 32,54 14,44", fill: "#f59e0b" }
+                polygon { points: "32,34 50,24 50,44 32,54", fill: "#d97706" }
+                // Speaker cone on left face
+                ellipse { cx: "23", cy: "40", rx: "5.8", ry: "7.2", fill: "#78350f", transform: "rotate(-26 23 40)" }
+                ellipse { cx: "23", cy: "40", rx: "3.2", ry: "4", fill: "#1f2937", transform: "rotate(-26 23 40)" }
+                circle { cx: "23", cy: "40", r: "1.4", fill: "#fde68a" }
+                // Music note accent on right face
+                path { d: "M40 31v10.5c-.8-.4-2-.2-2.6.5-.7.8-.6 2 .2 2.6.8.6 2 .5 2.7-.3.4-.4.6-1 .6-1.5V34l4-1.8v2.8l-4 1.6", fill: "#fef3c7" }
+            }
+        },
+        // Isometric converter dual blocks
+        "converted" => rsx! {
+            svg {
+                view_box: "0 0 64 64",
+                width: "54",
+                height: "54",
+                fill: "none",
+                // Left cube
+                polygon { points: "10,30 22,23 34,30 22,37", fill: "#6ee7b7" }
+                polygon { points: "10,30 22,37 22,50 10,43", fill: "#10b981" }
+                polygon { points: "22,37 34,30 34,43 22,50", fill: "#059669" }
+                // Right cube
+                polygon { points: "30,22 42,15 54,22 42,29", fill: "#a7f3d0" }
+                polygon { points: "30,22 42,29 42,42 30,35", fill: "#34d399" }
+                polygon { points: "42,29 54,22 54,35 42,42", fill: "#047857" }
+                // Sync arrow bridge
+                path { d: "M24 20l5-3 5 3-5 3-5-3z", fill: "#ecfdf5" }
+                path { d: "M26 45h12l-3-3m3 3l-3 3", stroke: "#d1fae5", stroke_width: "2.2", stroke_linecap: "round", stroke_linejoin: "round" }
+            }
+        },
+        // Isometric notebook / vault binder
+        _ => rsx! {
+            svg {
+                view_box: "0 0 64 64",
+                width: "54",
+                height: "54",
+                fill: "none",
+                polygon { points: "14,24 34,13 52,23 32,34", fill: "#fb7185" }
+                polygon { points: "14,24 32,34 32,52 14,42", fill: "#e11d48" }
+                polygon { points: "32,34 52,23 52,41 32,52", fill: "#fff1f2" }
+                // Spine & pages lines
+                polygon { points: "18,26 22,28.2 22,46.2 18,44", fill: "#9f1239" }
+                polygon { points: "32,39 52,28 52,30 32,41", fill: "#fecdd3" }
+                polygon { points: "32,44 52,33 52,35 32,46", fill: "#fecdd3" }
+                // Ribbon bookmark
+                polygon { points: "39,20 43,22.2 43,31 41,29.5 39,31", fill: "#facc15" }
+            }
+        },
+    }
+}
+
 #[component]
 pub fn Home() -> Element {
     let api = use_api_client();
+    let mut handoff = use_context::<HandoffState>();
+    let nav = use_navigator();
     let mut toast = use_toast();
     let mut recent_files = use_signal(Vec::<RecentEntry>::new);
     let mut media_total = use_signal(|| 0usize);
@@ -108,6 +269,7 @@ pub fn Home() -> Element {
     let mut storage_total = use_signal(|| 0u64);
     let mut storage_free = use_signal(|| 0u64);
     let mut storage_used = use_signal(|| 0u64);
+    let mut storage_root_label = use_signal(String::new);
     let mut workspace_root = use_signal(String::new);
     let mut video_count = use_signal(|| 0usize);
     let mut video_bytes = use_signal(|| 0u64);
@@ -160,6 +322,12 @@ pub fn Home() -> Element {
                     storage_total.set(total);
                     storage_free.set(free);
                     storage_used.set(total.saturating_sub(free));
+                    let label = if !root.name.trim().is_empty() {
+                        root.name.clone()
+                    } else {
+                        friendly_storage_path(&root.path)
+                    };
+                    storage_root_label.set(label);
                 }
             }
             if let Ok(conv) = api.list_converted().await {
@@ -217,7 +385,11 @@ pub fn Home() -> Element {
         0.0
     };
     let workspace_path = workspace_root();
-    let workspace_display_path = friendly_storage_path(&workspace_path);
+    let storage_display_path = if !storage_root_label().is_empty() {
+        storage_root_label()
+    } else {
+        friendly_storage_path(&workspace_path)
+    };
     let device_file_total = image_count() + video_count() + audio_count() + document_count();
 
     rsx! {
@@ -247,8 +419,8 @@ pub fn Home() -> Element {
                     div { class: "home-storage-card-head",
                         div { class: "home-storage-title",
                             span { class: "home-storage-eyebrow", "All files" }
-                            if !workspace_display_path.is_empty() {
-                                span { class: "home-storage-path", title: "{workspace_display_path}", "{workspace_display_path}" }
+                            if !storage_display_path.is_empty() {
+                                span { class: "home-storage-path", title: "{storage_display_path}", "{storage_display_path}" }
                             }
                         }
                         span { class: "home-storage-pct",
@@ -257,11 +429,11 @@ pub fn Home() -> Element {
                     }
                     div { class: "home-storage-usage",
                         strong { class: "home-storage-used",
-                            if has_disk { "{format_storage_bytes(used_disk)}" } else { "—" }
+                            if has_disk { "{format_disk_bytes(used_disk)}" } else { "—" }
                         }
                         span { class: "home-storage-divider", "|" }
                         span { class: "home-storage-total",
-                            if has_disk { "{format_storage_bytes(total_disk)}" } else { "—" }
+                            if has_disk { "{format_disk_bytes(total_disk)}" } else { "—" }
                         }
                     }
                     div { class: "home-storage-bar",
@@ -269,64 +441,88 @@ pub fn Home() -> Element {
                     }
                     div { class: "home-storage-meta",
                         span {
-                            if has_disk { "{format_storage_bytes(free_disk)} free" } else { "Storage details unavailable" }
+                            if has_disk { "{format_disk_bytes(free_disk)} free" } else { "Storage details unavailable" }
                         }
                         span { "{device_file_total} files on device · {converted_count()} converted · {note_total()} notes" }
                     }
                 }
 
                 div { class: "home-storage-tiles",
-                    Link { class: "home-storage-tile", to: Route::Media {},
-                        span { class: "home-storage-tile-icon blue",
-                            Icon { kind: IconKind::Image, size: 28 }
+                    button {
+                        class: "home-storage-tile",
+                        r#type: "button",
+                        onclick: move |_| {
+                            handoff.pending.write().media_category = Some("image".to_string());
+                            nav.push(Route::Media {});
+                        },
+                        span { class: "home-storage-tile-icon is-iso",
+                            { iso_storage_icon("photo") }
                         }
                         div { class: "home-storage-tile-meta",
-                            strong { "Photos" }
-                            span { "{image_count()} · {format_storage_bytes(image_bytes())}" }
+                            strong { "Photos ({image_count()})" }
+                            span { "{format_storage_bytes(image_bytes())}" }
                         }
                     }
-                    Link { class: "home-storage-tile", to: Route::Media {},
-                        span { class: "home-storage-tile-icon violet",
-                            Icon { kind: IconKind::Video, size: 28 }
+                    button {
+                        class: "home-storage-tile",
+                        r#type: "button",
+                        onclick: move |_| {
+                            handoff.pending.write().media_category = Some("video".to_string());
+                            nav.push(Route::Media {});
+                        },
+                        span { class: "home-storage-tile-icon is-iso",
+                            { iso_storage_icon("video") }
                         }
                         div { class: "home-storage-tile-meta",
-                            strong { "Videos" }
-                            span { "{video_count()} · {format_storage_bytes(video_bytes())}" }
+                            strong { "Videos ({video_count()})" }
+                            span { "{format_storage_bytes(video_bytes())}" }
                         }
                     }
-                    Link { class: "home-storage-tile", to: Route::Files {},
-                        span { class: "home-storage-tile-icon rose",
-                            Icon { kind: IconKind::File, size: 28 }
+                    button {
+                        class: "home-storage-tile",
+                        r#type: "button",
+                        onclick: move |_| {
+                            handoff.pending.write().fs_search_query = Some("type:document".to_string());
+                            nav.push(Route::Files {});
+                        },
+                        span { class: "home-storage-tile-icon is-iso",
+                            { iso_storage_icon("document") }
                         }
                         div { class: "home-storage-tile-meta",
-                            strong { "Documents" }
-                            span { "{document_count()} · {format_storage_bytes(document_bytes())}" }
+                            strong { "Documents ({document_count()})" }
+                            span { "{format_storage_bytes(document_bytes())}" }
                         }
                     }
-                    Link { class: "home-storage-tile", to: Route::Media {},
-                        span { class: "home-storage-tile-icon amber",
-                            Icon { kind: IconKind::Music, size: 28 }
+                    button {
+                        class: "home-storage-tile",
+                        r#type: "button",
+                        onclick: move |_| {
+                            handoff.pending.write().media_category = Some("audio".to_string());
+                            nav.push(Route::Media {});
+                        },
+                        span { class: "home-storage-tile-icon is-iso",
+                            { iso_storage_icon("audio") }
                         }
                         div { class: "home-storage-tile-meta",
-                            strong { "Audio" }
-                            span { "{audio_count()} · {format_storage_bytes(audio_bytes())}" }
+                            strong { "Audio ({audio_count()})" }
+                            span { "{format_storage_bytes(audio_bytes())}" }
                         }
                     }
                     Link { class: "home-storage-tile", to: Route::Convert {},
-                        span { class: "home-storage-tile-icon emerald",
-                            Icon { kind: IconKind::Convert, size: 28 }
+                        span { class: "home-storage-tile-icon is-iso",
+                            { iso_storage_icon("converted") }
                         }
                         div { class: "home-storage-tile-meta",
-                            strong { "Converted" }
-                            span { "{converted_count()} · {format_storage_bytes(converted_bytes())}" }
+                            strong { "Converted ({converted_count()})" }
+                            span { "{format_storage_bytes(converted_bytes())}" }
                         }
                     }
                     Link { class: "home-storage-tile", to: Route::Vault {},
-                        span { class: "home-storage-tile-icon primary",
-                            Icon { kind: IconKind::Vault, size: 28 }
+                        span { class: "home-storage-tile-icon is-iso",
+                            { iso_storage_icon("notes") }
                         }
                         div { class: "home-storage-tile-meta",
-                            strong { "Notes" }
+                            strong { "Notes ({note_total()})" }
                             span { "{note_total()} notes" }
                         }
                     }

@@ -414,6 +414,16 @@ pub fn Media() -> Element {
             handoff.pending.write().open_media_manager = false;
             media_manager_open.set(true);
         }
+        let cat_opt = handoff.pending.read().media_category.clone();
+        if let Some(cat) = cat_opt {
+            handoff.pending.write().media_category = None;
+            match cat.as_str() {
+                "image" => filter.set(MediaCategory::Image),
+                "video" => filter.set(MediaCategory::Video),
+                "audio" => filter.set(MediaCategory::Audio),
+                _ => filter.set(MediaCategory::All),
+            }
+        }
         let local_id_opt = handoff.pending.read().open_local_item_id.clone();
         if let Some(lid) = local_id_opt {
             handoff.pending.write().open_local_item_id = None;

@@ -1252,6 +1252,15 @@ select.input option {
   background: #ef4444;
 }
 
+.home-storage-tile-icon.is-iso {
+  width: 60px;
+  height: 60px;
+  background: transparent;
+  box-shadow: none;
+  border-radius: 0;
+  filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.22));
+}
+
 .home-storage-tile-meta {
   display: flex;
   flex-direction: column;
@@ -1361,7 +1370,20 @@ select.input option {
   display: grid;
   grid-template-columns: 1.25fr 1fr;
   gap: 18px;
-  align-items: start;
+  align-items: stretch;
+}
+
+.home-bottom-grid > .home-section {
+  height: 100%;
+}
+
+.home-bottom-grid > .home-section > .empty-panel {
+  flex: 1;
+  padding: 24px 18px;
+}
+
+.home-bottom-grid > .home-section > .recent-files-list {
+  flex: 1;
 }
 
 .recent-files-list {

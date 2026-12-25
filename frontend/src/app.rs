@@ -52,6 +52,8 @@ pub struct PendingHandoff {
     pub media_filename: Option<String>,
     pub open_media_manager: bool,
     pub open_local_item_id: Option<String>,
+    pub media_category: Option<String>,
+    pub fs_search_query: Option<String>,
     pub vault_note_title: Option<String>,
     pub vault_note_body: Option<String>,
     pub vault_open_path: Option<String>,

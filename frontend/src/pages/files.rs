@@ -185,11 +185,61 @@ fn root_item(root: &FsRoot, active: bool, navigate_to: Callback<String>) -> Elem
 pub fn Files() -> Element {
     let api = use_api_client();
     let mut toast = use_toast();
+    let mut handoff = use_context::<crate::app::HandoffState>();
 
     let mut state = use_signal(ExplorerState::default);
     let mut ui = use_signal(UiState::default);
     let mut roots_nonce = use_signal(|| 0u32);
     let mut initialized = use_signal(|| false);
+
+    // ---- cross-page category handoff (global search across all sources: WhatsApp, Chrome, DCIM, etc.) ----
+    let api_handoff_fs = api.clone();
+    use_effect(move || {
+        let q_opt = handoff.pending.read().fs_search_query.clone();
+        if let Some(q) = q_opt {
+            handoff.pending.write().fs_search_query = None;
+            let trimmed = q.trim().to_string();
+            if trimmed.is_empty() {
+                return;
+            }
+            let api_c = api_handoff_fs.clone();
+            let (seq, hidden) = {
+                let mut st = state.write();
+                st.search_seq = st.search_seq.wrapping_add(1);
+                st.search_query = trimmed.clone();
+                st.search_loading = true;
+                st.search_open = true;
+                st.search_error = None;
+                (st.search_seq, false)
+            };
+            spawn(async move {
+                let res = api_c.fs_search(&trimmed, None, 200, hidden).await;
+                let mut st = state.write();
+                if st.search_seq != seq {
+                    return;
+                }
+                st.search_loading = false;
+                st.search_open = true;
+                match res {
+                    Ok(r) => {
+                        st.search_source = r.source;
+                        st.search_results = r.entries;
+                        st.search_total = r.total;
+                        st.search_truncated = r.truncated;
+                        st.search_indexing = r.indexing;
+                        st.search_error = None;
+                    }
+                    Err(err) => {
+                        st.search_results.clear();
+                        st.search_total = 0;
+                        st.search_truncated = false;
+                        st.search_indexing = false;
+                        st.search_error = Some(err);
+                    }
+                }
+            });
+        }
+    });
 
     // ---- roots loading / first-run tab ----
     let api_roots = api.clone();
