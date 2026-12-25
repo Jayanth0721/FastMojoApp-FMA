@@ -19,6 +19,7 @@ fn route_display_name(route: &Route) -> &'static str {
         Route::Vault {} => "Knowledge Vault",
         Route::Settings {} => "Settings",
         Route::Tutorial {} => "Studio Guide",
+        Route::Roadmap {} => "Future Work",
         Route::WatchStream { .. } => "Media Library",
         Route::MoviePartyView { .. } => "Home",
         Route::TransferView { .. } => "Home",
@@ -317,7 +318,7 @@ pub fn AppShell() -> Element {
                         title: "Collapse menu bar",
                         aria_label: "Collapse menu bar",
                         onclick: move |_| desktop_open.set(false),
-                        Icon { kind: IconKind::ChevronLeft, size: 16 }
+                        Icon { kind: IconKind::Menu, size: 16 }
                     }
                     button {
                         class: "icon-button sm mobile-only-btn",
@@ -380,6 +381,13 @@ pub fn AppShell() -> Element {
                         onclick: move |_| mobile_open.set(false),
                         Icon { kind: IconKind::InfoCircle, size: 17 }
                         span { "Guide" }
+                    }
+                    Link {
+                        class: if matches!(current_route, Route::Roadmap {}) { "sidebar-link active" } else { "sidebar-link" },
+                        to: Route::Roadmap {},
+                        onclick: move |_| mobile_open.set(false),
+                        Icon { kind: IconKind::List, size: 17 }
+                        span { "Future Work" }
                     }
                     button {
                         class: "sidebar-link",

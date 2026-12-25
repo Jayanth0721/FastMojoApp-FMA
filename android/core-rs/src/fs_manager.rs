@@ -1138,15 +1138,37 @@ pub async fn fs_roots(State(state): State<AppState>) -> Response {
             }
         }
     } else {
-        let (root_total, root_free) = disk_usage("/");
-        add(json!({
-            "id": "drive:root",
-            "name": "/",
-            "path": "/",
-            "kind": "drive",
-            "total_bytes": root_total,
-            "free_bytes": root_free,
-        }));
+        let mut added_android_internal = false;
+        if cfg!(target_os = "android") {
+            for candidate in ["/storage/emulated/0", "/sdcard"] {
+                let (total, free) = disk_usage(candidate);
+                if let Some(t) = total {
+                    if t > 0 {
+                        add(json!({
+                            "id": "drive:internal",
+                            "name": "Internal Storage",
+                            "path": candidate,
+                            "kind": "drive",
+                            "total_bytes": total,
+                            "free_bytes": free,
+                        }));
+                        added_android_internal = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !added_android_internal {
+            let (root_total, root_free) = disk_usage("/");
+            add(json!({
+                "id": "drive:root",
+                "name": "/",
+                "path": "/",
+                "kind": "drive",
+                "total_bytes": root_total,
+                "free_bytes": root_free,
+            }));
+        }
         for mount_base in ["/mnt", "/media", "/storage", "/Volumes"] {
             if let Ok(rd) = fs::read_dir(mount_base) {
                 let mut names: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();

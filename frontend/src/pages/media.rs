@@ -143,6 +143,37 @@ pub fn Media() -> Element {
         image: vec![],
     });
     let mut local_library = use_signal(Vec::<LocalMediaItem>::new);
+    let mut device_storage = use_signal(|| None::<(u64, u64)>);
+    let api_storage = api.clone();
+    use_effect(move || {
+        let api_s = api_storage.clone();
+        spawn(async move {
+            if let Ok(res) = api_s.fs_roots().await {
+                let best = res
+                    .roots
+                    .iter()
+                    .find(|r| {
+                        r.id == "drive:internal"
+                            || r.path == "/storage/emulated/0"
+                            || r.path == "/sdcard"
+                    })
+                    .filter(|r| r.total_bytes.unwrap_or(0) > 0)
+                    .or_else(|| {
+                        res.roots
+                            .iter()
+                            .filter(|r| r.kind == "drive" && r.total_bytes.unwrap_or(0) > 0)
+                            .max_by_key(|r| r.total_bytes.unwrap_or(0))
+                    });
+                if let Some(root) = best {
+                    let total = root.total_bytes.unwrap_or(0);
+                    let free = root.free_bytes.unwrap_or(0).min(total);
+                    if total > 0 {
+                        device_storage.set(Some((total.saturating_sub(free), total)));
+                    }
+                }
+            }
+        });
+    });
     let mut filter = use_signal(|| MediaCategory::All);
     let mut sort_by = use_signal(|| SortBy::Name);
     let mut search = use_signal(String::new);
@@ -2626,13 +2657,27 @@ pub fn Media() -> Element {
                                 div { class: "mm-body",
                                     div { class: "mm-storage-card",
                                         div { class: "mm-storage-top",
-                                            span { "Library storage" }
-                                            span { class: "mm-storage-total", "{format_file_size(total_bytes)}" }
+                                            if let Some((used_b, total_b)) = device_storage() {
+                                                span { "Device storage" }
+                                                span { class: "mm-storage-total", "Used {format_file_size(used_b)} / {format_file_size(total_b)}" }
+                                            } else {
+                                                span { "Library storage" }
+                                                span { class: "mm-storage-total", "{format_file_size(total_bytes)}" }
+                                            }
                                         }
-                                        div { class: "mm-storage-bar",
-                                            div { class: "mm-seg video", style: "width: {vid_pct:.2}%;" }
-                                            div { class: "mm-seg audio", style: "width: {aud_pct:.2}%;" }
-                                            div { class: "mm-seg image", style: "width: {img_pct:.2}%;" }
+                                        if let Some((used_b, total_b)) = device_storage() {
+                                            div { class: "mm-storage-bar",
+                                                div {
+                                                    class: "mm-seg video",
+                                                    style: "width: {((used_b as f64 / total_b.max(1) as f64) * 100.0).clamp(0.0, 100.0):.2}%;",
+                                                }
+                                            }
+                                        } else {
+                                            div { class: "mm-storage-bar",
+                                                div { class: "mm-seg video", style: "width: {vid_pct:.2}%;" }
+                                                div { class: "mm-seg audio", style: "width: {aud_pct:.2}%;" }
+                                                div { class: "mm-seg image", style: "width: {img_pct:.2}%;" }
+                                            }
                                         }
                                         div { class: "mm-storage-breakdown",
                                             div { class: "mm-break-item",

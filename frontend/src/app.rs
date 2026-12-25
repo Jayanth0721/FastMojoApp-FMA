@@ -9,8 +9,8 @@ use crate::components::update_modal::{
     UPDATE_SKIPPED_VERSION_KEY,
 };
 use crate::pages::{
-    Convert, Files, Home, LostAtSeaView, Media, MoviePartyView, NotFound, Settings, TransferView,
-    Tutorial, Vault, WatchStream,
+    Convert, Files, Home, LostAtSeaView, Media, MoviePartyView, NotFound, Roadmap, Settings,
+    TransferView, Tutorial, Vault, WatchStream,
 };
 
 const APP_CSS: Asset = asset!("/assets/app.css");
@@ -77,6 +77,8 @@ pub enum Route {
     Vault {},
     #[route("/tutorial")]
     Tutorial {},
+    #[route("/roadmap")]
+    Roadmap {},
     #[route("/settings")]
     Settings {},
     #[end_layout]
@@ -95,7 +97,7 @@ fn get_initial_theme() -> String {
     {
         if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
             if let Ok(Some(val)) = storage.get_item("theme") {
-                if val == "dark" || val == "flux" || val == "light" {
+                if val == "dark" || val == "flux" || val == "glass" || val == "light" {
                     return val;
                 }
             }
@@ -115,7 +117,7 @@ fn get_initial_theme() -> String {
 
 fn apply_theme_to_dom(theme_val: &str) {
     let val = match theme_val {
-        "dark" | "flux" => theme_val,
+        "dark" | "flux" | "glass" => theme_val,
         _ => "light",
     };
     #[cfg(target_arch = "wasm32")]
