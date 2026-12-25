@@ -1,11 +1,11 @@
 //! User-facing storage path formatting.
 //!
 //! Android runs the backend against the app-private `files` directory. Showing
-//! raw paths such as `/data/user/0/com.fastmojoapp.app/files/uploads` in the UI
+//! raw paths such as `/data/user/0/com.fastmojo.app/files/uploads` in the UI
 //! is noisy and wraps badly on phones, so display surfaces use these helpers
 //! while API/state continue to hold the real paths.
 
-const ANDROID_APP_FILES_SUFFIX: &str = "/com.fastmojoapp.app/files";
+const ANDROID_APP_FILES_SUFFIX: &str = "/com.fastmojo.app/files";
 const ANDROID_APP_ROOT_LABEL: &str = "Internal storage/FastMojoApp";
 const ANDROID_INTERNAL_LABEL: &str = "Internal storage";
 
@@ -181,23 +181,23 @@ mod tests {
     #[test]
     fn maps_android_app_paths() {
         assert_eq!(
-            friendly_storage_path("/data/user/0/com.fastmojoapp.app/files"),
+            friendly_storage_path("/data/user/0/com.fastmojo.app/files"),
             "Internal storage/FastMojoApp"
         );
         assert_eq!(
-            friendly_storage_path("/data/user/10/com.fastmojoapp.app/files"),
+            friendly_storage_path("/data/user/10/com.fastmojo.app/files"),
             "Internal storage/FastMojoApp"
         );
         assert_eq!(
-            friendly_storage_path("/data/data/com.fastmojoapp.app/files/uploads"),
+            friendly_storage_path("/data/data/com.fastmojo.app/files/uploads"),
             "Internal storage/FastMojoApp/Uploads"
         );
         assert_eq!(
-            friendly_storage_path("/data/user/0/com.fastmojoapp.app/files/converted/report.pdf"),
+            friendly_storage_path("/data/user/0/com.fastmojo.app/files/converted/report.pdf"),
             "Internal storage/FastMojoApp/Converted/report.pdf"
         );
         assert_eq!(
-            friendly_storage_path("/data/user/0/com.fastmojoapp.app/files/vault/2026/note.md"),
+            friendly_storage_path("/data/user/0/com.fastmojo.app/files/vault/2026/note.md"),
             "Internal storage/FastMojoApp/Vault/2026/note.md"
         );
     }
@@ -238,25 +238,25 @@ mod tests {
 
     #[test]
     fn round_trips_friendly_inputs_to_raw_paths() {
-        let raw_root = "/data/user/0/com.fastmojoapp.app/files";
+        let raw_root = "/data/user/0/com.fastmojo.app/files";
         assert_eq!(
             raw_storage_input("Internal storage/FastMojoApp", raw_root),
             raw_root
         );
         assert_eq!(
             raw_storage_input("Internal storage/FastMojoApp/Uploads", raw_root),
-            "/data/user/0/com.fastmojoapp.app/files/uploads"
+            "/data/user/0/com.fastmojo.app/files/uploads"
         );
         assert_eq!(
             raw_storage_input("Internal storage/FastMojoApp/Converted/a.pdf", raw_root),
-            "/data/user/0/com.fastmojoapp.app/files/converted/a.pdf"
+            "/data/user/0/com.fastmojo.app/files/converted/a.pdf"
         );
         assert_eq!(
             raw_storage_input(
                 "Internal storage/FastMojoApp/Vault/notes",
-                "/data/data/com.fastmojoapp.app/files"
+                "/data/data/com.fastmojo.app/files"
             ),
-            "/data/data/com.fastmojoapp.app/files/vault/notes"
+            "/data/data/com.fastmojo.app/files/vault/notes"
         );
         assert_eq!(
             raw_storage_input(

@@ -2,6 +2,13 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.04]
+- **Android Friendly Storage Path Fix:** Fixed package name typo `/com.fastmojoapp.app/files` → `/com.fastmojo.app/files` in `path_display.rs` so Setup Wizard & Home show `Internal storage/FastMojoApp/...`.
+- **Music Player Polish:** Removed top-right blue square play badge (`.music-card-app-chip`) from expanded album-art player.
+- **Mobile Home Storage Grid:** Changed `.home-storage-tiles` at `≤ 560px` from single-column to crisp **`2 × n`** side-by-side layout.
+- **Mobile File Manager Layout:** Hid overlapping desktop keyboard hints (`Ctrl+T …`), made drives/tabs/filters/actions/breadcrumbs cleanly single-row horizontally scrollable, added mini-player bottom clearance, and boosted Glass search contrast.
+- **Glass Theme Sky Blue:** Tuned backdrop gradient to vibrant daytime sky blue (`#007fd4` → `#0099e8` → `#2eb8f5`).
+
 ## [v0.9.03]
 - **Mobile Storage Fix:** Android `fs_roots` now probes `/storage/emulated/0` (Internal Storage) directly; Media Manager shows real `Device storage` (`Used X GB / Y GB`) instead of library-only totals.
 - **Future Work & Support (`/roadmap`):** White-paper checklist page added to sidebar navigation with open items and completed milestones.

@@ -159,9 +159,9 @@
 /* Glass Theme – Frosted Sky-Blue Translucent (4th theme, balanced contrast) */
 [data-theme="glass"],
 .app.glass {
-  --bg-canvas: #5ca9e6;
-  --bg-surface: rgba(20, 62, 110, 0.36);
-  --bg-surface-elevated: rgba(26, 74, 128, 0.48);
+  --bg-canvas: #008ce0;
+  --bg-surface: rgba(4, 52, 98, 0.28);
+  --bg-surface-elevated: rgba(6, 64, 120, 0.40);
   --bg-surface-hover: rgba(255, 255, 255, 0.16);
   --bg-surface-active: rgba(255, 255, 255, 0.24);
 
@@ -195,9 +195,9 @@
   --shadow-lg: 0 22px 52px rgba(10, 24, 52, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.22);
   --shadow-glow: 0 0 22px rgba(125, 211, 252, 0.22);
 
-  --glass-bg: rgba(20, 62, 110, 0.36);
-  --glass-border: rgba(255, 255, 255, 0.28);
-  --glass-blur: blur(22px) saturate(160%);
+  --glass-bg: rgba(4, 52, 98, 0.28);
+  --glass-border: rgba(255, 255, 255, 0.34);
+  --glass-blur: blur(22px) saturate(170%);
 }
 
 ::selection {
@@ -1288,12 +1288,14 @@ select.input option {
 
 @media (max-width: 560px) {
   .home-storage-tiles {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
   }
 
   .home-storage-tile {
-    min-height: 136px;
-    padding: 18px 14px;
+    min-height: 112px;
+    padding: 14px 10px;
+    gap: 8px;
   }
 }
 
@@ -10101,7 +10103,7 @@ video.player-video::-webkit-media-text-track-container {
     radial-gradient(560px 380px at 88% 18%, rgba(224, 242, 254, 0.34), transparent 58%),
     radial-gradient(700px 420px at 56% 78%, rgba(186, 230, 253, 0.3), transparent 64%),
     radial-gradient(480px 320px at 18% 90%, rgba(255, 255, 255, 0.26), transparent 60%),
-    linear-gradient(160deg, #4b9ae0 0%, #6cbcf2 46%, #87cefa 100%);
+    linear-gradient(160deg, #007fd4 0%, #0099e8 48%, #2eb8f5 100%);
   background-attachment: fixed;
 }
 
@@ -14062,6 +14064,12 @@ video.player-video::-webkit-media-text-track-container {
   .fs-title-path {
     display: none;
   }
+  .fs-explorer { padding-bottom: 96px; }
+  .fs-sidebar { max-height: none; align-items: center; max-width: 100%; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  .fs-sidebar::-webkit-scrollbar { display: none; }
+  .fs-root-item { flex-shrink: 0; }
+  .fs-status-hint { display: none !important; }
+  .fs-statusbar { flex-wrap: wrap; gap: 6px; font-size: 0.72rem; position: relative; z-index: 1; }
 }
 
 @media (max-width: 640px) {
@@ -14083,7 +14091,22 @@ video.player-video::-webkit-media-text-track-container {
   .fs-list-row {
     grid-template-columns: minmax(130px, 1fr) 78px;
   }
+  .fs-filter-chips { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; padding-bottom: 2px; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  .fs-filter-chips::-webkit-scrollbar { display: none; }
+  .fs-chip, .fs-filter-label { flex-shrink: 0; }
+  .fs-action-row { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  .fs-action-row::-webkit-scrollbar { display: none; }
+  .fs-action-row > * { flex-shrink: 0; }
+  .fs-nav-row { flex-wrap: wrap; }
+  .fs-breadcrumbs { flex: 1 1 100%; flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  .fs-breadcrumbs::-webkit-scrollbar { display: none; }
+  .fs-crumb { max-width: 140px; flex-shrink: 0; }
+  .fs-tabs-bar { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  .fs-tabs-bar::-webkit-scrollbar { display: none; }
 }
+
+[data-theme="glass"] .fs-search-input { color: #ffffff; }
+[data-theme="glass"] .fs-search-input::placeholder { color: rgba(255, 255, 255, 0.78); }
 
 /* ============================================================================
    File Manager Explorer (Phase B): tabs, split view, shelf, jobs, batch rename

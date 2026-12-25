@@ -469,11 +469,6 @@ pub fn MusicPlayerOverlay() -> Element {
                             onclick: move |_| state.expanded.set(false),
                             Icon { kind: IconKind::ChevronDown, size: 18 }
                         }
-                        if cover_url.read().is_some() {
-                            div { class: "music-card-app-chip", aria_hidden: "true",
-                                Icon { kind: IconKind::Play, size: 12 }
-                            }
-                        }
                     }
                     div { class: "music-card-body",
                         div { class: "music-card-meta",

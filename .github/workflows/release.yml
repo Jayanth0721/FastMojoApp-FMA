@@ -9,7 +9,7 @@ on:
       tag:
         description: "Release tag (used when triggered manually)"
         required: true
-        default: "v0.9.03"
+        default: "v0.9.04"
 
 permissions:
   contents: write
