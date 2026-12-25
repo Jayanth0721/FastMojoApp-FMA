@@ -2,6 +2,10 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.07]
+- **Android In-App APK Installer:** Wired `install_apk` message handler in `MainActivity.kt` (`FileProvider` + `ACTION_VIEW` + `canRequestPackageInstalls()` check) and connected `update_modal.rs` so downloaded APKs launch the installer directly.
+- **Repo Hygiene:** Ignored root `target/` and `.unslop-anything/` build/scan folders in `.gitignore`.
+
 ## [v0.9.06]
 - **Open With PDF & Word:** Added Android `ACTION_VIEW` intent-filters (`application/pdf`, `.doc`, `.docx`), `MainActivity.kt` URI import handler (safe copy into `filesDir/uploads/` + route to `/convert`), and Windows `installer.iss` "Open with" registration.
 - **Android MediaStore Storage Fallback:** Added `READ_MEDIA_IMAGES` and merged `api.list_local_folders()` counts/sizes into Home `Photos`/`Videos`/`Audio` tiles so Android stops showing `0`.

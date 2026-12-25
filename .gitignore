@@ -41,9 +41,11 @@ Thumbs.db
 *.swo
 
 # Rust / Dioxus
+target/
 frontend/target/
 frontend/dist/
 frontend/.dioxus/
+.unslop-anything/
 .tools/
 .build/
 
