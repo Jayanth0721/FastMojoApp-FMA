@@ -246,7 +246,20 @@ pub fn UpdateModal() -> Element {
                                                     stamp_last_check(now_epoch_ms());
                                                     update_state.open.set(false);
                                                 }
-                                                Ok(res) => toast.info(res.message),
+                                                Ok(res) => {
+                                                    let fp = res.file_path.clone();
+                                                    if fp.to_ascii_lowercase().ends_with(".apk") {
+                                                        let fp_j = serde_json::to_string(&fp).unwrap_or_else(|_| "\"\"".to_string());
+                                                        let _ = document::eval(&format!(
+                                                            "if (window.FastMojoNative && typeof window.FastMojoNative.postMessage === 'function') {{ window.FastMojoNative.postMessage(JSON.stringify({{ type: 'install_apk', path: {fp_j} }})); dioxus.send(true); }} else {{ dioxus.send(false); }}"
+                                                        ));
+                                                        toast.info("Launching Android APK installer…");
+                                                        stamp_last_check(now_epoch_ms());
+                                                        update_state.open.set(false);
+                                                    } else {
+                                                        toast.info(res.message);
+                                                    }
+                                                }
                                                 Err(e) => toast.error(e),
                                             }
                                             launching.set(false);

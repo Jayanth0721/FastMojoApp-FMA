@@ -502,6 +502,12 @@ class MainActivity : AppCompatActivity() {
                     ShareCastBridge.shareTextOrUrl(this@MainActivity, title, text, url)
                 }
             }
+            "install_apk" -> {
+                val rawPath = msg.optString("path", "").trim()
+                if (rawPath.isNotEmpty()) {
+                    runOnUiThread { launchDownloadedApkInstaller(rawPath) }
+                }
+            }
             "native_player_open" -> {
                 val url = msg.optString("url", "").trim()
                 val posMs = (msg.optDouble("positionSec", 0.0) * 1000.0).toLong().coerceAtLeast(0L)
@@ -1083,6 +1089,43 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 webView.loadUrl("http://127.0.0.1:$port$route")
             }
+        }
+    }
+
+    private fun launchDownloadedApkInstaller(rawPath: String) {
+        val target = File(rawPath)
+        val canonTarget = runCatching { target.canonicalFile }.getOrNull() ?: return
+        val allowedRoots = listOfNotNull(
+            runCatching { filesDir.canonicalFile }.getOrNull(),
+            runCatching { cacheDir.canonicalFile }.getOrNull(),
+        )
+        val insideAllowed = allowedRoots.any { root ->
+            canonTarget.path.startsWith(root.path + File.separator) || canonTarget.path == root.path
+        }
+        if (!insideAllowed || !canonTarget.isFile || !canonTarget.name.endsWith(".apk", ignoreCase = true)) {
+            Toast.makeText(this, "Downloaded APK not found", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            Toast.makeText(this, "Allow Install unknown apps for FastMojoApp, then tap Install again", Toast.LENGTH_LONG).show()
+            val settingsIntent = Intent(
+                android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                android.net.Uri.parse("package:$packageName"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { startActivity(settingsIntent) }
+            return
+        }
+        val uri = androidx.core.content.FileProvider.getUriForFile(
+            this,
+            "${packageName}.fileprovider",
+            canonTarget,
+        )
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { startActivity(installIntent) }.onFailure {
+            Toast.makeText(this, "Unable to launch APK installer", Toast.LENGTH_SHORT).show()
         }
     }
 
