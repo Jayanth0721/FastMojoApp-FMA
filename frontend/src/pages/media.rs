@@ -199,6 +199,7 @@ pub fn Media() -> Element {
     let mut local_folders_error = use_signal(|| None::<String>);
     let mut local_active_folder = use_signal(|| None::<(String, String)>);
     let mut local_folder_items = use_signal(Vec::<LocalFolderItem>::new);
+    let mut lf_timeline_mode = use_signal(|| true);
     let mut local_items_loading = use_signal(|| false);
     let mut local_browser_query = use_signal(String::new);
     let initial_lf_prefs = load_lf_prefs();
@@ -1636,6 +1637,14 @@ pub fn Media() -> Element {
                                     }
                                     div { class: "lf-topbar-right",
                                         button {
+                                            class: if lf_timeline_mode() { "mx-icon-btn active" } else { "mx-icon-btn" },
+                                            r#type: "button",
+                                            title: if lf_timeline_mode() { "Disable date grouping" } else { "Group by date (Timeline)" },
+                                            aria_label: "Toggle date timeline grouping",
+                                            onclick: move |_| lf_timeline_mode.set(!lf_timeline_mode()),
+                                            Icon { kind: IconKind::List, size: 19 }
+                                        }
+                                        button {
                                             class: "mx-icon-btn",
                                             r#type: "button",
                                             title: "View & Sort options",
@@ -2113,31 +2122,91 @@ pub fn Media() -> Element {
                                         }
                                     } else {
                                         div { class: if local_browser_grid() { "lf-folder-grid" } else { "lf-folder-list" },
-                                            for item in filtered_items {
-                                                {
-                                                    let item_name = item.name.clone();
-                                                    let display_name = if prefs.show_ext {
-                                                        item.name.clone()
-                                                    } else {
-                                                        strip_file_ext(&item.name).to_string()
-                                                    };
-                                                    let stream_url = api.local_stream_url(&item.url);
-                                                    let item_size = item.size;
-                                                    let item_mod = item.modified;
-                                                    let item_w = item.width;
-                                                    let item_h = item.height;
-                                                    let size_txt = format_file_size(item.size);
-                                                    let dur_txt = item.duration.map(format_duration);
-                                                    let res_txt = match (item.width, item.height) {
-                                                        (Some(w), Some(h)) if w > 0 && h > 0 => Some(format!("{w}×{h}")),
-                                                        _ => None,
-                                                    };
-                                                    let date_txt = item.modified.map(format_epoch_date);
-                                                    let is_aud = item.category == "audio";
-                                                    rsx! {
-                                                        button {
-                                                            key: "lfi-{item.id}",
-                                                            class: "lf-folder-row",
+                                            {
+                                                let timeline_on = lf_timeline_mode();
+                                                let now_sec = {
+                                                    #[cfg(target_arch = "wasm32")]
+                                                    {
+                                                        js_sys::Date::now() / 1000.0
+                                                    }
+                                                    #[cfg(not(target_arch = "wasm32"))]
+                                                    {
+                                                        std::time::SystemTime::now()
+                                                            .duration_since(std::time::UNIX_EPOCH)
+                                                            .map(|d| d.as_secs_f64())
+                                                            .unwrap_or(0.0)
+                                                    }
+                                                };
+                                                let mut items_for_render = filtered_items;
+                                                if timeline_on {
+                                                    items_for_render.sort_by(|a, b| {
+                                                        b.modified
+                                                            .unwrap_or(0.0)
+                                                            .partial_cmp(&a.modified.unwrap_or(0.0))
+                                                            .unwrap_or(std::cmp::Ordering::Equal)
+                                                    });
+                                                }
+                                                let mut last_bucket: Option<&'static str> = None;
+                                                rsx! {
+                                                    for item in items_for_render {
+                                                        {
+                                                            let bucket_header = if timeline_on {
+                                                                let b = match item.modified {
+                                                                    Some(ts) if ts > 0.0 && now_sec >= ts => {
+                                                                        let age_days = (now_sec - ts) / 86400.0;
+                                                                        if age_days < 1.0 {
+                                                                            "Today"
+                                                                        } else if age_days < 2.0 {
+                                                                            "Yesterday"
+                                                                        } else if age_days < 7.0 {
+                                                                            "This Week"
+                                                                        } else if age_days < 30.0 {
+                                                                            "This Month"
+                                                                        } else {
+                                                                            "Earlier"
+                                                                        }
+                                                                    }
+                                                                    _ => "Earlier",
+                                                                };
+                                                                if last_bucket != Some(b) {
+                                                                    last_bucket = Some(b);
+                                                                    Some(b)
+                                                                } else {
+                                                                    None
+                                                                }
+                                                            } else {
+                                                                None
+                                                            };
+                                                            let item_name = item.name.clone();
+                                                            let display_name = if prefs.show_ext {
+                                                                item.name.clone()
+                                                            } else {
+                                                                strip_file_ext(&item.name).to_string()
+                                                            };
+                                                            let stream_url = api.local_stream_url(&item.url);
+                                                            let item_size = item.size;
+                                                            let item_mod = item.modified;
+                                                            let item_w = item.width;
+                                                            let item_h = item.height;
+                                                            let size_txt = format_file_size(item.size);
+                                                            let dur_txt = item.duration.map(format_duration);
+                                                            let res_txt = match (item.width, item.height) {
+                                                                (Some(w), Some(h)) if w > 0 && h > 0 => Some(format!("{w}×{h}")),
+                                                                _ => None,
+                                                            };
+                                                            let date_txt = item.modified.map(format_epoch_date);
+                                                            let is_aud = item.category == "audio";
+                                                            rsx! {
+                                                                if let Some(bh) = bucket_header {
+                                                                    div {
+                                                                        key: "lfb-{bh}-{item.id}",
+                                                                        style: "grid-column: 1 / -1; padding: 10px 4px 4px; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted);",
+                                                                        "{bh}"
+                                                                    }
+                                                                }
+                                                                button {
+                                                                    key: "lfi-{item.id}",
+                                                                    class: "lf-folder-row",
                                                             r#type: "button",
                                                             onclick: move |_| {
                                                                 active_player_item.set(Some(ActivePlayItem {
@@ -2193,6 +2262,8 @@ pub fn Media() -> Element {
                                                             }
                                                         }
                                                     }
+                                                }
+                                                }
                                                 }
                                             }
                                         }

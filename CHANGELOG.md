@@ -2,6 +2,10 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.09]
+- **Android Image Folders & Files Fix:** Completed `"i"` (`MediaStore.Images`) support in `LocalMediaBridge.kt` (`FOLDER_ID_RE`, `ITEM_ID_RE`, `ctxListFolderItems`, `ctxOpenItemFd`, `DURATION` guard, and `WIDTH`/`HEIGHT` columns).
+- **Play Local Timeline View (`By Date`):** Added toggleable date-grouped sections (`Today`, `Yesterday`, `This Week`, `This Month`, `Earlier`) in Media → Play Local.
+
 ## [v0.9.08]
 - **Android Photos & Media Counts Fix:** Added runtime `READ_MEDIA_IMAGES` and `MediaStore.Images.Media.EXTERNAL_CONTENT_URI` query to `LocalMediaBridge.kt` so `Photos (N)` populates real device counts/sizes.
 - **OEM Phone Storage Tier (`256 GB`):** Added `nominal_phone_total_bytes()` on Android `drive:internal` so usable `/data` (`~235 GB`) displays as full hardware tier (`256 GB`, `used = total - free`) matching phone My Files.

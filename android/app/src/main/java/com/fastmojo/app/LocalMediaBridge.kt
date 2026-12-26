@@ -21,8 +21,8 @@ import org.json.JSONObject
  * - Only read-only (`"r"`) MediaStore content URIs are opened; no arbitrary filesystem paths.
  */
 object LocalMediaBridge {
-    private val FOLDER_ID_RE = Regex("^(v|a)_-?\\d+$")
-    private val ITEM_ID_RE = Regex("^(v|a)_\\d+$")
+    private val FOLDER_ID_RE = Regex("^(v|a|i)_-?\\d+$")
+    private val ITEM_ID_RE = Regex("^(v|a|i)_\\d+$")
     private val SIDECAR_ID_RE = Regex("^s_\\d+$")
     private val SUBTITLE_SIDECAR_EXTENSIONS = setOf("srt", "vtt", "ass", "ssa", "smi", "sami", "lrc")
     private const val MAX_ITEMS_PER_QUERY = 2_000
@@ -194,22 +194,29 @@ object LocalMediaBridge {
         val prefix = folderId.substringBefore('_')
         val bucketId = folderId.substringAfter('_')
         val isVideo = prefix == "v"
-        val collection = if (isVideo) {
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-        } else {
-            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        val isImage = prefix == "i"
+        val collection = when (prefix) {
+            "v" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            "i" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            else -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         }
-        val category = if (isVideo) "video" else "audio"
+        val category = when (prefix) {
+            "v" -> "video"
+            "i" -> "image"
+            else -> "audio"
+        }
         val projection = mutableListOf(
             MediaStore.MediaColumns._ID,
             MediaStore.MediaColumns.DISPLAY_NAME,
             MediaStore.MediaColumns.SIZE,
             MediaStore.MediaColumns.MIME_TYPE,
             MediaStore.MediaColumns.DATE_MODIFIED,
-            MediaStore.MediaColumns.DURATION,
             MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
         )
-        if (isVideo) {
+        if (!isImage) {
+            projection.add(MediaStore.MediaColumns.DURATION)
+        }
+        if (isVideo || isImage) {
             projection.add(MediaStore.MediaColumns.WIDTH)
             projection.add(MediaStore.MediaColumns.HEIGHT)
         }
@@ -229,10 +236,10 @@ object LocalMediaBridge {
                 val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
                 val mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
                 val modCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
-                val durCol = cursor.getColumnIndex(MediaStore.MediaColumns.DURATION)
+                val durCol = if (!isImage) cursor.getColumnIndex(MediaStore.MediaColumns.DURATION) else -1
                 val bNameCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
-                val wCol = if (isVideo) cursor.getColumnIndex(MediaStore.MediaColumns.WIDTH) else -1
-                val hCol = if (isVideo) cursor.getColumnIndex(MediaStore.MediaColumns.HEIGHT) else -1
+                val wCol = if (isVideo || isImage) cursor.getColumnIndex(MediaStore.MediaColumns.WIDTH) else -1
+                val hCol = if (isVideo || isImage) cursor.getColumnIndex(MediaStore.MediaColumns.HEIGHT) else -1
 
                 var seen = 0
                 while (cursor.moveToNext() && seen < MAX_ITEMS_PER_QUERY) {
@@ -412,10 +419,10 @@ object LocalMediaBridge {
         val prefix = itemId.substringBefore('_')
         val rawId = itemId.substringAfter('_').toLongOrNull() ?: return -1
         if (rawId < 0L) return -1
-        val collection = if (prefix == "v") {
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-        } else {
-            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        val collection = when (prefix) {
+            "v" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            "i" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            else -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         }
         val uri = ContentUris.withAppendedId(collection, rawId)
         return runCatching {
