@@ -524,7 +524,14 @@ pub fn Home() -> Element {
                     }
                 }
 
-                div { class: "home-storage-card",
+                div {
+                    class: "home-storage-card",
+                    role: "button",
+                    tabindex: "0",
+                    style: "cursor: pointer;",
+                    onclick: move |_| {
+                        nav.push(Route::Files {});
+                    },
                     div { class: "home-storage-card-head",
                         div { class: "home-storage-title",
                             span { class: "home-storage-eyebrow", "All files" }

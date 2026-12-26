@@ -13614,7 +13614,7 @@ video.player-video::-webkit-media-text-track-container {
 
 /* Quick Look overlay */
 .fs-quicklook-backdrop {
-  z-index: 600;
+  z-index: 2600;
   padding: 16px;
 }
 
@@ -16408,7 +16408,7 @@ video.player-video::-webkit-media-text-track-container {
     position: absolute;
     top: calc(100% + 8px);
     right: 0;
-    z-index: 150;
+    z-index: 2300;
     min-width: 190px;
     padding: 8px;
     border-radius: 18px;
@@ -16467,8 +16467,8 @@ video.player-video::-webkit-media-text-track-container {
 
 .docs-items-grid {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
 }
 
 .docs-card {
@@ -16569,6 +16569,13 @@ video.player-video::-webkit-media-text-track-container {
     height: auto;
     object-fit: contain;
     display: block;
+}
+
+.gv-media-img {
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-drag: none;
+    -webkit-touch-callout: none;
 }
 
 .gv-nav-arrow {

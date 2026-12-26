@@ -647,11 +647,16 @@ pub fn Media() -> Element {
                         onclick: {
                             let api = api.clone();
                             move |_| {
+                                lf_opened_from_home.set(false);
+                                lf_category_filter.set(Some("gallery".to_string()));
+                                lf_timeline_mode.set(true);
                                 local_browser_open.set(true);
                                 local_active_folder.set(None);
                                 local_folder_items.set(Vec::new());
+                                lf_all_files.set(Vec::new());
                                 local_browser_query.set(String::new());
                                 local_folders_loading.set(true);
+                                lf_all_files_loading.set(true);
                                 local_folders_error.set(None);
                                 let api = api.clone();
                                 spawn(async move {
@@ -659,16 +664,31 @@ pub fn Media() -> Element {
                                         Ok(res) => {
                                             local_folders_supported.set(res.supported);
                                             local_folders_perm_req.set(res.permission_required);
+                                            let folder_ids: Vec<String> = res
+                                                .folders
+                                                .iter()
+                                                .filter(|f| {
+                                                    let k = f.kind.to_lowercase();
+                                                    k == "image" || k == "video"
+                                                })
+                                                .map(|f| f.id.clone())
+                                                .collect();
                                             local_folders.set(res.folders);
-                                            local_folders_error.set(None);
+                                            local_folders_loading.set(false);
+                                            let mut all_items: Vec<LocalFolderItem> = Vec::new();
+                                            for fid in folder_ids {
+                                                if let Ok(resp) = api.list_local_folder_items(&fid).await {
+                                                    all_items.extend(resp.items);
+                                                }
+                                            }
+                                            lf_all_files.set(all_items);
                                         }
                                         Err(err) => {
-                                            local_folders_supported.set(false);
-                                            local_folders_perm_req.set(false);
                                             local_folders_error.set(Some(err));
+                                            local_folders_loading.set(false);
                                         }
                                     }
-                                    local_folders_loading.set(false);
+                                    lf_all_files_loading.set(false);
                                 });
                             }
                         },
@@ -1647,6 +1667,10 @@ pub fn Media() -> Element {
                         .into_iter()
                         .filter(|it| {
                             let cat_ok = match cat_f.as_deref() {
+                                Some("gallery") => {
+                                    let k = it.category.to_lowercase();
+                                    k == "image" || k == "video"
+                                }
                                 Some(c) => it.category.to_lowercase() == c,
                                 None => true,
                             };
@@ -1686,7 +1710,7 @@ pub fn Media() -> Element {
                                                     local_browser_open.set(false);
                                                     if lf_opened_from_home() {
                                                         lf_opened_from_home.set(false);
-                                                        nav_lf.push(crate::app::Route::Home {});
+                                                        nav_lf.replace(crate::app::Route::Home {});
                                                     }
                                                 }
                                             },
@@ -1698,6 +1722,7 @@ pub fn Media() -> Element {
                                                     "{fname}"
                                                 } else {
                                                     match lf_category_filter().as_deref() {
+                                                        Some("gallery") => "Gallery",
                                                         Some("image") => "Photos",
                                                         Some("video") => "Videos",
                                                         Some("audio") => "Audio",
@@ -1721,20 +1746,21 @@ pub fn Media() -> Element {
                                         button {
                                             class: "docs-circle-btn",
                                             r#type: "button",
-                                            title: if local_browser_grid() { "List view" } else { "Grid view" },
-                                            aria_label: if local_browser_grid() { "Switch to list view" } else { "Switch to grid view" },
+                                            title: if lf_timeline_mode() { "List view" } else { "Grid view" },
+                                            aria_label: if lf_timeline_mode() { "Switch to list view" } else { "Switch to grid view" },
                                             onclick: move |_| {
-                                                let next = !local_browser_grid();
-                                                local_browser_grid.set(next);
+                                                let next_grid = !lf_timeline_mode();
+                                                lf_timeline_mode.set(next_grid);
+                                                local_browser_grid.set(next_grid);
                                                 let mut p = lf_prefs.read().clone();
-                                                p.grid = next;
+                                                p.grid = next_grid;
                                                 save_lf_prefs(&p);
                                                 lf_prefs.set(p);
                                             },
-                                            if local_browser_grid() {
-                                                Icon { kind: IconKind::Grid, size: 18 }
-                                            } else {
+                                            if lf_timeline_mode() {
                                                 Icon { kind: IconKind::List, size: 18 }
+                                            } else {
+                                                Icon { kind: IconKind::Grid, size: 18 }
                                             }
                                         }
                                         button {
@@ -1744,19 +1770,6 @@ pub fn Media() -> Element {
                                             aria_label: "Toggle search",
                                             onclick: move |_| lf_search_open.set(!lf_search_open()),
                                             Icon { kind: IconKind::Search, size: 18 }
-                                        }
-                                        button {
-                                            class: "docs-circle-btn",
-                                            r#type: "button",
-                                            title: "View & Sort options",
-                                            aria_label: "View and sort options",
-                                            onclick: move |_| {
-                                                let mut draft = lf_prefs.read().clone();
-                                                draft.grid = local_browser_grid();
-                                                lf_draft.set(draft);
-                                                lf_view_open.set(true);
-                                            },
-                                            Icon { kind: IconKind::Sliders, size: 18 }
                                         }
                                     }
                                 }
@@ -2204,6 +2217,7 @@ pub fn Media() -> Element {
                                                                                             let mut ordered: Vec<LocalFolderItem> = src
                                                                                                 .into_iter()
                                                                                                 .filter(|it| match cat_f_click.as_deref() {
+                                                                                                    Some("gallery") => it.category.eq_ignore_ascii_case("image") || it.category.eq_ignore_ascii_case("video"),
                                                                                                     Some(c) => it.category.eq_ignore_ascii_case(c),
                                                                                                     None => true,
                                                                                                 })
@@ -2312,6 +2326,7 @@ pub fn Media() -> Element {
                                                                                 let ordered: Vec<LocalFolderItem> = src
                                                                                     .into_iter()
                                                                                     .filter(|it| match cat_f_click_l.as_deref() {
+                                                                                        Some("gallery") => it.category.eq_ignore_ascii_case("image") || it.category.eq_ignore_ascii_case("video"),
                                                                                         Some(c) => it.category.eq_ignore_ascii_case(c),
                                                                                         None => true,
                                                                                     })
@@ -2481,8 +2496,9 @@ pub fn Media() -> Element {
                                                         }
                                                     }
 
-                                                    // Center Stage (Swipe Left = Next, Right = Prev)
-                                                    div { class: "gv-stage",
+                                                    // Center Stage (Swipe Right = Next, Left = Prev)
+                                                    div {
+                                                        class: "gv-stage",
                                                         if v_idx > 0 {
                                                             button {
                                                                 class: "gv-nav-arrow left",
@@ -2507,9 +2523,10 @@ pub fn Media() -> Element {
                                                         } else {
                                                             img {
                                                                 key: "gvi-{cur.id}",
-                                                                class: "gv-media",
+                                                                class: "gv-media gv-media-img",
                                                                 src: "{cur_stream}",
                                                                 alt: "{cur_name}",
+                                                                draggable: "false",
                                                             }
                                                         }
                                                         if v_idx + 1 < total_v {

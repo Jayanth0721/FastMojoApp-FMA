@@ -2,6 +2,13 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.18]
+- **Gallery Lightbox Swipe**: Disabled native image drag/long-press (`draggable="false"`, `pointer-events: none`, `-webkit-user-drag: none`) on Lightbox `<img>` so horizontal swipe right (next) / left (previous) fires reliably on Android WebView.
+- **Documents Preview & Views**: Raised `.fs-quicklook-backdrop` (`z-index: 2600`) and `.docs-glass-menu` (`z-index: 2300`) above `.docs-overlay` (`2200`), and made Grid (3-col), Waterfall (2-col masonry), and List clearly distinct.
+- **Navigation**: Switched Documents & Photos `←` Back buttons to `.replace(Route::Home {})` so old `/media` entries don't linger in history.
+- **All Files Banner**: Set Android default File Manager root to `/storage/emulated/0` (`Android`, `DCIM`, `Documents`, `Download`, ...) and made the Home storage banner clickable to open it.
+- **Play Local → Gallery**: Opening **Play Local** now launches straight into the flat **5-column Gallery grid** (Photos, GIFs, Videos — no folders) and removed the extra Sliders button; wired the Grid/List toggle to `lf_timeline_mode`.
+
 ## [v0.9.17]
 - **Gallery Performance & Photo Tap Fix**: Eliminated massive `O(N²)` vector clone inside Gallery/List tile loops (10,452 photos previously attempted 109M struct clones per render, freezing WASM on tap). Tiles now capture only `click_id` and build the viewer list once on tap.
 - **Gallery Grid**: Increased mobile Gallery layout from 3 → **5 images per row** (7 per row on desktop ≥768px).

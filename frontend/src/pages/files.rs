@@ -3300,7 +3300,7 @@ pub fn Files() -> Element {
                                     aria_label: "Back",
                                     onclick: move |_| {
                                         docs_view_open.set(false);
-                                        nav_docs_back.push(crate::app::Route::Home {});
+                                        nav_docs_back.replace(crate::app::Route::Home {});
                                     },
                                     Icon { kind: IconKind::ChevronLeft, size: 20 }
                                 }

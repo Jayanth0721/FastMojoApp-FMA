@@ -1260,7 +1260,9 @@ pub async fn fs_roots(State(state): State<AppState>) -> Response {
         add(root);
     }
 
-    let default_path = if dirs.root.is_dir() {
+    let default_path = if cfg!(target_os = "android") && Path::new("/storage/emulated/0").is_dir() {
+        "/storage/emulated/0".to_string()
+    } else if dirs.root.is_dir() {
         dirs.root.to_string_lossy().to_string()
     } else {
         home_dir().map(|h| h.to_string_lossy().to_string()).unwrap_or_else(|| "/".to_string())
