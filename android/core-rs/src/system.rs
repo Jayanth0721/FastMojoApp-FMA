@@ -239,7 +239,7 @@ pub struct HealthResponse {
     pub storage: StorageConfig,
 }
 
-pub const APP_VERSION: &str = "0.9.11";
+pub const APP_VERSION: &str = "0.9.12";
 const GITHUB_LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/Jayanth0721/FastMojoApp-FMA/releases/latest";
 const GITHUB_LATEST_RELEASE_PAGE: &str =
@@ -622,7 +622,42 @@ pub async fn start_update_download(Json(req): Json<UpdateDownloadRequest>) -> Js
             }
         }
         let _ = out.flush();
+        let _ = out.sync_all();
         drop(out);
+        if total > 0 && downloaded != total {
+            set_err(format!(
+                "Incomplete download ({downloaded}/{total} bytes) — please retry."
+            ));
+            return;
+        }
+        if downloaded < 4096 {
+            set_err(format!(
+                "Downloaded file is too small ({downloaded} bytes) — please retry."
+            ));
+            return;
+        }
+        let lower_asset = asset_name.to_ascii_lowercase();
+        let magic_ok = std::fs::File::open(&tmp)
+            .ok()
+            .and_then(|mut f| {
+                use std::io::Read;
+                let mut b = [0u8; 2];
+                f.read_exact(&mut b).ok().map(|_| b)
+            })
+            .map(|b| {
+                if lower_asset.ends_with(".exe") {
+                    b == *b"MZ"
+                } else if lower_asset.ends_with(".apk") {
+                    b == *b"PK"
+                } else {
+                    true
+                }
+            })
+            .unwrap_or(false);
+        if !magic_ok {
+            set_err("Downloaded update file is corrupted — please retry.".to_string());
+            return;
+        }
         if fs::rename(&tmp, &dest).is_err() {
             set_err("Failed finalizing update file".to_string());
             return;

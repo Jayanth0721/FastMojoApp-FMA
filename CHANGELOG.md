@@ -2,6 +2,13 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.12]
+- **Android / Images**: Fixed Rust core ID validation (`i_` prefix in `is_valid_local_folder_id`, `is_valid_local_item_id`, `is_valid_hook_media_item_id`) and image MIME handling so Photos, Screenshots, and GIFs load in Play Local instead of showing "No playable files match."
+- **Android / Thumbnails**: Added native cached 320×320 JPEG thumbnail endpoint `GET /api/media/local-thumb/{item_id}` backed by `ContentResolver.loadThumbnail` / `MediaStore.*.Thumbnails` for instant Gallery thumbnails.
+- **Android / Documents**: Added `MANAGE_EXTERNAL_STORAGE` with one-time non-nagging prompt so Documents (PDF/DOCX/XLSX) across `/storage/emulated/0` are visible beyond Scoped Storage.
+- **Android / Updater**: Validated APK `PK` ZIP header before launch and added `pendingApkInstallPath` auto-resume on `onResume()` after enabling "Install unknown apps".
+- **Windows / Updater**: Fixed truncated/corrupted Inno Setup downloads by verifying `Content-Length` exact match, PE `MZ` / APK `PK` magic bytes, `fsync`/`sync_all`, and rejecting HTML error pages before renaming `.part` → final file.
+
 ## [v0.9.11]
 - **Home**: Added `HomeStatsCache` context so returning to Home shows counts instantly with no reset-to-zero flash; removed extra empty vertical space below Quick File Convert on stacked/mobile layouts.
 - **Android**: Upgraded `LocalMediaBridge` Documents scan to SQL-filter `MediaStore.Files` directly (`MEDIA_TYPE_DOCUMENT` / document extensions) instead of hitting the 10k mixed-row cap.

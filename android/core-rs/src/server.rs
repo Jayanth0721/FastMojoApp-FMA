@@ -233,6 +233,7 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/media/local-tracks/{item_id}", get(media::get_local_media_tracks))
         .route("/api/media/local-subtitles/{item_id}", get(media::get_local_media_subtitles))
         .route("/api/media/local-audio-stream/{item_id}", get(media::stream_local_audio_only))
+        .route("/api/media/local-thumb/{item_id}", get(media::get_local_media_thumb))
         .route("/api/media/local-stream/{item_id}", get(media::stream_local_media))
         .route("/api/media/tracks/{filename}", get(media::get_media_tracks))
         .route("/api/media/subtitles/{filename}", get(media::get_media_subtitles))

@@ -2297,7 +2297,7 @@ pub fn Media() -> Element {
                                                                             let dur_txt = item.duration.map(format_duration);
                                                                             let is_img = item.category == "image";
                                                                             let is_vid = item.category == "video";
-                                                                            let vid_preview = format!("{stream_url}#t=0.5");
+                                                                            let thumb_url = format!("/api/media/local-thumb/{}", item.id);
                                                                             rsx! {
                                                                                 button {
                                                                                     key: "lfgi-{item.id}",
@@ -2322,17 +2322,16 @@ pub fn Media() -> Element {
                                                                                     if is_img {
                                                                                         img {
                                                                                             class: "lf-gallery-media",
-                                                                                            src: "{stream_url}",
+                                                                                            src: "{thumb_url}",
                                                                                             alt: "{display_name}",
                                                                                             loading: "lazy",
                                                                                         }
                                                                                     } else if is_vid {
-                                                                                        video {
+                                                                                        img {
                                                                                             class: "lf-gallery-media",
-                                                                                            src: "{vid_preview}",
-                                                                                            preload: "metadata",
-                                                                                            muted: true,
-                                                                                            playsinline: true,
+                                                                                            src: "{thumb_url}",
+                                                                                            alt: "{display_name}",
+                                                                                            loading: "lazy",
                                                                                         }
                                                                                         span { class: "lf-gallery-play-badge",
                                                                                             Icon { kind: IconKind::Play, size: 16 }

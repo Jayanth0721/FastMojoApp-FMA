@@ -1325,7 +1325,7 @@ fn is_valid_hook_media_item_id(id: &str) -> bool {
     let Some((prefix, rest)) = id.split_once('_') else {
         return false;
     };
-    (prefix == "v" || prefix == "a")
+    (prefix == "v" || prefix == "a" || prefix == "i")
         && !rest.is_empty()
         && rest.bytes().all(|b| b.is_ascii_digit())
 }
@@ -2569,6 +2569,7 @@ pub struct LocalMediaHook {
     pub open_fd: Arc<dyn Fn(&str) -> i32 + Send + Sync>,
     pub request_permission: Arc<dyn Fn() + Send + Sync>,
     pub list_sidecars: Arc<dyn Fn(&str) -> String + Send + Sync>,
+    pub get_thumb: Arc<dyn Fn(&str) -> Vec<u8> + Send + Sync>,
 }
 
 fn is_valid_local_folder_id(id: &str) -> bool {
@@ -2578,7 +2579,7 @@ fn is_valid_local_folder_id(id: &str) -> bool {
     if prefix == "d" {
         return rest.len() == 16 && rest.bytes().all(|b| b.is_ascii_hexdigit());
     }
-    if prefix != "v" && prefix != "a" {
+    if prefix != "v" && prefix != "a" && prefix != "i" {
         return false;
     }
     let digits = rest.strip_prefix('-').unwrap_or(rest);
@@ -2592,7 +2593,7 @@ fn is_valid_local_item_id(id: &str) -> bool {
     if prefix == "f" {
         return rest.len() == 16 && rest.bytes().all(|b| b.is_ascii_hexdigit());
     }
-    if prefix != "v" && prefix != "a" {
+    if prefix != "v" && prefix != "a" && prefix != "i" {
         return false;
     }
     !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
@@ -2615,11 +2616,21 @@ fn sanitize_local_media_mime(item_id: &str, raw: Option<&str>) -> &'static str {
             "audio/ogg" => return "audio/ogg",
             "audio/wav" | "audio/x-wav" => return "audio/wav",
             "audio/aac" => return "audio/aac",
+            "image/jpeg" | "image/jpg" => return "image/jpeg",
+            "image/png" => return "image/png",
+            "image/gif" => return "image/gif",
+            "image/webp" => return "image/webp",
+            "image/heic" => return "image/heic",
+            "image/heif" => return "image/heif",
+            "image/bmp" => return "image/bmp",
+            "image/avif" => return "image/avif",
             _ => {}
         }
     }
     if item_id.starts_with("a_") {
         "audio/mpeg"
+    } else if item_id.starts_with("i_") {
+        "image/jpeg"
     } else {
         "video/mp4"
     }
@@ -2866,6 +2877,38 @@ pub async fn add_local_media_root(
         }
     }
     list_local_folders(State(state)).await
+}
+
+/// Serves a cached JPEG thumbnail for one local MediaStore video/image item (`GET /api/media/local-thumb/{item_id}`).
+pub async fn get_local_media_thumb(
+    State(state): State<AppState>,
+    AxumPath(item_id): AxumPath<String>,
+) -> Response {
+    if !is_valid_local_item_id(&item_id) || !(item_id.starts_with("v_") || item_id.starts_with("i_")) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let hook = state
+        .inner
+        .local_media_hook
+        .read()
+        .ok()
+        .and_then(|g| g.clone());
+    let Some(hook) = hook else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let id_c = item_id.clone();
+    let bytes = tokio::task::spawn_blocking(move || (hook.get_thumb)(&id_c))
+        .await
+        .unwrap_or_default();
+    if bytes.is_empty() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "image/jpeg")
+        .header(header::CACHE_CONTROL, "public, max-age=86400")
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 /// Lists items inside one validated local media folder (`GET /api/media/local-folders/{folder_id}`).
@@ -3768,12 +3811,14 @@ mod tests {
     fn local_media_id_validation_and_mime_allowlist() {
         assert!(is_valid_local_folder_id("v_12345"));
         assert!(is_valid_local_folder_id("a_-1739773001"));
+        assert!(is_valid_local_folder_id("i_-123456"));
         assert!(!is_valid_local_folder_id("x_123"));
         assert!(!is_valid_local_folder_id("v_../123"));
         assert!(!is_valid_local_folder_id("v_"));
 
         assert!(is_valid_local_item_id("v_999"));
         assert!(is_valid_local_item_id("a_42"));
+        assert!(is_valid_local_item_id("i_777"));
         assert!(!is_valid_local_item_id("v_-5"));
         assert!(!is_valid_local_item_id("v_1;drop"));
         assert!(!is_valid_local_item_id("../etc/passwd"));
@@ -3924,6 +3969,7 @@ mod tests {
     fn hook_sidecar_payload_matches_and_orders_like_filesystem_scan() {
         assert!(is_valid_hook_media_item_id("v_42"));
         assert!(is_valid_hook_media_item_id("a_7"));
+        assert!(is_valid_hook_media_item_id("i_9"));
         assert!(!is_valid_hook_media_item_id("f_42"));
         assert!(!is_valid_hook_media_item_id("v_-1"));
         assert!(!is_valid_hook_media_item_id("s_42"));

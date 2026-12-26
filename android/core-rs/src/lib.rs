@@ -403,6 +403,42 @@ mod android_jni {
             })
         });
 
+        let jvm_t = std::sync::Arc::clone(&jvm);
+        let ref_t = class_ref.clone();
+        let get_thumb = std::sync::Arc::new(move |item_id: &str| -> Vec<u8> {
+            let Ok(mut guard) = jvm_t.attach_current_thread() else {
+                return Vec::new();
+            };
+            let Ok(jiid) = guard.new_string(item_id) else {
+                let _ = guard.exception_clear();
+                return Vec::new();
+            };
+            let val = match guard.call_static_method(
+                &ref_t,
+                "getLocalMediaThumb",
+                "(Ljava/lang/String;)[B",
+                &[JValue::Object(&jiid)],
+            ) {
+                Ok(v) => v,
+                Err(_) => {
+                    let _ = guard.exception_clear();
+                    return Vec::new();
+                }
+            };
+            let Ok(jobj) = val.l() else {
+                let _ = guard.exception_clear();
+                return Vec::new();
+            };
+            if jobj.is_null() {
+                return Vec::new();
+            }
+            let jarr = jni::objects::JByteArray::from(jobj);
+            guard.convert_byte_array(&jarr).unwrap_or_else(|_| {
+                let _ = guard.exception_clear();
+                Vec::new()
+            })
+        });
+
         let jvm_p = jvm;
         let ref_p = class_ref;
         let request_permission = std::sync::Arc::new(move || {
@@ -422,6 +458,7 @@ mod android_jni {
             open_fd,
             request_permission,
             list_sidecars,
+            get_thumb,
         })
     }
 

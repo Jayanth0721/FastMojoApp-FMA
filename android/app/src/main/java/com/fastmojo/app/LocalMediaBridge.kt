@@ -4,11 +4,16 @@ import android.Manifest
 import android.content.ContentUris
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.media.ThumbnailUtils
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
+import android.util.Size
 import androidx.core.content.ContextCompat
+import java.io.ByteArrayOutputStream
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -50,13 +55,14 @@ object LocalMediaBridge {
                 permissionRequester?.invoke()
             },
             listSidecars = { itemId -> ctxListSidecarSubtitles(itemId) },
+            getThumb = { itemId -> ctxGetThumbBytes(itemId) },
         )
     }
 
     fun detach() {
         permissionRequester = null
         appContext = null
-        CoreBridge.registerLocalMediaHandlers(null, null, null, null, null)
+        CoreBridge.registerLocalMediaHandlers(null, null, null, null, null, null)
     }
 
     /** Required runtime permissions for scanning local video/audio folders on the current API level. */
@@ -115,10 +121,21 @@ object LocalMediaBridge {
             .put("supported", true)
             .put("permission_required", false)
             .put("folders", sorted)
+        val hasAllFiles = Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+        if (!hasAllFiles && errors.isEmpty() && !hasAnyDocumentFolder(sorted)) {
+            errors.add("All files access not enabled — Android hides PDFs/DOCX from other apps")
+        }
         if (errors.isNotEmpty()) {
             res.put("error", errors.joinToString("; "))
         }
         return res.toString()
+    }
+
+    private fun hasAnyDocumentFolder(folders: JSONArray): Boolean {
+        for (i in 0 until folders.length()) {
+            if (folders.optJSONObject(i)?.optString("kind") == "document") return true
+        }
+        return false
     }
 
     private fun appendFoldersForCollection(
@@ -380,7 +397,7 @@ object LocalMediaBridge {
                         .put("name", name)
                         .put("size", size)
                         .put("category", category)
-                        .put("mime", mime.ifBlank { if (isVideo) "video/mp4" else "audio/mpeg" })
+                        .put("mime", mime.ifBlank { if (isVideo) "video/mp4" else if (isImage) "image/jpeg" else "audio/mpeg" })
                         .put("url", "/api/media/local-stream/$itemId")
                     if (mod != null) obj.put("modified", mod)
                     if (durMs > 0L) obj.put("duration", durMs / 1000.0)
@@ -547,6 +564,48 @@ object LocalMediaBridge {
         return runCatching {
             ctx.contentResolver.openFileDescriptor(uri, "r")?.detachFd() ?: -1
         }.getOrDefault(-1)
+    }
+
+    private fun ctxGetThumbBytes(itemId: String): ByteArray {
+        val ctx = appContext ?: return ByteArray(0)
+        if (!hasMediaPermission(ctx) || !isValidItemId(itemId)) return ByteArray(0)
+        val prefix = itemId.substringBefore('_')
+        if (prefix != "v" && prefix != "i") return ByteArray(0)
+        val rawId = itemId.substringAfter('_').toLongOrNull() ?: return ByteArray(0)
+        if (rawId < 0L) return ByteArray(0)
+        val collection = if (prefix == "v") {
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        } else {
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        }
+        val uri = ContentUris.withAppendedId(collection, rawId)
+        val bitmap: Bitmap? = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ctx.contentResolver.loadThumbnail(uri, Size(320, 320), null)
+            } else if (prefix == "v") {
+                @Suppress("DEPRECATION")
+                MediaStore.Video.Thumbnails.getThumbnail(
+                    ctx.contentResolver,
+                    rawId,
+                    MediaStore.Video.Thumbnails.MINI_KIND,
+                    null,
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                MediaStore.Images.Thumbnails.getThumbnail(
+                    ctx.contentResolver,
+                    rawId,
+                    MediaStore.Images.Thumbnails.MINI_KIND,
+                    null,
+                )
+            }
+        }.getOrNull() ?: return ByteArray(0)
+        return runCatching {
+            val out = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 76, out)
+            bitmap.recycle()
+            out.toByteArray()
+        }.getOrDefault(ByteArray(0))
     }
 
     private fun unavailableJson(): String =

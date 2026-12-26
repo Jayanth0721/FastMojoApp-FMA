@@ -315,6 +315,14 @@ class MainActivity : AppCompatActivity() {
             val ip = ShareCastBridge.getDeviceLanIp(applicationContext)
             CoreBridge.updateLanIp(ip)
         }
+        val queuedApk = pendingApkInstallPath
+        if (queuedApk != null &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.canRequestPackageInstalls()
+        ) {
+            pendingApkInstallPath = null
+            launchDownloadedApkInstaller(queuedApk)
+        }
     }
 
     override fun onDestroy() {
@@ -1006,9 +1014,32 @@ class MainActivity : AppCompatActivity() {
     private fun requestMediaPermissionsIfNeeded() {
         if (mediaPermissionPrompted || isDestroyed || isFinishing) return
         val missing = LocalMediaBridge.missingPermissions(this)
-        if (missing.isEmpty()) return
-        mediaPermissionPrompted = true
-        localMediaPermissionLauncher.launch(missing)
+        if (missing.isNotEmpty()) {
+            mediaPermissionPrompted = true
+            localMediaPermissionLauncher.launch(missing)
+            return
+        }
+        requestAllFilesAccessOnceIfNeeded()
+    }
+
+    private fun requestAllFilesAccessOnceIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        if (android.os.Environment.isExternalStorageManager()) return
+        val prefs = getSharedPreferences("fastmojo_perms", MODE_PRIVATE)
+        if (prefs.getBoolean("all_files_prompted", false)) return
+        prefs.edit().putBoolean("all_files_prompted", true).apply()
+        Toast.makeText(
+            this,
+            "Enable All files access to scan PDFs & Documents",
+            Toast.LENGTH_LONG,
+        ).show()
+        val intent = Intent(
+            android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+            Uri.parse("package:$packageName"),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val fallback = Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { startActivity(intent) }.onFailure { runCatching { startActivity(fallback) } }
     }
 
     private var pendingAudioTrack: Int = -1
@@ -1111,6 +1142,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    @Volatile
+    private var pendingApkInstallPath: String? = null
+
     private fun launchDownloadedApkInstaller(rawPath: String) {
         val target = File(rawPath)
         val canonTarget = runCatching { target.canonicalFile }.getOrNull() ?: return
@@ -1125,8 +1159,23 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Downloaded APK not found", Toast.LENGTH_SHORT).show()
             return
         }
+        val isZipHeader = runCatching {
+            if (canonTarget.length() < 4L) {
+                false
+            } else {
+                canonTarget.inputStream().use { ins ->
+                    val b = ByteArray(2)
+                    ins.read(b) == 2 && b[0] == 0x50.toByte() && b[1] == 0x4B.toByte()
+                }
+            }
+        }.getOrDefault(false)
+        if (!isZipHeader) {
+            Toast.makeText(this, "APK download incomplete — please retry update", Toast.LENGTH_LONG).show()
+            return
+        }
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
-            Toast.makeText(this, "Allow Install unknown apps for FastMojoApp, then tap Install again", Toast.LENGTH_LONG).show()
+            pendingApkInstallPath = canonTarget.absolutePath
+            Toast.makeText(this, "Allow Install unknown apps — installer will resume automatically", Toast.LENGTH_LONG).show()
             val settingsIntent = Intent(
                 android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 android.net.Uri.parse("package:$packageName"),
@@ -1134,6 +1183,7 @@ class MainActivity : AppCompatActivity() {
             runCatching { startActivity(settingsIntent) }
             return
         }
+        pendingApkInstallPath = null
         val uri = androidx.core.content.FileProvider.getUriForFile(
             this,
             "${packageName}.fileprovider",

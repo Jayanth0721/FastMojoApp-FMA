@@ -57,7 +57,7 @@ def _has_local_ocr() -> bool:
     return bool(shutil.which("tesseract") or (sys.platform == "win32" and WIN_OCR_SCRIPT.exists()))
 
 
-APP_VERSION = "0.9.11"
+APP_VERSION = "0.9.12"
 GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/Jayanth0721/FastMojoApp-FMA/releases/latest"
 GITHUB_LATEST_RELEASE_PAGE = "https://github.com/Jayanth0721/FastMojoApp-FMA/releases/latest"
 
@@ -419,6 +419,9 @@ def _run_update_download_worker(url: str, asset_name: str) -> None:
             headers={"User-Agent": f"FastMojoApp/{APP_VERSION}"},
         )
         with urllib.request.urlopen(req, timeout=30.0) as resp:
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            if "text/html" in ctype:
+                raise RuntimeError("Download server returned an HTML page instead of the installer.")
             total = int(resp.headers.get("Content-Length") or 0)
             downloaded = 0
             with _UPDATE_DL_LOCK:
@@ -428,22 +431,36 @@ def _run_update_download_worker(url: str, asset_name: str) -> None:
                         "downloaded_bytes": 0,
                         "total_bytes": total,
                         "percent": 0.0,
-                        "file_path": str(dest),
+                        "file_path": "",
                         "asset_name": asset_name,
                         "error": "",
                     }
                 )
+            first_bytes = b""
             with tmp.open("wb") as out:
                 while True:
                     chunk = resp.read(65536)
                     if not chunk:
                         break
+                    if len(first_bytes) < 2:
+                        first_bytes += chunk[: 2 - len(first_bytes)]
                     out.write(chunk)
                     downloaded += len(chunk)
                     pct = round((downloaded / total) * 100.0, 1) if total > 0 else 0.0
                     with _UPDATE_DL_LOCK:
                         _UPDATE_DL_STATE["downloaded_bytes"] = downloaded
                         _UPDATE_DL_STATE["percent"] = pct
+                out.flush()
+                _os.fsync(out.fileno())
+        if total > 0 and downloaded != total:
+            raise RuntimeError(f"Incomplete download ({downloaded}/{total} bytes) — please retry.")
+        if downloaded < 4096:
+            raise RuntimeError(f"Downloaded file is too small ({downloaded} bytes) — please retry.")
+        lower_name = asset_name.lower()
+        if lower_name.endswith(".exe") and first_bytes != b"MZ":
+            raise RuntimeError("Downloaded .exe is corrupted (invalid PE header) — please retry.")
+        if lower_name.endswith(".apk") and first_bytes != b"PK":
+            raise RuntimeError("Downloaded .apk is corrupted (invalid APK header) — please retry.")
         tmp.replace(dest)
         with _UPDATE_DL_LOCK:
             _UPDATE_DL_STATE.update(
@@ -526,6 +543,14 @@ def install_downloaded_update() -> dict[str, Any]:
     try:
         if sys.platform == "win32":
             if p.suffix.lower() == ".exe":
+                with p.open("rb") as chk:
+                    magic = chk.read(2)
+                if magic != b"MZ":
+                    return {
+                        "success": False,
+                        "file_path": str(p),
+                        "message": "Downloaded installer is corrupted — please download the update again.",
+                    }
                 subprocess.Popen(
                     [str(p), "/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"],
                     close_fds=True,

@@ -31,6 +31,7 @@ object CoreBridge {
     private val localOpenFdHandlerRef = AtomicReference<((String) -> Int)?>(null)
     private val localPermRequestHandlerRef = AtomicReference<(() -> Unit)?>(null)
     private val localSidecarsHandlerRef = AtomicReference<((String) -> String)?>(null)
+    private val localThumbHandlerRef = AtomicReference<((String) -> ByteArray)?>(null)
 
     /** Loads `libfastmojo_core.so` once before any JNI call. */
     fun ensureNativeLoaded() {
@@ -102,12 +103,14 @@ object CoreBridge {
         openFd: ((String) -> Int)?,
         requestPermission: (() -> Unit)?,
         listSidecars: ((String) -> String)? = null,
+        getThumb: ((String) -> ByteArray)? = null,
     ) {
         localFoldersHandlerRef.set(listFolders)
         localFolderItemsHandlerRef.set(listItems)
         localOpenFdHandlerRef.set(openFd)
         localPermRequestHandlerRef.set(requestPermission)
         localSidecarsHandlerRef.set(listSidecars)
+        localThumbHandlerRef.set(getThumb)
     }
 
     /** Clears all registered keep-awake listeners (primarily for isolated JVM unit tests). */
@@ -119,6 +122,7 @@ object CoreBridge {
         localOpenFdHandlerRef.set(null)
         localPermRequestHandlerRef.set(null)
         localSidecarsHandlerRef.set(null)
+        localThumbHandlerRef.set(null)
         isKeepAwakeActive = false
         isUiAttached = false
     }
@@ -185,6 +189,12 @@ object CoreBridge {
             ?: return """{"media_name":"","sidecars":[]}"""
         return runCatching { handler(itemId) }
             .getOrDefault("""{"media_name":"","sidecars":[]}""")
+    }
+
+    @JvmStatic
+    fun getLocalMediaThumb(itemId: String): ByteArray {
+        val handler = localThumbHandlerRef.get() ?: return ByteArray(0)
+        return runCatching { handler(itemId) }.getOrDefault(ByteArray(0))
     }
 
     @JvmStatic
