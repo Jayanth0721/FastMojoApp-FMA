@@ -2238,8 +2238,13 @@ pub fn Media() -> Element {
                                                                             let item_w = item.width;
                                                                             let item_h = item.height;
                                                                             let dur_txt = item.duration.map(format_duration);
-                                                                            let is_img = item.category == "image";
-                                                                            let is_vid = item.category == "video";
+                                                                            let is_aud = item.category.eq_ignore_ascii_case("audio");
+                                                                            let is_img = item.category.eq_ignore_ascii_case("image")
+                                                                                || matches!(
+                                                                                    item.name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str(),
+                                                                                    "jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "heif" | "bmp" | "avif"
+                                                                                );
+                                                                            let is_vid = !is_aud && !is_img;
                                                                             let thumb_url = format!("/api/media/local-thumb/{}", item.id);
                                                                             let click_id = item.id.clone();
                                                                             let gallery_snapshot = flat_gallery_order.clone();
@@ -2308,6 +2313,7 @@ pub fn Media() -> Element {
                                                     }
                                                 }
                                             } else {
+                                                let flat_list_order = filtered_items.clone();
                                                 rsx! {
                                                     div { class: if local_browser_grid() { "lf-folder-grid" } else { "lf-folder-list" },
                                                         for item in filtered_items {
@@ -2330,13 +2336,23 @@ pub fn Media() -> Element {
                                                                     _ => None,
                                                                 };
                                                                 let date_txt = item.modified.map(format_epoch_date);
-                                                                let is_aud = item.category == "audio";
+                                                                let is_aud = item.category.eq_ignore_ascii_case("audio");
+                                                                let click_id_l = item.id.clone();
+                                                                let list_snapshot = flat_list_order.clone();
                                                                 rsx! {
                                                                     button {
                                                                         key: "lfi-{item.id}",
                                                                         class: "lf-folder-row",
                                                                         r#type: "button",
                                                                         onclick: move |_| {
+                                                                            if !is_aud {
+                                                                                if let Some(pos) = list_snapshot.iter().position(|x| x.id == click_id_l) {
+                                                                                    gallery_viewer_items.set(list_snapshot.clone());
+                                                                                    gallery_viewer_index.set(Some(pos));
+                                                                                    gallery_info_open.set(false);
+                                                                                    return;
+                                                                                }
+                                                                            }
                                                                             active_player_item.set(Some(ActivePlayItem {
                                                                                 name: item_name.clone(),
                                                                                 url: stream_url.clone(),
@@ -2440,6 +2456,22 @@ pub fn Media() -> Element {
                                                     ontouchend: move |e| {
                                                         if let (Some(sx), Some(t)) = (gallery_touch_start_x(), e.touches_changed().first()) {
                                                             let dx = t.client_coordinates().x - sx;
+                                                            if dx < -48.0 && v_idx + 1 < total_v {
+                                                                gallery_viewer_index.set(Some(v_idx + 1));
+                                                                gallery_info_open.set(false);
+                                                            } else if dx > 48.0 && v_idx > 0 {
+                                                                gallery_viewer_index.set(Some(v_idx - 1));
+                                                                gallery_info_open.set(false);
+                                                            }
+                                                        }
+                                                        gallery_touch_start_x.set(None);
+                                                    },
+                                                    onpointerdown: move |e| {
+                                                        gallery_touch_start_x.set(Some(e.client_coordinates().x));
+                                                    },
+                                                    onpointerup: move |e| {
+                                                        if let Some(sx) = gallery_touch_start_x() {
+                                                            let dx = e.client_coordinates().x - sx;
                                                             if dx < -48.0 && v_idx + 1 < total_v {
                                                                 gallery_viewer_index.set(Some(v_idx + 1));
                                                                 gallery_info_open.set(false);

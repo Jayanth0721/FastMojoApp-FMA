@@ -2,6 +2,10 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.15]
+- **Gallery Lightbox / Documents z-index**: Raised `.gv-overlay` (`z-index: 2500`) and `.docs-overlay` (`z-index: 2200`) above `.lf-backdrop` (`z-index: 950`) so full-screen photos, GIFs, videos, and Documents always render on top of all headers/modals.
+- **Gallery Lightbox**: Matched image/video items by both `category` and file extension, wired Lightbox into both Gallery grid and List/Grid view modes, and added `pointerdown`/`pointerup` swipe fallback alongside touch events for reliable left/right swiping on all Android WebViews & desktop.
+
 ## [v0.9.14]
 - **Documents View**: Replaced broken rootless search error with a dedicated mobile File Explorer–style Documents view featuring circular `←` back button, item count subtitle, `All | PDF | DOC | XLS | PPT | TXT` pills, date-grouped rows (`size | date`), color-coded format badges, and **frosted-glass View (Grid/List) & Sort dropdown menus**.
 - **Play Local / Photos**: Header now displays the active category name (`Photos`, `Videos`, `Audio`), always shows a circular `←` back button, and hides the `Search folders…` bar on category views.
