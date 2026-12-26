@@ -152,7 +152,10 @@ class MainActivity : AppCompatActivity() {
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) { /* Foreground notification remains functional when granted or falls back gracefully. */ }
+    ) {
+        // Chain missing local media permission prompt once notification dialog completes.
+        requestMediaPermissionsIfNeeded()
+    }
 
     private val localMediaPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -286,6 +289,12 @@ class MainActivity : AppCompatActivity() {
         configureWebView()
         registerBackNavigation()
         requestNotificationPermissionIfNeeded()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        ) {
+            requestMediaPermissionsIfNeeded()
+        }
 
         CoreBridge.registerKeepAwakeListener(keepAwakeListener)
         StreamingService.setMediaCommandListener(mediaCommandListener)
@@ -990,6 +999,16 @@ class MainActivity : AppCompatActivity() {
         ) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+    }
+
+    private var mediaPermissionPrompted: Boolean = false
+
+    private fun requestMediaPermissionsIfNeeded() {
+        if (mediaPermissionPrompted || isDestroyed || isFinishing) return
+        val missing = LocalMediaBridge.missingPermissions(this)
+        if (missing.isEmpty()) return
+        mediaPermissionPrompted = true
+        localMediaPermissionLauncher.launch(missing)
     }
 
     private var pendingAudioTrack: Int = -1

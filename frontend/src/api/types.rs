@@ -1139,6 +1139,8 @@ pub struct LocalMediaFoldersResponse {
     pub permission_required: bool,
     #[serde(default)]
     pub folders: Vec<LocalMediaFolder>,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

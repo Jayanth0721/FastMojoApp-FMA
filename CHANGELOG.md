@@ -2,6 +2,12 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.10]
+- **Android**: Added `MediaStore.Files` Documents bucket scan (`kind: "document"`) and real error/permission reporting in `LocalMediaBridge.kt` instead of silent `runCatching`.
+- **Android**: Chained missing `READ_MEDIA_VIDEO`/`AUDIO`/`IMAGES` permission prompt on startup after notification check in `MainActivity.kt`.
+- **Home**: Merged document folder counts into `Documents (N)` and added 1-line status hint when media permission is required or a MediaStore scan error occurs.
+- **Play Local**: Replaced date-grouped list rows with a real 3-column square thumbnail Gallery grid (5 columns on desktop) grouped by date (`Today`, `Yesterday`, `This Week`, `This Month`, `Earlier`), fixing the Dioxus `key:` warning.
+
 ## [v0.9.09]
 - **Android Image Folders & Files Fix:** Completed `"i"` (`MediaStore.Images`) support in `LocalMediaBridge.kt` (`FOLDER_ID_RE`, `ITEM_ID_RE`, `ctxListFolderItems`, `ctxOpenItemFd`, `DURATION` guard, and `WIDTH`/`HEIGHT` columns).
 - **Play Local Timeline View (`By Date`):** Added toggleable date-grouped sections (`Today`, `Yesterday`, `This Week`, `This Month`, `Earlier`) in Media → Play Local.

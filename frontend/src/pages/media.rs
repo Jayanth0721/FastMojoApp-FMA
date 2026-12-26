@@ -2121,9 +2121,9 @@ pub fn Media() -> Element {
                                             p { "No playable files match." }
                                         }
                                     } else {
-                                        div { class: if local_browser_grid() { "lf-folder-grid" } else { "lf-folder-list" },
-                                            {
-                                                let timeline_on = lf_timeline_mode();
+                                        {
+                                            let timeline_on = lf_timeline_mode();
+                                            if timeline_on {
                                                 let now_sec = {
                                                     #[cfg(target_arch = "wasm32")]
                                                     {
@@ -2137,125 +2137,118 @@ pub fn Media() -> Element {
                                                             .unwrap_or(0.0)
                                                     }
                                                 };
-                                                let mut items_for_render = filtered_items;
-                                                if timeline_on {
-                                                    items_for_render.sort_by(|a, b| {
-                                                        b.modified
-                                                            .unwrap_or(0.0)
-                                                            .partial_cmp(&a.modified.unwrap_or(0.0))
-                                                            .unwrap_or(std::cmp::Ordering::Equal)
-                                                    });
-                                                }
-                                                let mut last_bucket: Option<&'static str> = None;
-                                                rsx! {
-                                                    for item in items_for_render {
-                                                        {
-                                                            let bucket_header = if timeline_on {
-                                                                let b = match item.modified {
-                                                                    Some(ts) if ts > 0.0 && now_sec >= ts => {
-                                                                        let age_days = (now_sec - ts) / 86400.0;
-                                                                        if age_days < 1.0 {
-                                                                            "Today"
-                                                                        } else if age_days < 2.0 {
-                                                                            "Yesterday"
-                                                                        } else if age_days < 7.0 {
-                                                                            "This Week"
-                                                                        } else if age_days < 30.0 {
-                                                                            "This Month"
-                                                                        } else {
-                                                                            "Earlier"
-                                                                        }
-                                                                    }
-                                                                    _ => "Earlier",
-                                                                };
-                                                                if last_bucket != Some(b) {
-                                                                    last_bucket = Some(b);
-                                                                    Some(b)
-                                                                } else {
-                                                                    None
-                                                                }
+                                                let mut sorted_items = filtered_items;
+                                                sorted_items.sort_by(|a, b| {
+                                                    b.modified
+                                                        .unwrap_or(0.0)
+                                                        .partial_cmp(&a.modified.unwrap_or(0.0))
+                                                        .unwrap_or(std::cmp::Ordering::Equal)
+                                                });
+                                                let mut groups: Vec<(&'static str, Vec<crate::api::types::LocalFolderItem>)> = Vec::new();
+                                                for item in sorted_items {
+                                                    let b = match item.modified {
+                                                        Some(ts) if ts > 0.0 && now_sec >= ts => {
+                                                            let age_days = (now_sec - ts) / 86400.0;
+                                                            if age_days < 1.0 {
+                                                                "Today"
+                                                            } else if age_days < 2.0 {
+                                                                "Yesterday"
+                                                            } else if age_days < 7.0 {
+                                                                "This Week"
+                                                            } else if age_days < 30.0 {
+                                                                "This Month"
                                                             } else {
-                                                                None
-                                                            };
-                                                            let item_name = item.name.clone();
-                                                            let display_name = if prefs.show_ext {
-                                                                item.name.clone()
-                                                            } else {
-                                                                strip_file_ext(&item.name).to_string()
-                                                            };
-                                                            let stream_url = api.local_stream_url(&item.url);
-                                                            let item_size = item.size;
-                                                            let item_mod = item.modified;
-                                                            let item_w = item.width;
-                                                            let item_h = item.height;
-                                                            let size_txt = format_file_size(item.size);
-                                                            let dur_txt = item.duration.map(format_duration);
-                                                            let res_txt = match (item.width, item.height) {
-                                                                (Some(w), Some(h)) if w > 0 && h > 0 => Some(format!("{w}×{h}")),
-                                                                _ => None,
-                                                            };
-                                                            let date_txt = item.modified.map(format_epoch_date);
-                                                            let is_aud = item.category == "audio";
-                                                            rsx! {
-                                                                if let Some(bh) = bucket_header {
-                                                                    div {
-                                                                        key: "lfb-{bh}-{item.id}",
-                                                                        style: "grid-column: 1 / -1; padding: 10px 4px 4px; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted);",
-                                                                        "{bh}"
-                                                                    }
-                                                                }
-                                                                button {
-                                                                    key: "lfi-{item.id}",
-                                                                    class: "lf-folder-row",
-                                                            r#type: "button",
-                                                            onclick: move |_| {
-                                                                active_player_item.set(Some(ActivePlayItem {
-                                                                    name: item_name.clone(),
-                                                                    url: stream_url.clone(),
-                                                                    is_local: true,
-                                                                    size: Some(item_size),
-                                                                    modified: item_mod,
-                                                                    width: item_w,
-                                                                    height: item_h,
-                                                                    dpi: None,
-                                                                    bit_depth: None,
-                                                                    path: None,
-                                                                }));
-                                                                local_browser_open.set(false);
-                                                            },
-                                                            if prefs.show_thumb {
-                                                                div { class: "lf-folder-icon lf-file-icon",
-                                                                    if is_aud {
-                                                                        Icon { kind: IconKind::Music, size: 26 }
-                                                                    } else {
-                                                                        Icon { kind: IconKind::Video, size: 26 }
-                                                                    }
-                                                                    if prefs.length_on_thumb {
-                                                                        if let Some(ref d) = dur_txt {
-                                                                            span { class: "lf-dur-overlay", "{d}" }
-                                                                        }
-                                                                    }
-                                                                }
+                                                                "Earlier"
                                                             }
-                                                            div { class: "lf-folder-meta",
-                                                                span { class: "lf-folder-name", "{display_name}" }
-                                                                div { class: "lf-folder-sub",
-                                                                    if prefs.show_length && !prefs.length_on_thumb {
-                                                                        if let Some(d) = dur_txt {
-                                                                            span { "{d}" }
-                                                                        }
-                                                                    }
-                                                                    if prefs.show_resolution {
-                                                                        if let Some(r) = res_txt {
-                                                                            span { "{r}" }
-                                                                        }
-                                                                    }
-                                                                    if prefs.show_size {
-                                                                        span { class: "lf-size-pill", "{size_txt}" }
-                                                                    }
-                                                                    if prefs.show_date {
-                                                                        if let Some(dt) = date_txt {
-                                                                            span { "{dt}" }
+                                                        }
+                                                        _ => "Earlier",
+                                                    };
+                                                    if let Some((last_label, ref mut vec)) = groups.last_mut() {
+                                                        if *last_label == b {
+                                                            vec.push(item);
+                                                            continue;
+                                                        }
+                                                    }
+                                                    groups.push((b, vec![item]));
+                                                }
+                                                rsx! {
+                                                    div { class: "lf-gallery-wrap",
+                                                        for (bucket_label, bucket_items) in groups {
+                                                            section {
+                                                                key: "lfg-{bucket_label}",
+                                                                class: "lf-gallery-section",
+                                                                div { class: "lf-gallery-header",
+                                                                    span { "{bucket_label}" }
+                                                                    span { class: "lf-gallery-count", "{bucket_items.len()}" }
+                                                                }
+                                                                div { class: "lf-gallery-grid",
+                                                                    for item in bucket_items {
+                                                                        {
+                                                                            let item_name = item.name.clone();
+                                                                            let display_name = if prefs.show_ext {
+                                                                                item.name.clone()
+                                                                            } else {
+                                                                                strip_file_ext(&item.name).to_string()
+                                                                            };
+                                                                            let stream_url = api.local_stream_url(&item.url);
+                                                                            let item_size = item.size;
+                                                                            let item_mod = item.modified;
+                                                                            let item_w = item.width;
+                                                                            let item_h = item.height;
+                                                                            let dur_txt = item.duration.map(format_duration);
+                                                                            let is_img = item.category == "image";
+                                                                            let is_vid = item.category == "video";
+                                                                            let vid_preview = format!("{stream_url}#t=0.5");
+                                                                            rsx! {
+                                                                                button {
+                                                                                    key: "lfgi-{item.id}",
+                                                                                    class: "lf-gallery-tile",
+                                                                                    r#type: "button",
+                                                                                    title: "{display_name}",
+                                                                                    onclick: move |_| {
+                                                                                        active_player_item.set(Some(ActivePlayItem {
+                                                                                            name: item_name.clone(),
+                                                                                            url: stream_url.clone(),
+                                                                                            is_local: true,
+                                                                                            size: Some(item_size),
+                                                                                            modified: item_mod,
+                                                                                            width: item_w,
+                                                                                            height: item_h,
+                                                                                            dpi: None,
+                                                                                            bit_depth: None,
+                                                                                            path: None,
+                                                                                        }));
+                                                                                        local_browser_open.set(false);
+                                                                                    },
+                                                                                    if is_img {
+                                                                                        img {
+                                                                                            class: "lf-gallery-media",
+                                                                                            src: "{stream_url}",
+                                                                                            alt: "{display_name}",
+                                                                                            loading: "lazy",
+                                                                                        }
+                                                                                    } else if is_vid {
+                                                                                        video {
+                                                                                            class: "lf-gallery-media",
+                                                                                            src: "{vid_preview}",
+                                                                                            preload: "metadata",
+                                                                                            muted: true,
+                                                                                            playsinline: true,
+                                                                                        }
+                                                                                        span { class: "lf-gallery-play-badge",
+                                                                                            Icon { kind: IconKind::Play, size: 16 }
+                                                                                        }
+                                                                                        if let Some(ref d) = dur_txt {
+                                                                                            span { class: "lf-gallery-dur", "{d}" }
+                                                                                        }
+                                                                                    } else {
+                                                                                        div { class: "lf-gallery-audio-tile",
+                                                                                            Icon { kind: IconKind::Music, size: 26 }
+                                                                                            span { class: "lf-gallery-audio-name", "{display_name}" }
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                            }
                                                                         }
                                                                     }
                                                                 }
@@ -2263,7 +2256,92 @@ pub fn Media() -> Element {
                                                         }
                                                     }
                                                 }
-                                                }
+                                            } else {
+                                                rsx! {
+                                                    div { class: if local_browser_grid() { "lf-folder-grid" } else { "lf-folder-list" },
+                                                        for item in filtered_items {
+                                                            {
+                                                                let item_name = item.name.clone();
+                                                                let display_name = if prefs.show_ext {
+                                                                    item.name.clone()
+                                                                } else {
+                                                                    strip_file_ext(&item.name).to_string()
+                                                                };
+                                                                let stream_url = api.local_stream_url(&item.url);
+                                                                let item_size = item.size;
+                                                                let item_mod = item.modified;
+                                                                let item_w = item.width;
+                                                                let item_h = item.height;
+                                                                let size_txt = format_file_size(item.size);
+                                                                let dur_txt = item.duration.map(format_duration);
+                                                                let res_txt = match (item.width, item.height) {
+                                                                    (Some(w), Some(h)) if w > 0 && h > 0 => Some(format!("{w}×{h}")),
+                                                                    _ => None,
+                                                                };
+                                                                let date_txt = item.modified.map(format_epoch_date);
+                                                                let is_aud = item.category == "audio";
+                                                                rsx! {
+                                                                    button {
+                                                                        key: "lfi-{item.id}",
+                                                                        class: "lf-folder-row",
+                                                                        r#type: "button",
+                                                                        onclick: move |_| {
+                                                                            active_player_item.set(Some(ActivePlayItem {
+                                                                                name: item_name.clone(),
+                                                                                url: stream_url.clone(),
+                                                                                is_local: true,
+                                                                                size: Some(item_size),
+                                                                                modified: item_mod,
+                                                                                width: item_w,
+                                                                                height: item_h,
+                                                                                dpi: None,
+                                                                                bit_depth: None,
+                                                                                path: None,
+                                                                            }));
+                                                                            local_browser_open.set(false);
+                                                                        },
+                                                                        if prefs.show_thumb {
+                                                                            div { class: "lf-folder-icon lf-file-icon",
+                                                                                if is_aud {
+                                                                                    Icon { kind: IconKind::Music, size: 26 }
+                                                                                } else {
+                                                                                    Icon { kind: IconKind::Video, size: 26 }
+                                                                                }
+                                                                                if prefs.length_on_thumb {
+                                                                                    if let Some(ref d) = dur_txt {
+                                                                                        span { class: "lf-dur-overlay", "{d}" }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                        div { class: "lf-folder-meta",
+                                                                            span { class: "lf-folder-name", "{display_name}" }
+                                                                            div { class: "lf-folder-sub",
+                                                                                if prefs.show_length && !prefs.length_on_thumb {
+                                                                                    if let Some(d) = dur_txt {
+                                                                                        span { "{d}" }
+                                                                                    }
+                                                                                }
+                                                                                if prefs.show_resolution {
+                                                                                    if let Some(r) = res_txt {
+                                                                                        span { "{r}" }
+                                                                                    }
+                                                                                }
+                                                                                if prefs.show_size {
+                                                                                    span { class: "lf-size-pill", "{size_txt}" }
+                                                                                }
+                                                                                if prefs.show_date {
+                                                                                    if let Some(dt) = date_txt {
+                                                                                        span { "{dt}" }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }

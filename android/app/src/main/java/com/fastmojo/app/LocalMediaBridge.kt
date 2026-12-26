@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.util.Log
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
@@ -25,6 +26,11 @@ object LocalMediaBridge {
     private val ITEM_ID_RE = Regex("^(v|a|i)_\\d+$")
     private val SIDECAR_ID_RE = Regex("^s_\\d+$")
     private val SUBTITLE_SIDECAR_EXTENSIONS = setOf("srt", "vtt", "ass", "ssa", "smi", "sami", "lrc")
+    private val DOCUMENT_EXTENSIONS = setOf(
+        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+        "txt", "csv", "md", "rtf", "odt", "ods", "odp",
+    )
+    private const val TAG = "LocalMediaBridge"
     private const val MAX_ITEMS_PER_QUERY = 2_000
 
     @Volatile
@@ -70,6 +76,12 @@ object LocalMediaBridge {
             ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
         }
 
+    /** Returns required permissions not yet granted on the current API level. */
+    fun missingPermissions(context: Context): Array<String> =
+        requiredPermissions().filter { perm ->
+            ContextCompat.checkSelfPermission(context, perm) != PackageManager.PERMISSION_GRANTED
+        }.toTypedArray()
+
     internal fun isValidFolderId(folderId: String): Boolean = FOLDER_ID_RE.matches(folderId)
 
     internal fun isValidItemId(itemId: String): Boolean = ITEM_ID_RE.matches(itemId)
@@ -93,15 +105,20 @@ object LocalMediaBridge {
             return permissionRequiredJson()
         }
         val folders = JSONArray()
-        appendFoldersForCollection(ctx, "v", MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video", folders)
-        appendFoldersForCollection(ctx, "a", MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "audio", folders)
-        appendFoldersForCollection(ctx, "i", MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image", folders)
+        val errors = mutableListOf<String>()
+        appendFoldersForCollection(ctx, "v", MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video", folders, errors)
+        appendFoldersForCollection(ctx, "a", MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "audio", folders, errors)
+        appendFoldersForCollection(ctx, "i", MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image", folders, errors)
+        appendDocumentFolders(ctx, folders, errors)
         val sorted = sortFoldersJson(folders)
-        return JSONObject()
+        val res = JSONObject()
             .put("supported", true)
             .put("permission_required", false)
             .put("folders", sorted)
-            .toString()
+        if (errors.isNotEmpty()) {
+            res.put("error", errors.joinToString("; "))
+        }
+        return res.toString()
     }
 
     private fun appendFoldersForCollection(
@@ -110,6 +127,7 @@ object LocalMediaBridge {
         collection: Uri,
         kind: String,
         out: JSONArray,
+        errors: MutableList<String>,
     ) {
         val hasPerm = hasPermissionForPrefix(ctx, prefix)
         if (!hasPerm) return
@@ -141,8 +159,11 @@ object LocalMediaBridge {
                 var seen = 0
                 while (cursor.moveToNext() && seen < MAX_ITEMS_PER_QUERY) {
                     seen++
-                    if (idCol < 0) continue
-                    val bucketId = cursor.getInt(idCol).toString()
+                    val bucketId = if (idCol >= 0 && !cursor.isNull(idCol)) {
+                        cursor.getInt(idCol).toString()
+                    } else {
+                        "0"
+                    }
                     val displayName = if (nameCol >= 0) cursor.getString(nameCol).orEmpty() else ""
                     val pathHint = if (pathCol >= 0) cursor.getString(pathCol).orEmpty() else ""
                     val fallbackName = pathHint
@@ -151,7 +172,7 @@ object LocalMediaBridge {
                         .substringAfterLast('/')
                         .trim()
                     val name = displayName.ifBlank { fallbackName.ifBlank { "Internal Storage" } }
-                    val size = if (sizeCol >= 0) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
+                    val size = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
                     val existing = buckets[bucketId]
                     if (existing == null) {
                         buckets[bucketId] = Acc(name, 1, size)
@@ -161,6 +182,10 @@ object LocalMediaBridge {
                     }
                 }
             }
+        }.onFailure { ex ->
+            val msg = "$kind: ${ex.javaClass.simpleName}: ${ex.message.orEmpty()}"
+            Log.w(TAG, msg, ex)
+            errors.add(msg)
         }
 
         for ((bucketId, acc) in buckets) {
@@ -171,6 +196,84 @@ object LocalMediaBridge {
                     .put("count", acc.count)
                     .put("total_size", acc.totalSize)
                     .put("kind", kind),
+            )
+        }
+    }
+
+    private fun appendDocumentFolders(
+        ctx: Context,
+        out: JSONArray,
+        errors: MutableList<String>,
+    ) {
+        val projectionList = mutableListOf(
+            MediaStore.MediaColumns.BUCKET_ID,
+            MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.SIZE,
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            projectionList.add(MediaStore.MediaColumns.RELATIVE_PATH)
+        } else {
+            projectionList.add(MediaStore.MediaColumns.DATA)
+        }
+        data class Acc(val name: String, var count: Int, var totalSize: Long)
+        val buckets = LinkedHashMap<String, Acc>()
+
+        runCatching {
+            val collection = MediaStore.Files.getContentUri("external")
+            ctx.contentResolver.query(collection, projectionList.toTypedArray(), null, null, null)?.use { cursor ->
+                val idCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_ID)
+                val bNameCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val pathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                } else {
+                    cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                }
+                var seen = 0
+                while (cursor.moveToNext() && seen < 10_000) {
+                    seen++
+                    val fileName = if (nameCol >= 0) cursor.getString(nameCol).orEmpty() else ""
+                    val ext = fileName.substringAfterLast('.', "").lowercase()
+                    if (ext !in DOCUMENT_EXTENSIONS) continue
+                    val bucketId = if (idCol >= 0 && !cursor.isNull(idCol)) {
+                        cursor.getInt(idCol).toString()
+                    } else {
+                        "0"
+                    }
+                    val displayName = if (bNameCol >= 0) cursor.getString(bNameCol).orEmpty() else ""
+                    val pathHint = if (pathCol >= 0) cursor.getString(pathCol).orEmpty() else ""
+                    val fallbackName = pathHint
+                        .replace('\\', '/')
+                        .trimEnd('/')
+                        .substringAfterLast('/')
+                        .trim()
+                    val name = displayName.ifBlank { fallbackName.ifBlank { "Documents" } }
+                    val size = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
+                    val existing = buckets[bucketId]
+                    if (existing == null) {
+                        buckets[bucketId] = Acc(name, 1, size)
+                    } else {
+                        existing.count += 1
+                        existing.totalSize += size
+                    }
+                }
+            }
+        }.onFailure { ex ->
+            val msg = "document: ${ex.javaClass.simpleName}: ${ex.message.orEmpty()}"
+            Log.w(TAG, msg, ex)
+            errors.add(msg)
+        }
+
+        for ((bucketId, acc) in buckets) {
+            out.put(
+                JSONObject()
+                    .put("id", "d_$bucketId")
+                    .put("name", acc.name)
+                    .put("count", acc.count)
+                    .put("total_size", acc.totalSize)
+                    .put("kind", "document"),
             )
         }
     }

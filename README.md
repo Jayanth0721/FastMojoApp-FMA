@@ -1,6 +1,6 @@
-# FastMojoApp (FMA) ⚡ v0.9.09
+# FastMojoApp (FMA) ⚡ v0.9.10
 
-[![Version](https://img.shields.io/badge/Version-v0.9.09-6366f1?style=for-the-badge)](https://github.com/Jayanth0721/FastMojoApp-FMA/releases/tag/v0.9.09)
+[![Version](https://img.shields.io/badge/Version-v0.9.10-6366f1?style=for-the-badge)](https://github.com/Jayanth0721/FastMojoApp-FMA/releases/tag/v0.9.10)
 [![GitHub Downloads](https://img.shields.io/github/downloads/Jayanth0721/FastMojoApp-FMA/total?style=for-the-badge&color=2563eb&label=Downloads)](https://github.com/Jayanth0721/FastMojoApp-FMA/releases)
 [![GitHub Release](https://img.shields.io/github/v/release/Jayanth0721/FastMojoApp-FMA?style=for-the-badge&color=0ea5e9)](https://github.com/Jayanth0721/FastMojoApp-FMA/releases)
 [![GitHub Stars](https://img.shields.io/github/stars/Jayanth0721/FastMojoApp-FMA?style=for-the-badge&color=f59e0b)](https://github.com/Jayanth0721/FastMojoApp-FMA/stargazers)

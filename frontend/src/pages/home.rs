@@ -294,6 +294,7 @@ pub fn Home() -> Element {
     let mut document_bytes = use_signal(|| 0u64);
     let mut converted_count = use_signal(|| 0usize);
     let mut converted_bytes = use_signal(|| 0u64);
+    let mut local_media_status = use_signal(|| None::<String>);
 
     // Quick File Convert state
     let mut quick_file = use_signal(|| None::<FileData>);
@@ -387,43 +388,67 @@ pub fn Home() -> Element {
                 document_bytes.set(counts.document.bytes);
             }
             // Android MediaStore fallback: scoped storage can block raw directory scans, so merge local folder totals.
-            if let Ok(lf) = api.list_local_folders().await {
-                if lf.supported {
-                    let mut img_c = 0usize;
-                    let mut img_b = 0u64;
-                    let mut vid_c = 0usize;
-                    let mut vid_b = 0u64;
-                    let mut aud_c = 0usize;
-                    let mut aud_b = 0u64;
-                    for folder in lf.folders {
-                        match folder.kind.to_lowercase().as_str() {
-                            "image" | "images" | "photo" | "photos" => {
-                                img_c += folder.count;
-                                img_b = img_b.saturating_add(folder.total_size);
+            match api.list_local_folders().await {
+                Ok(lf) => {
+                    if lf.permission_required {
+                        local_media_status.set(Some(
+                            "Media permission needed — grant Photos/Videos/Audio access to show counts.".to_string(),
+                        ));
+                    } else if let Some(err) = lf.error.filter(|s| !s.trim().is_empty()) {
+                        local_media_status.set(Some(format!("Media scan error: {err}")));
+                    } else {
+                        local_media_status.set(None);
+                    }
+                    if lf.supported {
+                        let mut img_c = 0usize;
+                        let mut img_b = 0u64;
+                        let mut vid_c = 0usize;
+                        let mut vid_b = 0u64;
+                        let mut aud_c = 0usize;
+                        let mut aud_b = 0u64;
+                        let mut doc_c = 0usize;
+                        let mut doc_b = 0u64;
+                        for folder in lf.folders {
+                            match folder.kind.to_lowercase().as_str() {
+                                "image" | "images" | "photo" | "photos" => {
+                                    img_c += folder.count;
+                                    img_b = img_b.saturating_add(folder.total_size);
+                                }
+                                "video" | "videos" => {
+                                    vid_c += folder.count;
+                                    vid_b = vid_b.saturating_add(folder.total_size);
+                                }
+                                "audio" | "music" => {
+                                    aud_c += folder.count;
+                                    aud_b = aud_b.saturating_add(folder.total_size);
+                                }
+                                "document" | "documents" | "doc" => {
+                                    doc_c += folder.count;
+                                    doc_b = doc_b.saturating_add(folder.total_size);
+                                }
+                                _ => {}
                             }
-                            "video" | "videos" => {
-                                vid_c += folder.count;
-                                vid_b = vid_b.saturating_add(folder.total_size);
-                            }
-                            "audio" | "music" => {
-                                aud_c += folder.count;
-                                aud_b = aud_b.saturating_add(folder.total_size);
-                            }
-                            _ => {}
+                        }
+                        if img_c > image_count() {
+                            image_count.set(img_c);
+                            image_bytes.set(img_b);
+                        }
+                        if vid_c > video_count() {
+                            video_count.set(vid_c);
+                            video_bytes.set(vid_b);
+                        }
+                        if aud_c > audio_count() {
+                            audio_count.set(aud_c);
+                            audio_bytes.set(aud_b);
+                        }
+                        if doc_c > document_count() {
+                            document_count.set(doc_c);
+                            document_bytes.set(doc_b);
                         }
                     }
-                    if img_c > image_count() {
-                        image_count.set(img_c);
-                        image_bytes.set(img_b);
-                    }
-                    if vid_c > video_count() {
-                        video_count.set(vid_c);
-                        video_bytes.set(vid_b);
-                    }
-                    if aud_c > audio_count() {
-                        audio_count.set(aud_c);
-                        audio_bytes.set(aud_b);
-                    }
+                }
+                Err(err) => {
+                    local_media_status.set(Some(format!("Local media check failed: {err}")));
                 }
             }
             if let Ok(items) = api.list_vault().await {
@@ -505,6 +530,12 @@ pub fn Home() -> Element {
                             if has_disk { "{format_disk_bytes(free_disk)} free" } else { "Storage details unavailable" }
                         }
                         span { "{device_file_total} files on device · {converted_count()} converted · {note_total()} notes" }
+                    }
+                    if let Some(status_msg) = local_media_status() {
+                        p {
+                            style: "margin: 8px 0 0; font-size: 0.78rem; color: #f59e0b; word-break: break-word;",
+                            "{status_msg}"
+                        }
                     }
                 }
 
