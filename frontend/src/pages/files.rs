@@ -191,6 +191,17 @@ pub fn Files() -> Element {
     let mut ui = use_signal(UiState::default);
     let mut roots_nonce = use_signal(|| 0u32);
     let mut initialized = use_signal(|| false);
+    let mut docs_view_open = use_signal(|| false);
+    let mut docs_loading = use_signal(|| false);
+    let mut docs_items = use_signal(Vec::<FsEntry>::new);
+    let mut docs_error = use_signal(|| None::<String>);
+    let mut docs_ext_filter = use_signal(|| "all".to_string());
+    let mut docs_search_open = use_signal(|| false);
+    let mut docs_search_q = use_signal(String::new);
+    let mut docs_view_mode = use_signal(|| "list".to_string());
+    let mut docs_sort_mode = use_signal(|| "date_desc".to_string());
+    let mut docs_view_menu_open = use_signal(|| false);
+    let mut docs_more_menu_open = use_signal(|| false);
 
     // ---- cross-page category handoff (global search across all sources: WhatsApp, Chrome, DCIM, etc.) ----
     let api_handoff_fs = api.clone();
@@ -203,6 +214,43 @@ pub fn Files() -> Element {
                 return;
             }
             let api_c = api_handoff_fs.clone();
+            if trimmed.eq_ignore_ascii_case("type:document") {
+                docs_view_open.set(true);
+                docs_loading.set(true);
+                docs_error.set(None);
+                docs_ext_filter.set("all".to_string());
+                docs_search_q.set(String::new());
+                docs_search_open.set(false);
+                spawn(async move {
+                    let scan_root = match api_c.fs_roots().await {
+                        Ok(r) => r
+                            .roots
+                            .iter()
+                            .find(|rt| rt.id == "drive:internal" || rt.path == "/storage/emulated/0" || rt.path == "/sdcard")
+                            .or_else(|| r.roots.iter().find(|rt| rt.kind == "drive" && !rt.path.trim().is_empty()))
+                            .map(|rt| rt.path.clone())
+                            .filter(|p| !p.trim().is_empty())
+                            .or_else(|| (!r.home.trim().is_empty()).then_some(r.home))
+                            .or_else(|| (!r.default_path.trim().is_empty()).then_some(r.default_path)),
+                        Err(_) => None,
+                    };
+                    match api_c.fs_search("type:document", scan_root.as_deref(), 500, false).await {
+                        Ok(r) => {
+                            let mut entries = r.entries;
+                            entries.retain(|e| !e.is_dir);
+                            entries.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
+                            docs_items.set(entries);
+                            docs_error.set(None);
+                        }
+                        Err(err) => {
+                            docs_items.set(Vec::new());
+                            docs_error.set(Some(err));
+                        }
+                    }
+                    docs_loading.set(false);
+                });
+                return;
+            }
             let (seq, hidden) = {
                 let mut st = state.write();
                 st.search_seq = st.search_seq.wrapping_add(1);
@@ -3178,6 +3226,297 @@ pub fn Files() -> Element {
                 }
             }
 
+            // ---- Dedicated Documents Category View (mobile File Explorer style) ----
+            if docs_view_open() {
+                {
+                    let active_ext = docs_ext_filter();
+                    let q_doc = docs_search_q().trim().to_lowercase();
+                    let sort_mode = docs_sort_mode();
+                    let is_grid = docs_view_mode() == "grid";
+                    let mut filtered_docs: Vec<FsEntry> = docs_items
+                        .read()
+                        .iter()
+                        .filter(|e| {
+                            let ext = e
+                                .name
+                                .rsplit('.')
+                                .next()
+                                .unwrap_or("")
+                                .to_lowercase();
+                            let ext_ok = match active_ext.as_str() {
+                                "pdf" => ext == "pdf",
+                                "doc" => matches!(ext.as_str(), "doc" | "docx" | "rtf" | "odt"),
+                                "xls" => matches!(ext.as_str(), "xls" | "xlsx" | "csv" | "ods"),
+                                "ppt" => matches!(ext.as_str(), "ppt" | "pptx" | "odp"),
+                                "txt" => matches!(ext.as_str(), "txt" | "md" | "log" | "json"),
+                                _ => true,
+                            };
+                            ext_ok && (q_doc.is_empty() || e.name.to_lowercase().contains(&q_doc))
+                        })
+                        .cloned()
+                        .collect();
+                    match sort_mode.as_str() {
+                        "date_asc" => filtered_docs.sort_by(|a, b| a.modified_ms.cmp(&b.modified_ms)),
+                        "name_asc" => filtered_docs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+                        "size_desc" => filtered_docs.sort_by(|a, b| b.size.cmp(&a.size)),
+                        _ => filtered_docs.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms)),
+                    }
+                    let total_docs = filtered_docs.len();
+                    let now_ms = {
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            js_sys::Date::now() as u64
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_millis() as u64)
+                                .unwrap_or(0)
+                        }
+                    };
+                    let mut grouped_docs: Vec<(String, Vec<FsEntry>)> = Vec::new();
+                    for entry in filtered_docs {
+                        let label = format_doc_date_group(entry.modified_ms, now_ms);
+                        if let Some((last_l, ref mut vec)) = grouped_docs.last_mut() {
+                            if *last_l == label {
+                                vec.push(entry);
+                                continue;
+                            }
+                        }
+                        grouped_docs.push((label, vec![entry]));
+                    }
+                    let api_docs_refresh = api.clone();
+                    let nav_docs_back = use_navigator();
+                    rsx! {
+                        div {
+                            class: "docs-overlay",
+                            div { class: "docs-topbar",
+                                button {
+                                    class: "docs-circle-btn",
+                                    r#type: "button",
+                                    aria_label: "Back",
+                                    onclick: move |_| {
+                                        docs_view_open.set(false);
+                                        nav_docs_back.push(crate::app::Route::Home {});
+                                    },
+                                    Icon { kind: IconKind::ChevronLeft, size: 20 }
+                                }
+                                div { class: "docs-title-block",
+                                    h2 { class: "docs-title", "Documents" }
+                                    span { class: "docs-subtitle", "{total_docs} items in total" }
+                                }
+                                div { class: "docs-topbar-actions",
+                                    div { class: "docs-menu-anchor",
+                                        button {
+                                            class: if docs_view_menu_open() { "docs-circle-btn active" } else { "docs-circle-btn" },
+                                            r#type: "button",
+                                            aria_label: "View options",
+                                            onclick: move |_| {
+                                                let next = !docs_view_menu_open();
+                                                docs_view_menu_open.set(next);
+                                                docs_more_menu_open.set(false);
+                                            },
+                                            Icon { kind: if is_grid { IconKind::Grid } else { IconKind::List }, size: 18 }
+                                        }
+                                        if docs_view_menu_open() {
+                                            div { class: "docs-glass-menu",
+                                                button {
+                                                    class: "docs-glass-item",
+                                                    r#type: "button",
+                                                    onclick: move |_| {
+                                                        docs_view_mode.set("grid".to_string());
+                                                        docs_view_menu_open.set(false);
+                                                    },
+                                                    span { "Grid view" }
+                                                    if is_grid { Icon { kind: IconKind::Check, size: 16 } }
+                                                }
+                                                button {
+                                                    class: "docs-glass-item",
+                                                    r#type: "button",
+                                                    onclick: move |_| {
+                                                        docs_view_mode.set("list".to_string());
+                                                        docs_view_menu_open.set(false);
+                                                    },
+                                                    span { "List view" }
+                                                    if !is_grid { Icon { kind: IconKind::Check, size: 16 } }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    button {
+                                        class: if docs_search_open() { "docs-circle-btn active" } else { "docs-circle-btn" },
+                                        r#type: "button",
+                                        aria_label: "Search documents",
+                                        onclick: move |_| {
+                                            docs_search_open.set(!docs_search_open());
+                                            docs_view_menu_open.set(false);
+                                            docs_more_menu_open.set(false);
+                                        },
+                                        Icon { kind: IconKind::Search, size: 18 }
+                                    }
+                                    div { class: "docs-menu-anchor",
+                                        button {
+                                            class: if docs_more_menu_open() { "docs-circle-btn active" } else { "docs-circle-btn" },
+                                            r#type: "button",
+                                            aria_label: "Sort and more options",
+                                            onclick: move |_| {
+                                                let next = !docs_more_menu_open();
+                                                docs_more_menu_open.set(next);
+                                                docs_view_menu_open.set(false);
+                                            },
+                                            Icon { kind: IconKind::Sliders, size: 17 }
+                                        }
+                                        if docs_more_menu_open() {
+                                            div { class: "docs-glass-menu",
+                                                div { class: "docs-glass-label", "Sort" }
+                                                for (sid, slabel) in [
+                                                    ("date_desc", "Date (newest first)"),
+                                                    ("date_asc", "Date (oldest first)"),
+                                                    ("name_asc", "Name (A–Z)"),
+                                                    ("size_desc", "Size (largest first)"),
+                                                ] {
+                                                    button {
+                                                        key: "docsort-{sid}",
+                                                        class: "docs-glass-item",
+                                                        r#type: "button",
+                                                        onclick: move |_| {
+                                                            docs_sort_mode.set(sid.to_string());
+                                                            docs_more_menu_open.set(false);
+                                                        },
+                                                        span { "{slabel}" }
+                                                        if sort_mode == sid { Icon { kind: IconKind::Check, size: 16 } }
+                                                    }
+                                                }
+                                                div { class: "docs-glass-sep" }
+                                                button {
+                                                    class: "docs-glass-item",
+                                                    r#type: "button",
+                                                    onclick: move |_| {
+                                                        docs_more_menu_open.set(false);
+                                                        let api_c = api_docs_refresh.clone();
+                                                        docs_loading.set(true);
+                                                        docs_error.set(None);
+                                                        spawn(async move {
+                                                            let scan_root = match api_c.fs_roots().await {
+                                                                Ok(r) => r
+                                                                    .roots
+                                                                    .iter()
+                                                                    .find(|rt| rt.id == "drive:internal" || rt.path == "/storage/emulated/0" || rt.path == "/sdcard")
+                                                                    .or_else(|| r.roots.iter().find(|rt| rt.kind == "drive" && !rt.path.trim().is_empty()))
+                                                                    .map(|rt| rt.path.clone())
+                                                                    .filter(|p| !p.trim().is_empty())
+                                                                    .or_else(|| (!r.home.trim().is_empty()).then_some(r.home))
+                                                                    .or_else(|| (!r.default_path.trim().is_empty()).then_some(r.default_path)),
+                                                                Err(_) => None,
+                                                            };
+                                                            match api_c.fs_search("type:document", scan_root.as_deref(), 500, false).await {
+                                                                Ok(r) => {
+                                                                    let mut entries = r.entries;
+                                                                    entries.retain(|e| !e.is_dir);
+                                                                    docs_items.set(entries);
+                                                                }
+                                                                Err(err) => docs_error.set(Some(err)),
+                                                            }
+                                                            docs_loading.set(false);
+                                                        });
+                                                    },
+                                                    span { "Refresh" }
+                                                    Icon { kind: IconKind::Refresh, size: 15 }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            div { class: "docs-chips",
+                                for (cid, clabel, cls) in [
+                                    ("all", "All", "all"),
+                                    ("pdf", "PDF", "pdf"),
+                                    ("doc", "DOC", "doc"),
+                                    ("xls", "XLS", "xls"),
+                                    ("ppt", "PPT", "ppt"),
+                                    ("txt", "TXT", "txt"),
+                                ] {
+                                    button {
+                                        key: "docchip-{cid}",
+                                        class: if active_ext == cid { "docs-chip active" } else { "docs-chip" },
+                                        r#type: "button",
+                                        onclick: move |_| docs_ext_filter.set(cid.to_string()),
+                                        span { class: "docs-chip-dot is-{cls}" }
+                                        span { "{clabel}" }
+                                    }
+                                }
+                            }
+
+                            if docs_search_open() {
+                                div { class: "docs-search-wrap",
+                                    Icon { kind: IconKind::Search, size: 16 }
+                                    input {
+                                        class: "docs-search-input",
+                                        r#type: "search",
+                                        placeholder: "Search documents…",
+                                        value: "{docs_search_q}",
+                                        oninput: move |e| docs_search_q.set(e.value()),
+                                    }
+                                }
+                            }
+
+                            div { class: "docs-body",
+                                if docs_loading() {
+                                    div { class: "docs-empty", p { "Loading documents…" } }
+                                } else if let Some(err) = docs_error() {
+                                    div { class: "docs-empty",
+                                        p { style: "color: #f87171;", "{err}" }
+                                    }
+                                } else if grouped_docs.is_empty() {
+                                    div { class: "docs-empty",
+                                        Icon { kind: IconKind::File, size: 36 }
+                                        p { "No documents found." }
+                                    }
+                                } else {
+                                    for (group_label, entries) in grouped_docs {
+                                        section {
+                                            key: "docgrp-{group_label}",
+                                            class: "docs-group",
+                                            h3 { class: "docs-group-header", "{group_label}" }
+                                            div { class: if is_grid { "docs-items-grid" } else { "docs-items-list" },
+                                                for entry in entries {
+                                                    {
+                                                        let ext_raw = entry.name.rsplit('.').next().unwrap_or("FILE").to_lowercase();
+                                                        let badge_cls = doc_badge_class(&ext_raw);
+                                                        let badge_txt = doc_badge_label(&ext_raw);
+                                                        let size_txt = format_doc_size(entry.size);
+                                                        let date_txt = format_doc_short_date(entry.modified_ms);
+                                                        let entry_open = entry.clone();
+                                                        rsx! {
+                                                            button {
+                                                                key: "docrow-{entry.path}",
+                                                                class: if is_grid { "docs-card" } else { "docs-row" },
+                                                                r#type: "button",
+                                                                onclick: move |_| {
+                                                                    state.write().quick_look = Some(entry_open.clone());
+                                                                },
+                                                                div { class: "docs-badge is-{badge_cls}", "{badge_txt}" }
+                                                                div { class: "docs-row-meta",
+                                                                    span { class: "docs-row-name", "{entry.name}" }
+                                                                    span { class: "docs-row-sub", "{size_txt} | {date_txt}" }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // ---- Quick Look overlay ----
             if let Some(entry) = quick_look_now {
                 FsQuickLook {
@@ -3200,3 +3539,94 @@ pub fn Files() -> Element {
 // Keep unused imports referenced if features are trimmed later.
 #[allow(dead_code)]
 fn _unused_refs() {}
+
+fn doc_badge_class(ext: &str) -> &'static str {
+    match ext {
+        "pdf" => "pdf",
+        "doc" | "docx" | "rtf" | "odt" => "doc",
+        "xls" | "xlsx" | "csv" | "ods" => "xls",
+        "ppt" | "pptx" | "odp" => "ppt",
+        _ => "txt",
+    }
+}
+
+fn doc_badge_label(ext: &str) -> &'static str {
+    match ext {
+        "pdf" => "PDF",
+        "doc" | "docx" => "DOC",
+        "xls" | "xlsx" => "XLS",
+        "csv" => "CSV",
+        "ppt" | "pptx" => "PPT",
+        "txt" => "TXT",
+        "md" => "MD",
+        _ => "FILE",
+    }
+}
+
+fn format_doc_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.0} KB", bytes as f64 / 1024.0)
+    } else if bytes < 1024 * 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (y + i64::from(m <= 2), m as u32, d as u32)
+}
+
+fn format_doc_date_group(modified_ms: u64, now_ms: u64) -> String {
+    if modified_ms == 0 {
+        return "Earlier".to_string();
+    }
+    let day = (modified_ms / 86_400_000) as i64;
+    let today = (now_ms / 86_400_000) as i64;
+    let diff = today.saturating_sub(day);
+    if diff <= 0 {
+        "Today".to_string()
+    } else if diff == 1 {
+        "Yesterday".to_string()
+    } else if diff <= 6 {
+        format!("{diff} days ago")
+    } else {
+        let (y, m, d) = civil_from_days(day);
+        format!("{y}/{m:02}/{d:02}")
+    }
+}
+
+fn format_doc_short_date(modified_ms: u64) -> String {
+    if modified_ms == 0 {
+        return "—".to_string();
+    }
+    let day = (modified_ms / 86_400_000) as i64;
+    let (_, m, d) = civil_from_days(day);
+    let month = match m {
+        1 => "January",
+        2 => "February",
+        3 => "March",
+        4 => "April",
+        5 => "May",
+        6 => "June",
+        7 => "July",
+        8 => "August",
+        9 => "September",
+        10 => "October",
+        11 => "November",
+        12 => "December",
+        _ => "",
+    };
+    format!("{d} {month}")
+}

@@ -2,6 +2,11 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.14]
+- **Documents View**: Replaced broken rootless search error with a dedicated mobile File Explorer–style Documents view featuring circular `←` back button, item count subtitle, `All | PDF | DOC | XLS | PPT | TXT` pills, date-grouped rows (`size | date`), color-coded format badges, and **frosted-glass View (Grid/List) & Sort dropdown menus**.
+- **Play Local / Photos**: Header now displays the active category name (`Photos`, `Videos`, `Audio`), always shows a circular `←` back button, and hides the `Search folders…` bar on category views.
+- **Gallery Lightbox Viewer**: Added full-screen swipeable viewer (images, GIFs, videos) with touch swipe left/right navigation, `Today`/`Yesterday` + time header, thumbnail filmstrip scrubber, **Google Lens** floating pill (`com.google.ar.lens` intent), native **Share** sheet (WhatsApp/social apps via `content://` URI), Favorite/Edit/Remove glass pill, and Info card.
+
 ## [v0.9.13]
 - **Android / Home**: Replaced misleading `"Media scan error"` for All files access with a dedicated `all_files_required` flag and a clickable **Enable** button (`request_all_files` WebMessage) that opens Android's All files access toggle directly.
 - **Play Local**: Removed `+ Add Folder` and `Browse file…` chips from the Play Local search bar for a cleaner mobile layout.

@@ -528,6 +528,18 @@ class MainActivity : AppCompatActivity() {
             "request_all_files" -> {
                 runOnUiThread { openAllFilesAccessSettings() }
             }
+            "share_media" -> {
+                val itemId = msg.optString("itemId", "").trim()
+                if (itemId.isNotEmpty()) {
+                    runOnUiThread { shareLocalMediaItem(itemId) }
+                }
+            }
+            "google_lens" -> {
+                val itemId = msg.optString("itemId", "").trim()
+                if (itemId.isNotEmpty()) {
+                    runOnUiThread { openLocalMediaInGoogleLens(itemId) }
+                }
+            }
             "native_player_open" -> {
                 val url = msg.optString("url", "").trim()
                 val posMs = (msg.optDouble("positionSec", 0.0) * 1000.0).toLong().coerceAtLeast(0L)
@@ -1049,6 +1061,62 @@ class MainActivity : AppCompatActivity() {
         val fallback = Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { startActivity(intent) }.onFailure { runCatching { startActivity(fallback) } }
+    }
+
+    private fun resolveMediaStoreUri(itemId: String): Pair<Uri, String>? {
+        if (!LocalMediaBridge.isValidItemId(itemId)) return null
+        val prefix = itemId.substringBefore('_')
+        val rawId = itemId.substringAfter('_').toLongOrNull() ?: return null
+        if (rawId < 0L) return null
+        val collection = when (prefix) {
+            "v" -> android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            "i" -> android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            else -> android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        }
+        val uri = android.content.ContentUris.withAppendedId(collection, rawId)
+        val mime = contentResolver.getType(uri) ?: when (prefix) {
+            "v" -> "video/*"
+            "i" -> "image/*"
+            else -> "audio/*"
+        }
+        return uri to mime
+    }
+
+    private fun shareLocalMediaItem(itemId: String) {
+        val (uri, mime) = resolveMediaStoreUri(itemId) ?: return
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching {
+            startActivity(Intent.createChooser(send, "Share via"))
+        }.onFailure {
+            Toast.makeText(this, "Unable to open share sheet", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun openLocalMediaInGoogleLens(itemId: String) {
+        val (uri, mime) = resolveMediaStoreUri(itemId) ?: return
+        val lensIntent = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            setPackage("com.google.ar.lens")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val googleAppIntent = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            setPackage("com.google.android.googlequicksearchbox")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val launchedLens = runCatching { startActivity(lensIntent) }.isSuccess
+        if (launchedLens) return
+        val launchedGoogle = runCatching { startActivity(googleAppIntent) }.isSuccess
+        if (launchedGoogle) return
+        // Graceful fallback to system chooser if Google Lens is not installed.
+        Toast.makeText(this, "Google Lens not installed — choose an app", Toast.LENGTH_SHORT).show()
+        shareLocalMediaItem(itemId)
     }
 
     private var pendingAudioTrack: Int = -1
