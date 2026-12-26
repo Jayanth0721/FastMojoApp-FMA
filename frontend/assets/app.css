@@ -16125,3 +16125,51 @@ video.player-video::-webkit-media-text-track-container {
     word-break: break-word;
     color: var(--text-muted);
 }
+
+/* Remove excess empty space below Quick File Convert on stacked/mobile Home layout */
+@media (max-width: 1100px) {
+    .home-dashboard {
+        gap: 16px;
+        padding-bottom: 12px;
+    }
+    .home-bottom-grid > .home-section {
+        height: auto;
+    }
+    .home-bottom-grid > .home-section > .empty-panel,
+    .home-bottom-grid > .home-section > .recent-files-list {
+        flex: none;
+    }
+}
+
+/* Play Local quick category chips */
+.lf-cat-chips {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 12px 8px;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+.lf-cat-chips::-webkit-scrollbar {
+    display: none;
+}
+
+.lf-cat-chip {
+    flex: 0 0 auto;
+    padding: 5px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.14));
+    background: var(--bg-surface-elevated, rgba(255, 255, 255, 0.05));
+    color: var(--text-secondary);
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.lf-cat-chip.active {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: #fff;
+}

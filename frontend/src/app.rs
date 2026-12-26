@@ -59,6 +59,32 @@ pub struct PendingHandoff {
     pub vault_open_path: Option<String>,
 }
 
+#[derive(Clone, Default, PartialEq)]
+pub struct HomeStatsCache {
+    pub media_total: usize,
+    pub note_total: usize,
+    pub storage_total: u64,
+    pub storage_free: u64,
+    pub storage_used: u64,
+    pub storage_root_label: String,
+    pub workspace_root: String,
+    pub video_count: usize,
+    pub video_bytes: u64,
+    pub audio_count: usize,
+    pub audio_bytes: u64,
+    pub image_count: usize,
+    pub image_bytes: u64,
+    pub document_count: usize,
+    pub document_bytes: u64,
+    pub converted_count: usize,
+    pub converted_bytes: u64,
+}
+
+#[derive(Clone, Copy)]
+pub struct HomeStatsState {
+    pub cache: Signal<HomeStatsCache>,
+}
+
 #[derive(Clone, Copy)]
 pub struct HandoffState {
     pub pending: Signal<PendingHandoff>,
@@ -163,6 +189,11 @@ pub fn App() -> Element {
     let handoff_pending = use_signal(PendingHandoff::default);
     use_context_provider(|| HandoffState {
         pending: handoff_pending,
+    });
+
+    let home_stats_cache = use_signal(HomeStatsCache::default);
+    use_context_provider(|| HomeStatsState {
+        cache: home_stats_cache,
     });
 
     let api = use_api_client();

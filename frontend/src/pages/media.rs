@@ -200,6 +200,7 @@ pub fn Media() -> Element {
     let mut local_active_folder = use_signal(|| None::<(String, String)>);
     let mut local_folder_items = use_signal(Vec::<LocalFolderItem>::new);
     let mut lf_timeline_mode = use_signal(|| true);
+    let mut lf_category_filter = use_signal(|| None::<String>);
     let mut local_items_loading = use_signal(|| false);
     let mut local_browser_query = use_signal(String::new);
     let initial_lf_prefs = load_lf_prefs();
@@ -418,11 +419,49 @@ pub fn Media() -> Element {
         let cat_opt = handoff.pending.read().media_category.clone();
         if let Some(cat) = cat_opt {
             handoff.pending.write().media_category = None;
-            match cat.as_str() {
+            let norm = cat.to_lowercase();
+            match norm.as_str() {
                 "image" => filter.set(MediaCategory::Image),
                 "video" => filter.set(MediaCategory::Video),
                 "audio" => filter.set(MediaCategory::Audio),
                 _ => filter.set(MediaCategory::All),
+            }
+            if matches!(norm.as_str(), "image" | "video" | "audio") {
+                lf_category_filter.set(Some(norm.clone()));
+                lf_timeline_mode.set(true);
+                local_active_folder.set(None);
+                local_browser_open.set(true);
+                local_folders_loading.set(true);
+                lf_all_files_loading.set(true);
+                let api_c = api_handoff.clone();
+                spawn(async move {
+                    match api_c.list_local_folders().await {
+                        Ok(res) => {
+                            local_folders_supported.set(res.supported);
+                            local_folders_perm_req.set(res.permission_required);
+                            let folder_ids: Vec<String> = res
+                                .folders
+                                .iter()
+                                .filter(|f| f.kind.to_lowercase() == norm)
+                                .map(|f| f.id.clone())
+                                .collect();
+                            local_folders.set(res.folders);
+                            local_folders_loading.set(false);
+                            let mut all_items: Vec<LocalFolderItem> = Vec::new();
+                            for fid in folder_ids {
+                                if let Ok(resp) = api_c.list_local_folder_items(&fid).await {
+                                    all_items.extend(resp.items);
+                                }
+                            }
+                            lf_all_files.set(all_items);
+                        }
+                        Err(err) => {
+                            local_folders_error.set(Some(err));
+                            local_folders_loading.set(false);
+                        }
+                    }
+                    lf_all_files_loading.set(false);
+                });
             }
         }
         let local_id_opt = handoff.pending.read().open_local_item_id.clone();
@@ -1572,18 +1611,25 @@ pub fn Media() -> Element {
                 {
                     let q_loc = local_browser_query.read().trim().to_lowercase();
                     let active_f = local_active_folder.read().clone();
+                    let cat_f = lf_category_filter.read().clone();
                     let prefs = lf_prefs.read().clone();
                     let mut filtered_folders: Vec<LocalMediaFolder> = local_folders
                         .read()
                         .iter()
                         .filter(|f| {
-                            (prefs.show_hidden || !f.name.starts_with('.'))
+                            let cat_ok = match cat_f.as_deref() {
+                                Some(c) => f.kind.to_lowercase() == c,
+                                None => f.kind.to_lowercase() != "document",
+                            };
+                            cat_ok
+                                && (prefs.show_hidden || !f.name.starts_with('.'))
                                 && (q_loc.is_empty() || f.name.to_lowercase().contains(&q_loc))
                         })
                         .cloned()
                         .collect();
                     sort_local_folders(&mut filtered_folders, &prefs.sort_by, prefs.ascending);
-                    let source_items = if active_f.is_none() && prefs.view_mode == "files" {
+                    let show_flat_files = active_f.is_some() || prefs.view_mode == "files" || cat_f.is_some();
+                    let source_items = if active_f.is_none() && show_flat_files {
                         lf_all_files.read().clone()
                     } else {
                         local_folder_items.read().clone()
@@ -1591,12 +1637,16 @@ pub fn Media() -> Element {
                     let mut filtered_items: Vec<LocalFolderItem> = source_items
                         .into_iter()
                         .filter(|it| {
-                            (prefs.show_hidden || !it.name.starts_with('.'))
+                            let cat_ok = match cat_f.as_deref() {
+                                Some(c) => it.category.to_lowercase() == c,
+                                None => true,
+                            };
+                            cat_ok
+                                && (prefs.show_hidden || !it.name.starts_with('.'))
                                 && (q_loc.is_empty() || it.name.to_lowercase().contains(&q_loc))
                         })
                         .collect();
                     sort_local_items(&mut filtered_items, &prefs.sort_by, prefs.ascending);
-                    let show_flat_files = active_f.is_some() || prefs.view_mode == "files";
                     let api_refresh = api.clone();
                     let api_perm = api.clone();
                     let api_add = api.clone();
@@ -1794,6 +1844,55 @@ pub fn Media() -> Element {
                                             }
                                         },
                                         "Browse file…"
+                                    }
+                                }
+
+                                if active_f.is_none() {
+                                    div { class: "lf-cat-chips",
+                                        for (cid, clabel) in [
+                                            (None, "Folders"),
+                                            (Some("image"), "Photos"),
+                                            (Some("video"), "Videos"),
+                                            (Some("audio"), "Audio"),
+                                        ] {
+                                            {
+                                                let active_chip = lf_category_filter().as_deref() == cid;
+                                                let api_chip = api.clone();
+                                                rsx! {
+                                                    button {
+                                                        key: "lfchip-{clabel}",
+                                                        class: if active_chip { "lf-cat-chip active" } else { "lf-cat-chip" },
+                                                        r#type: "button",
+                                                        onclick: move |_| {
+                                                            let next = cid.map(|s| s.to_string());
+                                                            lf_category_filter.set(next.clone());
+                                                            if let Some(norm) = next {
+                                                                lf_timeline_mode.set(true);
+                                                                lf_all_files_loading.set(true);
+                                                                let api_c = api_chip.clone();
+                                                                let folder_ids: Vec<String> = local_folders
+                                                                    .read()
+                                                                    .iter()
+                                                                    .filter(|f| f.kind.to_lowercase() == norm)
+                                                                    .map(|f| f.id.clone())
+                                                                    .collect();
+                                                                spawn(async move {
+                                                                    let mut all_items: Vec<LocalFolderItem> = Vec::new();
+                                                                    for fid in folder_ids {
+                                                                        if let Ok(resp) = api_c.list_local_folder_items(&fid).await {
+                                                                            all_items.extend(resp.items);
+                                                                        }
+                                                                    }
+                                                                    lf_all_files.set(all_items);
+                                                                    lf_all_files_loading.set(false);
+                                                                });
+                                                            }
+                                                        },
+                                                        "{clabel}"
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
 

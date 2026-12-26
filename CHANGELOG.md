@@ -2,6 +2,11 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.11]
+- **Home**: Added `HomeStatsCache` context so returning to Home shows counts instantly with no reset-to-zero flash; removed extra empty vertical space below Quick File Convert on stacked/mobile layouts.
+- **Android**: Upgraded `LocalMediaBridge` Documents scan to SQL-filter `MediaStore.Files` directly (`MEDIA_TYPE_DOCUMENT` / document extensions) instead of hitting the 10k mixed-row cap.
+- **Media / Play Local**: Clicking Photos, Videos, or Audio on Home now opens Play Local directly into the 3-column square thumbnail Gallery grid (grouped by date) filtered to that category, with `Folders | Photos | Videos | Audio` quick chips.
+
 ## [v0.9.10]
 - **Android**: Added `MediaStore.Files` Documents bucket scan (`kind: "document"`) and real error/permission reporting in `LocalMediaBridge.kt` instead of silent `runCatching`.
 - **Android**: Chained missing `READ_MEDIA_VIDEO`/`AUDIO`/`IMAGES` permission prompt on startup after notification check in `MainActivity.kt`.

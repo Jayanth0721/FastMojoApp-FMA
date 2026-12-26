@@ -2,7 +2,7 @@ use dioxus::html::{FileData, HasFileData};
 use dioxus::prelude::*;
 
 use crate::api::use_api_client;
-use crate::app::{HandoffState, Route};
+use crate::app::{HandoffState, HomeStatsState, Route};
 use crate::components::icons::{Icon, IconKind};
 use crate::components::logo::Logo;
 use crate::components::toast::use_toast;
@@ -274,26 +274,28 @@ fn iso_storage_icon(kind: &str) -> Element {
 pub fn Home() -> Element {
     let api = use_api_client();
     let mut handoff = use_context::<HandoffState>();
+    let mut home_stats = use_context::<HomeStatsState>();
+    let cached = home_stats.cache.peek().clone();
     let nav = use_navigator();
     let mut toast = use_toast();
     let mut recent_files = use_signal(Vec::<RecentEntry>::new);
-    let mut media_total = use_signal(|| 0usize);
-    let mut note_total = use_signal(|| 0usize);
-    let mut storage_total = use_signal(|| 0u64);
-    let mut storage_free = use_signal(|| 0u64);
-    let mut storage_used = use_signal(|| 0u64);
-    let mut storage_root_label = use_signal(String::new);
-    let mut workspace_root = use_signal(String::new);
-    let mut video_count = use_signal(|| 0usize);
-    let mut video_bytes = use_signal(|| 0u64);
-    let mut audio_count = use_signal(|| 0usize);
-    let mut audio_bytes = use_signal(|| 0u64);
-    let mut image_count = use_signal(|| 0usize);
-    let mut image_bytes = use_signal(|| 0u64);
-    let mut document_count = use_signal(|| 0usize);
-    let mut document_bytes = use_signal(|| 0u64);
-    let mut converted_count = use_signal(|| 0usize);
-    let mut converted_bytes = use_signal(|| 0u64);
+    let mut media_total = use_signal(move || cached.media_total);
+    let mut note_total = use_signal(move || cached.note_total);
+    let mut storage_total = use_signal(move || cached.storage_total);
+    let mut storage_free = use_signal(move || cached.storage_free);
+    let mut storage_used = use_signal(move || cached.storage_used);
+    let mut storage_root_label = use_signal(move || cached.storage_root_label.clone());
+    let mut workspace_root = use_signal(move || cached.workspace_root.clone());
+    let mut video_count = use_signal(move || cached.video_count);
+    let mut video_bytes = use_signal(move || cached.video_bytes);
+    let mut audio_count = use_signal(move || cached.audio_count);
+    let mut audio_bytes = use_signal(move || cached.audio_bytes);
+    let mut image_count = use_signal(move || cached.image_count);
+    let mut image_bytes = use_signal(move || cached.image_bytes);
+    let mut document_count = use_signal(move || cached.document_count);
+    let mut document_bytes = use_signal(move || cached.document_bytes);
+    let mut converted_count = use_signal(move || cached.converted_count);
+    let mut converted_bytes = use_signal(move || cached.converted_bytes);
     let mut local_media_status = use_signal(|| None::<String>);
 
     // Quick File Convert state
@@ -454,6 +456,25 @@ pub fn Home() -> Element {
             if let Ok(items) = api.list_vault().await {
                 note_total.set(count_notes(&items));
             }
+            home_stats.cache.set(crate::app::HomeStatsCache {
+                media_total: media_total(),
+                note_total: note_total(),
+                storage_total: storage_total(),
+                storage_free: storage_free(),
+                storage_used: storage_used(),
+                storage_root_label: storage_root_label(),
+                workspace_root: workspace_root(),
+                video_count: video_count(),
+                video_bytes: video_bytes(),
+                audio_count: audio_count(),
+                audio_bytes: audio_bytes(),
+                image_count: image_count(),
+                image_bytes: image_bytes(),
+                document_count: document_count(),
+                document_bytes: document_bytes(),
+                converted_count: converted_count(),
+                converted_bytes: converted_bytes(),
+            });
             merged.truncate(5);
             recent_files.set(merged);
         });

@@ -221,7 +221,23 @@ object LocalMediaBridge {
 
         runCatching {
             val collection = MediaStore.Files.getContentUri("external")
-            ctx.contentResolver.query(collection, projectionList.toTypedArray(), null, null, null)?.use { cursor ->
+            val clauses = mutableListOf<String>()
+            val args = mutableListOf<String>()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                clauses.add("${MediaStore.Files.FileColumns.MEDIA_TYPE} = ${MediaStore.Files.FileColumns.MEDIA_TYPE_DOCUMENT}")
+            }
+            for (ext in DOCUMENT_EXTENSIONS) {
+                clauses.add("LOWER(${MediaStore.MediaColumns.DISPLAY_NAME}) LIKE ?")
+                args.add("%.$ext")
+            }
+            val selection = clauses.joinToString(" OR ")
+            ctx.contentResolver.query(
+                collection,
+                projectionList.toTypedArray(),
+                selection,
+                args.toTypedArray(),
+                null,
+            )?.use { cursor ->
                 val idCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_ID)
                 val bNameCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
                 val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
@@ -232,7 +248,7 @@ object LocalMediaBridge {
                     cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
                 }
                 var seen = 0
-                while (cursor.moveToNext() && seen < 10_000) {
+                while (cursor.moveToNext() && seen < 20_000) {
                     seen++
                     val fileName = if (nameCol >= 0) cursor.getString(nameCol).orEmpty() else ""
                     val ext = fileName.substringAfterLast('.', "").lowercase()
