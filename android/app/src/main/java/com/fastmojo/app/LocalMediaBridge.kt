@@ -579,7 +579,7 @@ object LocalMediaBridge {
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI
         }
         val uri = ContentUris.withAppendedId(collection, rawId)
-        val bitmap: Bitmap? = runCatching {
+        val bitmap: Bitmap = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ctx.contentResolver.loadThumbnail(uri, Size(320, 320), null)
             } else if (prefix == "v") {
