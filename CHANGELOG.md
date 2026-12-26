@@ -2,6 +2,11 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.08]
+- **Android Photos & Media Counts Fix:** Added runtime `READ_MEDIA_IMAGES` and `MediaStore.Images.Media.EXTERNAL_CONTENT_URI` query to `LocalMediaBridge.kt` so `Photos (N)` populates real device counts/sizes.
+- **OEM Phone Storage Tier (`256 GB`):** Added `nominal_phone_total_bytes()` on Android `drive:internal` so usable `/data` (`~235 GB`) displays as full hardware tier (`256 GB`, `used = total - free`) matching phone My Files.
+- **Mobile File Manager Overlap Fix:** Hid `.fs-global-status` (`Tab 1 / 1`) on `≤ 980px` so it never collides with navigation buttons.
+
 ## [v0.9.07]
 - **Android In-App APK Installer:** Wired `install_apk` message handler in `MainActivity.kt` (`FileProvider` + `ACTION_VIEW` + `canRequestPackageInstalls()` check) and connected `update_modal.rs` so downloaded APKs launch the installer directly.
 - **Repo Hygiene:** Ignored root `target/` and `.unslop-anything/` build/scan folders in `.gitignore`.

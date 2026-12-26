@@ -58,6 +58,7 @@ object LocalMediaBridge {
         arrayOf(
             Manifest.permission.READ_MEDIA_VIDEO,
             Manifest.permission.READ_MEDIA_AUDIO,
+            Manifest.permission.READ_MEDIA_IMAGES,
         )
     } else {
         arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
@@ -76,7 +77,11 @@ object LocalMediaBridge {
     internal fun isValidSidecarId(itemId: String): Boolean = SIDECAR_ID_RE.matches(itemId)
 
     private fun hasPermissionForPrefix(ctx: Context, prefix: String): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        val perm = if (prefix == "v") Manifest.permission.READ_MEDIA_VIDEO else Manifest.permission.READ_MEDIA_AUDIO
+        val perm = when (prefix) {
+            "v" -> Manifest.permission.READ_MEDIA_VIDEO
+            "i" -> Manifest.permission.READ_MEDIA_IMAGES
+            else -> Manifest.permission.READ_MEDIA_AUDIO
+        }
         ContextCompat.checkSelfPermission(ctx, perm) == PackageManager.PERMISSION_GRANTED
     } else {
         ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
@@ -90,6 +95,7 @@ object LocalMediaBridge {
         val folders = JSONArray()
         appendFoldersForCollection(ctx, "v", MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video", folders)
         appendFoldersForCollection(ctx, "a", MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "audio", folders)
+        appendFoldersForCollection(ctx, "i", MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image", folders)
         val sorted = sortFoldersJson(folders)
         return JSONObject()
             .put("supported", true)

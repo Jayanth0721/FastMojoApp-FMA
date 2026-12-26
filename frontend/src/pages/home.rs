@@ -98,6 +98,19 @@ fn format_storage_bytes(bytes: u64) -> String {
     }
 }
 
+/// Snaps usable Android `/data` partition size (e.g. 235 GB) up to the marketed OEM hardware tier
+/// (32, 64, 128, 256, 512, 1024 GB) when within 82%–100%, matching phone "My Files" & Settings.
+fn nominal_phone_total_bytes(total_bytes: u64) -> u64 {
+    const GB: u64 = 1_000_000_000;
+    for tier_gb in [32u64, 64, 128, 256, 512, 1024, 2048] {
+        let tier = tier_gb * GB;
+        if total_bytes <= tier && total_bytes >= (tier * 82) / 100 {
+            return tier;
+        }
+    }
+    total_bytes
+}
+
 /// Decimal SI (1000-based) formatting for physical disk/partition totals (matches Android Settings & OEM specs).
 fn format_disk_bytes(bytes: u64) -> String {
     if bytes == 0 {
@@ -317,8 +330,16 @@ pub fn Home() -> Element {
                             .find(|r| r.kind == "drive" && r.total_bytes.unwrap_or(0) > 0)
                     });
                 if let Some(root) = chosen {
-                    let total = root.total_bytes.unwrap_or(0);
-                    let free = root.free_bytes.unwrap_or(0).min(total);
+                    let raw_total = root.total_bytes.unwrap_or(0);
+                    let free = root.free_bytes.unwrap_or(0).min(raw_total);
+                    let is_android_internal = root.id == "drive:internal"
+                        || root.path == "/storage/emulated/0"
+                        || root.path == "/sdcard";
+                    let total = if is_android_internal {
+                        nominal_phone_total_bytes(raw_total)
+                    } else {
+                        raw_total
+                    };
                     storage_total.set(total);
                     storage_free.set(free);
                     storage_used.set(total.saturating_sub(free));

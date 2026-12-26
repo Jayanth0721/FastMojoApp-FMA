@@ -14090,7 +14090,7 @@ video.player-video::-webkit-media-text-track-container {
   .fs-sidebar { max-height: none; align-items: center; max-width: 100%; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
   .fs-sidebar::-webkit-scrollbar { display: none; }
   .fs-root-item { flex-shrink: 0; }
-  .fs-status-hint { display: none !important; }
+  .fs-status-hint, .fs-global-status { display: none !important; }
   .fs-statusbar { flex-wrap: wrap; gap: 6px; font-size: 0.72rem; position: relative; z-index: 1; }
 }
 
