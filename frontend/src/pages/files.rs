@@ -234,7 +234,7 @@ pub fn Files() -> Element {
                             .or_else(|| (!r.default_path.trim().is_empty()).then_some(r.default_path)),
                         Err(_) => None,
                     };
-                    match api_c.fs_search("type:document", scan_root.as_deref(), 500, false).await {
+                    match api_c.fs_search("type:document", scan_root.as_deref(), 1000, false).await {
                         Ok(r) => {
                             let mut entries = r.entries;
                             entries.retain(|e| !e.is_dir);
@@ -3422,7 +3422,7 @@ pub fn Files() -> Element {
                                                                     .or_else(|| (!r.default_path.trim().is_empty()).then_some(r.default_path)),
                                                                 Err(_) => None,
                                                             };
-                                                            match api_c.fs_search("type:document", scan_root.as_deref(), 500, false).await {
+                                                            match api_c.fs_search("type:document", scan_root.as_deref(), 1000, false).await {
                                                                 Ok(r) => {
                                                                     let mut entries = r.entries;
                                                                     entries.retain(|e| !e.is_dir);

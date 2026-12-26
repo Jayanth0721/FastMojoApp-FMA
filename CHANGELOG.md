@@ -2,6 +2,11 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.17]
+- **Gallery Performance & Photo Tap Fix**: Eliminated massive `O(N²)` vector clone inside Gallery/List tile loops (10,452 photos previously attempted 109M struct clones per render, freezing WASM on tap). Tiles now capture only `click_id` and build the viewer list once on tap.
+- **Gallery Grid**: Increased mobile Gallery layout from 3 → **5 images per row** (7 per row on desktop ≥768px).
+- **Documents Search**: Fixed `type:document` in `fs_index.rs` to match **all** document extensions (`pdf, doc, docx, xls, xlsx, ppt, pptx, rtf, odt, ods, odp, csv, txt, md, markdown`) instead of only `"text"`, and raised fetch limit from `500` → `1000`.
+
 ## [v0.9.16]
 - **Documents View**: Added **Waterfall** (`column-count: 2` masonry cards) to the frosted-glass View dropdown alongside Grid and List views.
 - **Photos / Videos / Audio Header**: Matched the clean mobile reference header (circular `←` Back button returning straight to Home when opened from Home, title + `{N} items in total` subtitle, 3 circular icon buttons: Grid/List, Search toggle, Sort), removed the extra chip subheader bar, and kept all photos flat in the 3-column Gallery grid.

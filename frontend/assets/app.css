@@ -16041,14 +16041,14 @@ video.player-video::-webkit-media-text-track-container {
 
 .lf-gallery-grid {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 4px;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 3px;
 }
 
 @media (min-width: 768px) {
     .lf-gallery-grid {
-        grid-template-columns: repeat(5, minmax(0, 1fr));
-        gap: 6px;
+        grid-template-columns: repeat(7, minmax(0, 1fr));
+        gap: 5px;
     }
 }
 

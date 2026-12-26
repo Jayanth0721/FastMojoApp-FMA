@@ -54,8 +54,8 @@ const TYPE_ALIASES: &[(&str, &str)] = &[
     ("picture", "image"), ("pictures", "image"), ("img", "image"),
     ("pdf", "pdf"), ("pdfs", "pdf"),
     ("archive", "archive"), ("archives", "archive"), ("zip", "archive"), ("compressed", "archive"),
-    ("text", "text"), ("doc", "text"), ("docs", "text"), ("document", "text"),
-    ("documents", "text"), ("note", "text"), ("notes", "text"),
+    ("text", "text"), ("doc", "document"), ("docs", "document"), ("document", "document"),
+    ("documents", "document"), ("note", "text"), ("notes", "text"),
     ("folder", "folder"), ("folders", "folder"), ("dir", "folder"), ("dirs", "folder"),
     ("directory", "folder"), ("directories", "folder"),
     ("file", "file"), ("files", "file"),
@@ -828,7 +828,16 @@ fn entry_matches(entry: &IndexEntry, filters: &Filters) -> bool {
         }
     }
     if !kind_matches(&filters.types, entry.is_dir, &entry.kind) {
-        return false;
+        let wants_document = !entry.is_dir
+            && filters.types.iter().any(|t| t == "document")
+            && matches!(
+                entry.ext.to_ascii_lowercase().as_str(),
+                "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx"
+                    | "rtf" | "odt" | "ods" | "odp" | "csv" | "txt" | "md" | "markdown"
+            );
+        if !wants_document {
+            return false;
+        }
     }
     if !filters.exts.is_empty()
         && (entry.is_dir || !filters.exts.contains(&entry.ext.to_lowercase()))

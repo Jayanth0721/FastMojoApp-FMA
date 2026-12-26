@@ -2125,7 +2125,6 @@ pub fn Media() -> Element {
                                                         .partial_cmp(&a.modified.unwrap_or(0.0))
                                                         .unwrap_or(std::cmp::Ordering::Equal)
                                                 });
-                                                let flat_gallery_order = sorted_items.clone();
                                                 let mut groups: Vec<(&'static str, Vec<crate::api::types::LocalFolderItem>)> = Vec::new();
                                                 for item in sorted_items {
                                                     let b = match item.modified {
@@ -2187,7 +2186,8 @@ pub fn Media() -> Element {
                                                                             let is_vid = !is_aud && !is_img;
                                                                             let thumb_url = format!("/api/media/local-thumb/{}", item.id);
                                                                             let click_id = item.id.clone();
-                                                                            let gallery_snapshot = flat_gallery_order.clone();
+                                                                            let is_folder_active = active_f.is_some();
+                                                                            let cat_f_click = lf_category_filter().clone();
                                                                             rsx! {
                                                                                 button {
                                                                                     key: "lfgi-{item.id}",
@@ -2196,8 +2196,26 @@ pub fn Media() -> Element {
                                                                                     title: "{display_name}",
                                                                                     onclick: move |_| {
                                                                                         if is_img || is_vid {
-                                                                                            if let Some(pos) = gallery_snapshot.iter().position(|x| x.id == click_id) {
-                                                                                                gallery_viewer_items.set(gallery_snapshot.clone());
+                                                                                            let src = if is_folder_active {
+                                                                                                local_folder_items.read().clone()
+                                                                                            } else {
+                                                                                                lf_all_files.read().clone()
+                                                                                            };
+                                                                                            let mut ordered: Vec<LocalFolderItem> = src
+                                                                                                .into_iter()
+                                                                                                .filter(|it| match cat_f_click.as_deref() {
+                                                                                                    Some(c) => it.category.eq_ignore_ascii_case(c),
+                                                                                                    None => true,
+                                                                                                })
+                                                                                                .collect();
+                                                                                            ordered.sort_by(|a, b| {
+                                                                                                b.modified
+                                                                                                    .unwrap_or(0.0)
+                                                                                                    .partial_cmp(&a.modified.unwrap_or(0.0))
+                                                                                                    .unwrap_or(std::cmp::Ordering::Equal)
+                                                                                            });
+                                                                                            if let Some(pos) = ordered.iter().position(|x| x.id == click_id) {
+                                                                                                gallery_viewer_items.set(ordered);
                                                                                                 gallery_viewer_index.set(Some(pos));
                                                                                                 gallery_info_open.set(false);
                                                                                                 return;
@@ -2253,7 +2271,6 @@ pub fn Media() -> Element {
                                                     }
                                                 }
                                             } else {
-                                                let flat_list_order = filtered_items.clone();
                                                 rsx! {
                                                     div { class: if local_browser_grid() { "lf-folder-grid" } else { "lf-folder-list" },
                                                         for item in filtered_items {
@@ -2278,7 +2295,8 @@ pub fn Media() -> Element {
                                                                 let date_txt = item.modified.map(format_epoch_date);
                                                                 let is_aud = item.category.eq_ignore_ascii_case("audio");
                                                                 let click_id_l = item.id.clone();
-                                                                let list_snapshot = flat_list_order.clone();
+                                                                let is_folder_active_l = active_f.is_some();
+                                                                let cat_f_click_l = lf_category_filter().clone();
                                                                 rsx! {
                                                                     button {
                                                                         key: "lfi-{item.id}",
@@ -2286,8 +2304,20 @@ pub fn Media() -> Element {
                                                                         r#type: "button",
                                                                         onclick: move |_| {
                                                                             if !is_aud {
-                                                                                if let Some(pos) = list_snapshot.iter().position(|x| x.id == click_id_l) {
-                                                                                    gallery_viewer_items.set(list_snapshot.clone());
+                                                                                let src = if is_folder_active_l {
+                                                                                    local_folder_items.read().clone()
+                                                                                } else {
+                                                                                    lf_all_files.read().clone()
+                                                                                };
+                                                                                let ordered: Vec<LocalFolderItem> = src
+                                                                                    .into_iter()
+                                                                                    .filter(|it| match cat_f_click_l.as_deref() {
+                                                                                        Some(c) => it.category.eq_ignore_ascii_case(c),
+                                                                                        None => true,
+                                                                                    })
+                                                                                    .collect();
+                                                                                if let Some(pos) = ordered.iter().position(|x| x.id == click_id_l) {
+                                                                                    gallery_viewer_items.set(ordered);
                                                                                     gallery_viewer_index.set(Some(pos));
                                                                                     gallery_info_open.set(false);
                                                                                     return;
