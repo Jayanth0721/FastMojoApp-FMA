@@ -3232,7 +3232,9 @@ pub fn Files() -> Element {
                     let active_ext = docs_ext_filter();
                     let q_doc = docs_search_q().trim().to_lowercase();
                     let sort_mode = docs_sort_mode();
-                    let is_grid = docs_view_mode() == "grid";
+                    let cur_view = docs_view_mode();
+                    let is_grid = cur_view == "grid";
+                    let is_waterfall = cur_view == "waterfall";
                     let mut filtered_docs: Vec<FsEntry> = docs_items
                         .read()
                         .iter()
@@ -3335,11 +3337,21 @@ pub fn Files() -> Element {
                                                     class: "docs-glass-item",
                                                     r#type: "button",
                                                     onclick: move |_| {
+                                                        docs_view_mode.set("waterfall".to_string());
+                                                        docs_view_menu_open.set(false);
+                                                    },
+                                                    span { "Waterfall" }
+                                                    if is_waterfall { Icon { kind: IconKind::Check, size: 16 } }
+                                                }
+                                                button {
+                                                    class: "docs-glass-item",
+                                                    r#type: "button",
+                                                    onclick: move |_| {
                                                         docs_view_mode.set("list".to_string());
                                                         docs_view_menu_open.set(false);
                                                     },
                                                     span { "List view" }
-                                                    if !is_grid { Icon { kind: IconKind::Check, size: 16 } }
+                                                    if !is_grid && !is_waterfall { Icon { kind: IconKind::Check, size: 16 } }
                                                 }
                                             }
                                         }
@@ -3481,7 +3493,7 @@ pub fn Files() -> Element {
                                             key: "docgrp-{group_label}",
                                             class: "docs-group",
                                             h3 { class: "docs-group-header", "{group_label}" }
-                                            div { class: if is_grid { "docs-items-grid" } else { "docs-items-list" },
+                                            div { class: if is_grid { "docs-items-grid" } else if is_waterfall { "docs-items-waterfall" } else { "docs-items-list" },
                                                 for entry in entries {
                                                     {
                                                         let ext_raw = entry.name.rsplit('.').next().unwrap_or("FILE").to_lowercase();
@@ -3493,7 +3505,7 @@ pub fn Files() -> Element {
                                                         rsx! {
                                                             button {
                                                                 key: "docrow-{entry.path}",
-                                                                class: if is_grid { "docs-card" } else { "docs-row" },
+                                                                class: if is_grid || is_waterfall { "docs-card" } else { "docs-row" },
                                                                 r#type: "button",
                                                                 onclick: move |_| {
                                                                     state.write().quick_look = Some(entry_open.clone());

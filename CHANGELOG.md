@@ -2,6 +2,12 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.16]
+- **Documents View**: Added **Waterfall** (`column-count: 2` masonry cards) to the frosted-glass View dropdown alongside Grid and List views.
+- **Photos / Videos / Audio Header**: Matched the clean mobile reference header (circular `←` Back button returning straight to Home when opened from Home, title + `{N} items in total` subtitle, 3 circular icon buttons: Grid/List, Search toggle, Sort), removed the extra chip subheader bar, and kept all photos flat in the 3-column Gallery grid.
+- **Gallery Lightbox Swipe**: Added `touch-action: none` on `.gv-stage`, lowered swipe threshold to `30px`, and deduped touch/pointer handlers (`swipe right → next`, `swipe left → previous`).
+- **Mobile Modals**: Centered both the Default Folder Setup wizard and Update popup vertically & horizontally on mobile screens.
+
 ## [v0.9.15]
 - **Gallery Lightbox / Documents z-index**: Raised `.gv-overlay` (`z-index: 2500`) and `.docs-overlay` (`z-index: 2200`) above `.lf-backdrop` (`z-index: 950`) so full-screen photos, GIFs, videos, and Documents always render on top of all headers/modals.
 - **Gallery Lightbox**: Matched image/video items by both `category` and file extension, wired Lightbox into both Gallery grid and List/Grid view modes, and added `pointerdown`/`pointerup` swipe fallback alongside touch events for reliable left/right swiping on all Android WebViews & desktop.

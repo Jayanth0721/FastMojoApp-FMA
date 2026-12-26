@@ -11206,8 +11206,9 @@ video.player-video::-webkit-media-text-track-container {
   }
 
   .modal-backdrop {
-    padding: 12px;
-    align-items: flex-end;
+    padding: 16px;
+    align-items: center;
+    justify-content: center;
   }
 
   .cmd-backdrop {
@@ -11218,19 +11219,20 @@ video.player-video::-webkit-media-text-track-container {
   .modal-dialog {
     width: 100%;
     max-width: 100%;
-    max-height: 78dvh;
-    border-radius: 18px 18px 12px 12px;
+    max-height: 82dvh;
+    border-radius: 16px;
   }
 
   .setup-wizard-backdrop {
-    align-items: flex-start;
-    padding: max(18px, env(safe-area-inset-top)) 12px max(24px, env(safe-area-inset-bottom));
+    align-items: center;
+    justify-content: center;
+    padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
   }
 
   .setup-wizard-dialog {
     width: 100%;
-    max-height: min(64dvh, 520px);
-    margin-top: 4vh;
+    max-height: min(82dvh, 620px);
+    margin-top: 0;
     border-radius: 16px;
   }
 
@@ -16557,6 +16559,7 @@ video.player-video::-webkit-media-text-track-container {
     justify-content: center;
     overflow: hidden;
     padding: 0 6px;
+    touch-action: none;
 }
 
 .gv-media {
@@ -16706,4 +16709,21 @@ video.player-video::-webkit-media-text-track-container {
     justify-content: center;
     cursor: pointer;
     padding: 0;
+}
+
+/* Waterfall masonry layout for Documents view */
+.docs-items-waterfall {
+    column-count: 2;
+    column-gap: 10px;
+}
+
+.docs-items-waterfall .docs-card {
+    width: 100%;
+    break-inside: avoid;
+    margin-bottom: 10px;
+    display: inline-flex;
+}
+
+.docs-items-waterfall .docs-row-name {
+    -webkit-line-clamp: 4;
 }

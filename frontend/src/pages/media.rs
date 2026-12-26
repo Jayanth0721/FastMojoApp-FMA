@@ -201,6 +201,9 @@ pub fn Media() -> Element {
     let mut local_folder_items = use_signal(Vec::<LocalFolderItem>::new);
     let mut lf_timeline_mode = use_signal(|| true);
     let mut lf_category_filter = use_signal(|| None::<String>);
+    let mut lf_search_open = use_signal(|| false);
+    let mut lf_opened_from_home = use_signal(|| false);
+    let nav_lf = use_navigator();
     let mut gallery_viewer_items = use_signal(Vec::<LocalFolderItem>::new);
     let mut gallery_viewer_index = use_signal(|| None::<usize>);
     let mut gallery_touch_start_x = use_signal(|| None::<f64>);
@@ -434,6 +437,7 @@ pub fn Media() -> Element {
             if matches!(norm.as_str(), "image" | "video" | "audio") {
                 lf_category_filter.set(Some(norm.clone()));
                 lf_timeline_mode.set(true);
+                lf_opened_from_home.set(true);
                 local_active_folder.set(None);
                 local_browser_open.set(true);
                 local_folders_loading.set(true);
@@ -1671,7 +1675,7 @@ pub fn Media() -> Element {
                                 div { class: "lf-topbar",
                                     div { class: "lf-topbar-left",
                                         button {
-                                            class: "mx-icon-btn",
+                                            class: "docs-circle-btn",
                                             r#type: "button",
                                             aria_label: if active_f.is_some() { "Back to folders" } else { "Back" },
                                             onclick: move |_| {
@@ -1680,47 +1684,42 @@ pub fn Media() -> Element {
                                                     local_browser_query.set(String::new());
                                                 } else {
                                                     local_browser_open.set(false);
+                                                    if lf_opened_from_home() {
+                                                        lf_opened_from_home.set(false);
+                                                        nav_lf.push(crate::app::Route::Home {});
+                                                    }
                                                 }
                                             },
                                             Icon { kind: IconKind::ChevronLeft, size: 20 }
                                         }
-                                        h2 { class: "lf-title",
-                                            if let Some((_, ref fname)) = active_f {
-                                                "{fname}"
-                                            } else {
-                                                match lf_category_filter().as_deref() {
-                                                    Some("image") => "Photos",
-                                                    Some("video") => "Videos",
-                                                    Some("audio") => "Audio",
-                                                    _ => "Folders",
+                                        div { class: "docs-title-block",
+                                            h2 { class: "lf-title",
+                                                if let Some((_, ref fname)) = active_f {
+                                                    "{fname}"
+                                                } else {
+                                                    match lf_category_filter().as_deref() {
+                                                        Some("image") => "Photos",
+                                                        Some("video") => "Videos",
+                                                        Some("audio") => "Audio",
+                                                        _ => "Folders",
+                                                    }
+                                                }
+                                            }
+                                            span { class: "docs-subtitle",
+                                                {
+                                                    let n = if show_flat_files {
+                                                        filtered_items.len()
+                                                    } else {
+                                                        filtered_folders.len()
+                                                    };
+                                                    format!("{n} items in total")
                                                 }
                                             }
                                         }
                                     }
                                     div { class: "lf-topbar-right",
                                         button {
-                                            class: if lf_timeline_mode() { "mx-icon-btn active" } else { "mx-icon-btn" },
-                                            r#type: "button",
-                                            title: if lf_timeline_mode() { "Disable date grouping" } else { "Group by date (Timeline)" },
-                                            aria_label: "Toggle date timeline grouping",
-                                            onclick: move |_| lf_timeline_mode.set(!lf_timeline_mode()),
-                                            Icon { kind: IconKind::List, size: 19 }
-                                        }
-                                        button {
-                                            class: "mx-icon-btn",
-                                            r#type: "button",
-                                            title: "View & Sort options",
-                                            aria_label: "View and sort options",
-                                            onclick: move |_| {
-                                                let mut draft = lf_prefs.read().clone();
-                                                draft.grid = local_browser_grid();
-                                                lf_draft.set(draft);
-                                                lf_view_open.set(true);
-                                            },
-                                            Icon { kind: IconKind::Sliders, size: 19 }
-                                        }
-                                        button {
-                                            class: "mx-icon-btn",
+                                            class: "docs-circle-btn",
                                             r#type: "button",
                                             title: if local_browser_grid() { "List view" } else { "Grid view" },
                                             aria_label: if local_browser_grid() { "Switch to list view" } else { "Switch to grid view" },
@@ -1733,46 +1732,36 @@ pub fn Media() -> Element {
                                                 lf_prefs.set(p);
                                             },
                                             if local_browser_grid() {
-                                                Icon { kind: IconKind::List, size: 19 }
+                                                Icon { kind: IconKind::Grid, size: 18 }
                                             } else {
-                                                Icon { kind: IconKind::Grid, size: 19 }
+                                                Icon { kind: IconKind::List, size: 18 }
                                             }
                                         }
                                         button {
-                                            class: "mx-icon-btn",
+                                            class: if lf_search_open() { "docs-circle-btn active" } else { "docs-circle-btn" },
                                             r#type: "button",
-                                            title: "Refresh folders",
-                                            aria_label: "Refresh local folders",
-                                            onclick: move |_| {
-                                                let api = api_refresh.clone();
-                                                local_folders_loading.set(true);
-                                                local_folders_error.set(None);
-                                                spawn(async move {
-                                                    match api.list_local_folders().await {
-                                                        Ok(res) => {
-                                                            local_folders_supported.set(res.supported);
-                                                            local_folders_perm_req.set(res.permission_required);
-                                                            local_folders.set(res.folders);
-                                                        }
-                                                        Err(err) => local_folders_error.set(Some(err)),
-                                                    }
-                                                    local_folders_loading.set(false);
-                                                });
-                                            },
-                                            Icon { kind: IconKind::Refresh, size: 18 }
+                                            title: "Search",
+                                            aria_label: "Toggle search",
+                                            onclick: move |_| lf_search_open.set(!lf_search_open()),
+                                            Icon { kind: IconKind::Search, size: 18 }
                                         }
                                         button {
-                                            class: "mx-icon-btn",
+                                            class: "docs-circle-btn",
                                             r#type: "button",
-                                            title: "Close",
-                                            aria_label: "Close local folders",
-                                            onclick: move |_| local_browser_open.set(false),
-                                            Icon { kind: IconKind::Close, size: 19 }
+                                            title: "View & Sort options",
+                                            aria_label: "View and sort options",
+                                            onclick: move |_| {
+                                                let mut draft = lf_prefs.read().clone();
+                                                draft.grid = local_browser_grid();
+                                                lf_draft.set(draft);
+                                                lf_view_open.set(true);
+                                            },
+                                            Icon { kind: IconKind::Sliders, size: 18 }
                                         }
                                     }
                                 }
 
-                                if active_f.is_some() || lf_category_filter().is_none() {
+                                if lf_search_open() {
                                     div { class: "lf-search-bar",
                                         label { class: "sr-only", r#for: "lf-search-input", "Filter local folders or files" }
                                         Icon { kind: IconKind::Search, size: 16 }
@@ -1782,58 +1771,9 @@ pub fn Media() -> Element {
                                             r#type: "search",
                                             aria_label: "Filter local folders or files",
                                             autocomplete: "off",
-                                            placeholder: if active_f.is_some() { "Filter files in folder…" } else { "Search folders…" },
+                                            placeholder: if show_flat_files { "Search files…" } else { "Search folders…" },
                                             value: "{local_browser_query}",
                                             oninput: move |e| local_browser_query.set(e.value()),
-                                        }
-                                    }
-                                }
-
-                                if active_f.is_none() {
-                                    div { class: "lf-cat-chips",
-                                        for (cid, clabel) in [
-                                            (None, "Folders"),
-                                            (Some("image"), "Photos"),
-                                            (Some("video"), "Videos"),
-                                            (Some("audio"), "Audio"),
-                                        ] {
-                                            {
-                                                let active_chip = lf_category_filter().as_deref() == cid;
-                                                let api_chip = api.clone();
-                                                rsx! {
-                                                    button {
-                                                        key: "lfchip-{clabel}",
-                                                        class: if active_chip { "lf-cat-chip active" } else { "lf-cat-chip" },
-                                                        r#type: "button",
-                                                        onclick: move |_| {
-                                                            let next = cid.map(|s| s.to_string());
-                                                            lf_category_filter.set(next.clone());
-                                                            if let Some(norm) = next {
-                                                                lf_timeline_mode.set(true);
-                                                                lf_all_files_loading.set(true);
-                                                                let api_c = api_chip.clone();
-                                                                let folder_ids: Vec<String> = local_folders
-                                                                    .read()
-                                                                    .iter()
-                                                                    .filter(|f| f.kind.to_lowercase() == norm)
-                                                                    .map(|f| f.id.clone())
-                                                                    .collect();
-                                                                spawn(async move {
-                                                                    let mut all_items: Vec<LocalFolderItem> = Vec::new();
-                                                                    for fid in folder_ids {
-                                                                        if let Ok(resp) = api_c.list_local_folder_items(&fid).await {
-                                                                            all_items.extend(resp.items);
-                                                                        }
-                                                                    }
-                                                                    lf_all_files.set(all_items);
-                                                                    lf_all_files_loading.set(false);
-                                                                });
-                                                            }
-                                                        },
-                                                        "{clabel}"
-                                                    }
-                                                }
-                                            }
                                         }
                                     }
                                 }
@@ -2456,10 +2396,10 @@ pub fn Media() -> Element {
                                                     ontouchend: move |e| {
                                                         if let (Some(sx), Some(t)) = (gallery_touch_start_x(), e.touches_changed().first()) {
                                                             let dx = t.client_coordinates().x - sx;
-                                                            if dx < -48.0 && v_idx + 1 < total_v {
+                                                            if dx > 30.0 && v_idx + 1 < total_v {
                                                                 gallery_viewer_index.set(Some(v_idx + 1));
                                                                 gallery_info_open.set(false);
-                                                            } else if dx > 48.0 && v_idx > 0 {
+                                                            } else if dx < -30.0 && v_idx > 0 {
                                                                 gallery_viewer_index.set(Some(v_idx - 1));
                                                                 gallery_info_open.set(false);
                                                             }
@@ -2467,15 +2407,17 @@ pub fn Media() -> Element {
                                                         gallery_touch_start_x.set(None);
                                                     },
                                                     onpointerdown: move |e| {
-                                                        gallery_touch_start_x.set(Some(e.client_coordinates().x));
+                                                        if gallery_touch_start_x().is_none() {
+                                                            gallery_touch_start_x.set(Some(e.client_coordinates().x));
+                                                        }
                                                     },
                                                     onpointerup: move |e| {
                                                         if let Some(sx) = gallery_touch_start_x() {
                                                             let dx = e.client_coordinates().x - sx;
-                                                            if dx < -48.0 && v_idx + 1 < total_v {
+                                                            if dx > 30.0 && v_idx + 1 < total_v {
                                                                 gallery_viewer_index.set(Some(v_idx + 1));
                                                                 gallery_info_open.set(false);
-                                                            } else if dx > 48.0 && v_idx > 0 {
+                                                            } else if dx < -30.0 && v_idx > 0 {
                                                                 gallery_viewer_index.set(Some(v_idx - 1));
                                                                 gallery_info_open.set(false);
                                                             }
