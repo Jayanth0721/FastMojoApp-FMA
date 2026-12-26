@@ -525,6 +525,9 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread { launchDownloadedApkInstaller(rawPath) }
                 }
             }
+            "request_all_files" -> {
+                runOnUiThread { openAllFilesAccessSettings() }
+            }
             "native_player_open" -> {
                 val url = msg.optString("url", "").trim()
                 val posMs = (msg.optDouble("positionSec", 0.0) * 1000.0).toLong().coerceAtLeast(0L)
@@ -1028,6 +1031,12 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences("fastmojo_perms", MODE_PRIVATE)
         if (prefs.getBoolean("all_files_prompted", false)) return
         prefs.edit().putBoolean("all_files_prompted", true).apply()
+        openAllFilesAccessSettings()
+    }
+
+    private fun openAllFilesAccessSettings() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        if (android.os.Environment.isExternalStorageManager()) return
         Toast.makeText(
             this,
             "Enable All files access to scan PDFs & Documents",

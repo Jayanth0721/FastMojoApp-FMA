@@ -117,14 +117,12 @@ object LocalMediaBridge {
         appendFoldersForCollection(ctx, "i", MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image", folders, errors)
         appendDocumentFolders(ctx, folders, errors)
         val sorted = sortFoldersJson(folders)
+        val hasAllFiles = Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
         val res = JSONObject()
             .put("supported", true)
             .put("permission_required", false)
+            .put("all_files_required", !hasAllFiles && !hasAnyDocumentFolder(sorted))
             .put("folders", sorted)
-        val hasAllFiles = Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
-        if (!hasAllFiles && errors.isEmpty() && !hasAnyDocumentFolder(sorted)) {
-            errors.add("All files access not enabled — Android hides PDFs/DOCX from other apps")
-        }
         if (errors.isNotEmpty()) {
             res.put("error", errors.joinToString("; "))
         }

@@ -2,6 +2,10 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.13]
+- **Android / Home**: Replaced misleading `"Media scan error"` for All files access with a dedicated `all_files_required` flag and a clickable **Enable** button (`request_all_files` WebMessage) that opens Android's All files access toggle directly.
+- **Play Local**: Removed `+ Add Folder` and `Browse file…` chips from the Play Local search bar for a cleaner mobile layout.
+
 ## [v0.9.12]
 - **Android / Images**: Fixed Rust core ID validation (`i_` prefix in `is_valid_local_folder_id`, `is_valid_local_item_id`, `is_valid_hook_media_item_id`) and image MIME handling so Photos, Screenshots, and GIFs load in Play Local instead of showing "No playable files match."
 - **Android / Thumbnails**: Added native cached 320×320 JPEG thumbnail endpoint `GET /api/media/local-thumb/{item_id}` backed by `ContentResolver.loadThumbnail` / `MediaStore.*.Thumbnails` for instant Gallery thumbnails.

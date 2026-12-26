@@ -297,6 +297,7 @@ pub fn Home() -> Element {
     let mut converted_count = use_signal(move || cached.converted_count);
     let mut converted_bytes = use_signal(move || cached.converted_bytes);
     let mut local_media_status = use_signal(|| None::<String>);
+    let mut all_files_needed = use_signal(|| false);
 
     // Quick File Convert state
     let mut quick_file = use_signal(|| None::<FileData>);
@@ -392,6 +393,7 @@ pub fn Home() -> Element {
             // Android MediaStore fallback: scoped storage can block raw directory scans, so merge local folder totals.
             match api.list_local_folders().await {
                 Ok(lf) => {
+                    all_files_needed.set(lf.all_files_required);
                     if lf.permission_required {
                         local_media_status.set(Some(
                             "Media permission needed — grant Photos/Videos/Audio access to show counts.".to_string(),
@@ -551,6 +553,24 @@ pub fn Home() -> Element {
                             if has_disk { "{format_disk_bytes(free_disk)} free" } else { "Storage details unavailable" }
                         }
                         span { "{device_file_total} files on device · {converted_count()} converted · {note_total()} notes" }
+                    }
+                    if all_files_needed() && document_count() == 0 {
+                        div {
+                            style: "display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(59,130,246,0.28); background: rgba(59,130,246,0.08); font-size: 0.78rem;",
+                            span { style: "color: var(--text-secondary);", "Allow All files access to show Documents (PDF/DOCX)" }
+                            button {
+                                r#type: "button",
+                                style: "flex: 0 0 auto; padding: 4px 10px; border-radius: 6px; border: none; background: var(--primary); color: #fff; font-size: 0.74rem; font-weight: 600; cursor: pointer;",
+                                onclick: move |_| {
+                                    spawn(async move {
+                                        let _ = document::eval(
+                                            "if (window.FastMojoNative && typeof window.FastMojoNative.postMessage === 'function') { window.FastMojoNative.postMessage(JSON.stringify({ type: 'request_all_files' })); }",
+                                        );
+                                    });
+                                },
+                                "Enable"
+                            }
+                        }
                     }
                     if let Some(status_msg) = local_media_status() {
                         p {

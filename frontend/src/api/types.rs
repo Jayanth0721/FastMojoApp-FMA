@@ -1138,6 +1138,8 @@ pub struct LocalMediaFoldersResponse {
     #[serde(default)]
     pub permission_required: bool,
     #[serde(default)]
+    pub all_files_required: bool,
+    #[serde(default)]
     pub folders: Vec<LocalMediaFolder>,
     #[serde(default)]
     pub error: Option<String>,

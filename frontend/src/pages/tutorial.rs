@@ -97,7 +97,7 @@ pub fn Tutorial() -> Element {
                             h2 { "Architecture" }
                             p { "Local playback, FFmpeg/PDF engines, and optional home-network sharing." }
                         }
-                        span { class: "blueprint-card-badge", "v0.9.12" }
+                        span { class: "blueprint-card-badge", "v0.9.13" }
                     }
                     BlueprintGraphic { kind: BlueprintKind::Architecture }
                 }
@@ -319,7 +319,7 @@ pub fn Tutorial() -> Element {
                         }
                         div { class: "tutorial-card-title",
                             span { "ABOUT" }
-                            h3 { "FastMojoApp v0.9.12 · AGPL-3.0" }
+                            h3 { "FastMojoApp v0.9.13 · AGPL-3.0" }
                         }
                     }
                     div { class: "tutorial-card-body",
