@@ -7801,6 +7801,423 @@ fn MediaPlayerModal(
                                                              dioxus.send(el ? el.currentTime : null);"
                                                         );
                                                         if let Ok(Some(t)) = ev.recv::<Option<f64>>().await {
+                                                            trim_start.set((t * 10.0).round() / 10.0);
+                                                        }
+                                                    });
+                                                },
+                                                "Set In (Now)"
+                                            }
+                                        }
+                                    }
+                                    div { class: "pdf-field",
+                                        label { class: "label", "Out Point (sec)" }
+                                        div { class: "pdf-inline-row",
+                                            input {
+                                                class: "input xs",
+                                                r#type: "number",
+                                                step: "0.1",
+                                                min: "0.1",
+                                                value: "{trim_end():.1}",
+                                                oninput: move |e| if let Ok(v) = e.value().parse::<f64>() { trim_end.set(v.max(0.1)); },
+                                            }
+                                            button {
+                                                class: "button secondary sm",
+                                                onclick: move |_| {
+                                                    spawn(async move {
+                                                        let mut ev = document::eval(
+                                                            "const el = document.querySelector('.player-video, .player-audio-bar');
+                                                             dioxus.send(el ? el.currentTime : null);"
+                                                        );
+                                                        if let Ok(Some(t)) = ev.recv::<Option<f64>>().await {
+                                                            trim_end.set((t * 10.0).round() / 10.0);
+                                                        }
+                                                    });
+                                                },
+                                                "Set Out (Now)"
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "pdf-field", style: "margin-top: 10px;",
+                                    label { class: "label", "Clip Filename (Optional)" }
+                                    input {
+                                        class: "input xs",
+                                        placeholder: "Auto-named from timestamps",
+                                        value: "{trim_name}",
+                                        oninput: move |e| trim_name.set(e.value()),
+                                    }
+                                }
+                                div { class: "pdf-inline-row", style: "margin-top: 12px;",
+                                    button {
+                                        class: "button primary sm",
+                                        disabled: trim_busy(),
+                                        onclick: {
+                                            let api = api.clone();
+                                            let fname = filename.clone();
+                                            let src_url = url.clone();
+                                            let mut ts = toast.clone();
+                                            move |_| {
+                                                let api = api.clone();
+                                                let fname = fname.clone();
+                                                let area = if src_url.contains("/api/convert/download/") { "converted" } else { "uploads" };
+                                                let s = trim_start();
+                                                let e = trim_end();
+                                                let outn = trim_name();
+                                                let mut ts = ts.clone();
+                                                trim_busy.set(true);
+                                                spawn(async move {
+                                                    match api.trim_media(&fname, area, s, e, &outn).await {
+                                                        Ok(res) if res.success => {
+                                                            let out = res.filename.unwrap_or_default();
+                                                            trim_result.set(Some(out.clone()));
+                                                            ts.success(format!("Exported clip: {out}"));
+                                                        }
+                                                        Ok(res) => ts.error(res.error.unwrap_or_else(|| "Trim failed".to_string())),
+                                                        Err(err) => ts.error(err),
+                                                    }
+                                                    trim_busy.set(false);
+                                                });
+                                            }
+                                        },
+                                        Icon { kind: IconKind::Split, size: 14 }
+                                        span { if trim_busy() { "Trimming…" } else { "Export Lossless Clip" } }
+                                    }
+                                    if let Some(ref clip_name) = *trim_result.read() {
+                                        a {
+                                            class: "dl-btn button sm",
+                                            href: "{api.convert_download_url(clip_name)}",
+                                            download: "{clip_name}",
+                                            Icon { kind: IconKind::Download, size: 14 }
+                                            span { "Download {clip_name}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Keyboard Shortcuts Modal
+            if drawer() == Some("shortcuts") {
+                div {
+                    class: "player-drawer-backdrop",
+                    onclick: move |_| drawer.set(None),
+                    div {
+                        class: "player-drawer-modal",
+                        onclick: move |e| e.stop_propagation(),
+                        div { class: "player-drawer-header",
+                            h4 {
+                                span { "âŒ¨ï¸ Keyboard Shortcuts" }
+                            }
+                            button {
+                                class: "icon-button sm",
+                                onclick: move |_| drawer.set(None),
+                                Icon { kind: IconKind::Close, size: 16 }
+                            }
+                        }
+                        div { class: "player-drawer-body",
+                            table { class: "shortcuts-table",
+                                tbody {
+                                    tr { td { kbd { "Space" } } td { "Play / Pause" } }
+                                    tr { td { kbd { "â†" } " / " kbd { "â†’" } } td { "Seek Â±5 seconds" } }
+                                    tr { td { kbd { "J" } " / " kbd { "L" } } td { "Seek ±10 seconds" } }
+                                    tr { td { kbd { "↑" } " / " kbd { "↓" } } td { "Volume Up / Down (up to 200%)" } }
+                                    tr { td { kbd { "M" } } td { "Mute / Unmute" } }
+                                    tr { td { kbd { "F" } } td { "Toggle Fullscreen" } }
+                                    tr { td { kbd { "S" } } td { "Capture High-Res Screenshot" } }
+                                    tr { td { kbd { "K" } } td { "Screen Lock / Unlock (Kid Lock)" } }
+                                    tr { td { kbd { "N" } } td { "Night Mode Eye Comfort Filter" } }
+                                    tr { td { kbd { "R" } } td { "Rotate Screen 90°" } }
+                                    tr { td { kbd { "Esc" } } td { "Close Player / Close Panels" } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // File & Stream Details Modal (Frosted Glass Inspector)
+            if drawer() == Some("details") {
+                div {
+                    class: "player-drawer-backdrop",
+                    onclick: move |_| drawer.set(None),
+                    div {
+                        class: "player-drawer-modal",
+                        onclick: move |e| e.stop_propagation(),
+                        div { class: "player-drawer-header",
+                            h4 {
+                                span { "â„¹ï¸ Stream & File Details" }
+                            }
+                            button {
+                                class: "icon-button sm",
+                                onclick: move |_| drawer.set(None),
+                                Icon { kind: IconKind::Close, size: 16 }
+                            }
+                        }
+                        div { class: "player-drawer-body",
+                            div { style: "display: grid; grid-template-columns: 140px 1fr; gap: 14px 16px; font-size: 0.92rem; align-items: center;",
+                                span { style: "color: rgba(255,255,255,0.7); font-weight: 600;", "File Name:" }
+                                span { style: "word-break: break-all; font-weight: 700; color: #fff;", "{filename}" }
+
+                                span { style: "color: rgba(255,255,255,0.7); font-weight: 600;", "Playback Source:" }
+                                span {
+                                    if is_local {
+                                        span { class: "stream-tag-minimal", "● Direct Local Disk (0 upload, 0 latency)" }
+                                    } else {
+                                        span { class: "stream-tag-server",
+                                        Icon { kind: IconKind::Server, size: 14 }
+                                        span { " Workspace Cloud Storage" }
+                                    }
+                                    }
+                                }
+
+                                span { style: "color: rgba(255,255,255,0.7); font-weight: 600;", "Aspect Ratio:" }
+                                span { style: "color: #fff;", "📐 {aspect_ratio()}" }
+
+                                span { style: "color: rgba(255,255,255,0.7); font-weight: 600;", "Decoder Mode:" }
+                                span { style: "color: #fff;", "{hw_mode()} (System HTML5 Decoder)" }
+
+                                span { style: "color: rgba(255,255,255,0.7); font-weight: 600;", "Audio Boost:" }
+                                span { style: "color: #fff;", "🔊 {volume():.0}% (Web Audio GainNode)" }
+
+                                span { style: "color: rgba(255,255,255,0.7); font-weight: 600;", "Lip-Sync Delay:" }
+                                span { style: "color: #fff;", "⏱️ {audio_delay():.2}s Delay Offset" }
+
+                                span { style: "color: rgba(255,255,255,0.7); font-weight: 600;", "Equalizer Preset:" }
+                                span { style: "color: #fff;", "🎛️ {eq_preset().to_uppercase()} Active" }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // File Metadata Info Drawer (Windows 11 Photos Style)
+            if drawer() == Some("info") {
+                {
+                    let location_display = item.path.clone().unwrap_or_else(|| {
+                        if is_local {
+                            format!("Local device • {filename}")
+                        } else {
+                            url.clone()
+                        }
+                    });
+                    let loc_copy_btn = location_display.clone();
+                    let loc_copy_link = location_display.clone();
+                    let raw_tab_url = url.clone();
+                    let save_url = url.clone();
+                    let save_name = filename.clone();
+                    let rename_old_btn = filename.clone();
+                    let rename_old_key = filename.clone();
+                    let rename_init_name = filename.clone();
+                    let dpi_badge = item.dpi.map(|d| format!("{d} dpi"));
+                    let bit_badge = item.bit_depth.map(|b| format!("{b} bit"));
+
+                    rsx! {
+                        div {
+                            class: "photo-info-backdrop",
+                            onclick: move |_| drawer.set(None),
+                            aside {
+                                class: "photo-info-panel",
+                                onclick: move |e| e.stop_propagation(),
+                                div { class: "photo-info-header",
+                                    h4 { "Info" }
+                                    button {
+                                        class: "icon-button sm",
+                                        title: "Close Info",
+                                        onclick: move |_| drawer.set(None),
+                                        Icon { kind: IconKind::Close, size: 16 }
+                                    }
+                                }
+
+                                // Top 4 quick-action strip matching Windows Photos Info bar
+                                div { class: "photo-info-actions",
+                                    button {
+                                        class: "photo-info-action-tile",
+                                        title: "Toggle image adjustments & filters",
+                                        onclick: move |_| {
+                                            photo_edit_open.set(true);
+                                            drawer.set(None);
+                                        },
+                                        Icon { kind: IconKind::Edit, size: 18 }
+                                        span { "Resize / Edit" }
+                                    }
+                                    button {
+                                        class: "photo-info-action-tile",
+                                        title: "Copy file path to clipboard",
+                                        onclick: move |_| {
+                                            let path_txt = loc_copy_btn.clone();
+                                            spawn(async move {
+                                                let _ = document::eval(&format!(
+                                                    "navigator.clipboard && navigator.clipboard.writeText({path_txt:?}).catch(function(){{}});"
+                                                ));
+                                            });
+                                            toast.success("Path copied to clipboard");
+                                        },
+                                        Icon { kind: IconKind::Link, size: 18 }
+                                        span { "Copy Path" }
+                                    }
+                                    button {
+                                        class: "photo-info-action-tile",
+                                        title: "Open raw image in new browser tab",
+                                        onclick: move |_| {
+                                            let t = raw_tab_url.clone();
+                                            spawn(async move {
+                                                let _ = document::eval(&format!("window.open({t:?}, '_blank');"));
+                                            });
+                                        },
+                                        Icon { kind: IconKind::Eye, size: 18 }
+                                        span { "Inspect" }
+                                    }
+                                    a {
+                                        class: "photo-info-action-tile",
+                                        href: "{save_url}",
+                                        download: "{save_name}",
+                                        title: "Download image copy",
+                                        Icon { kind: IconKind::Download, size: 18 }
+                                        span { "Save Copy" }
+                                    }
+                                }
+
+                                div { class: "photo-info-divider" }
+
+                                div { class: "photo-info-body",
+                                    // File name with inline rename
+                                    div { class: "photo-info-section",
+                                        div { class: "photo-info-row-head",
+                                            span { class: "photo-info-label", "File name" }
+                                            if !renaming_info() {
+                                                button {
+                                                    class: "photo-info-edit-btn",
+                                                    title: "Rename file",
+                                                    onclick: move |_| {
+                                                        rename_draft.set(rename_init_name.clone());
+                                                        renaming_info.set(true);
+                                                    },
+                                                    Icon { kind: IconKind::Edit, size: 14 }
+                                                }
+                                            }
+                                        }
+                                        if renaming_info() {
+                                            div { class: "photo-info-rename-row",
+                                                input {
+                                                    class: "input photo-info-rename-input",
+                                                    value: "{rename_draft}",
+                                                    autofocus: true,
+                                                    oninput: move |e| rename_draft.set(e.value()),
+                                                    onkeydown: move |e| {
+                                                        if e.key() == Key::Enter {
+                                                            let next_n = rename_draft.read().trim().to_string();
+                                                            if !next_n.is_empty() && next_n != rename_old_key {
+                                                                on_rename.call((rename_old_key.clone(), next_n));
+                                                            }
+                                                            renaming_info.set(false);
+                                                        } else if e.key() == Key::Escape {
+                                                            renaming_info.set(false);
+                                                        }
+                                                    },
+                                                }
+                                                button {
+                                                    class: "icon-button sm",
+                                                    title: "Save new filename",
+                                                    onclick: move |_| {
+                                                        let next_n = rename_draft.read().trim().to_string();
+                                                        if !next_n.is_empty() && next_n != rename_old_btn {
+                                                            on_rename.call((rename_old_btn.clone(), next_n));
+                                                        }
+                                                        renaming_info.set(false);
+                                                    },
+                                                    Icon { kind: IconKind::Check, size: 14 }
+                                                }
+                                                button {
+                                                    class: "icon-button sm",
+                                                    title: "Cancel rename",
+                                                    onclick: move |_| renaming_info.set(false),
+                                                    Icon { kind: IconKind::Close, size: 14 }
+                                                }
+                                            }
+                                        } else {
+                                            p { class: "photo-info-value", "{filename}" }
+                                        }
+                                    }
+
+                                    // Date and time
+                                    div { class: "photo-info-section",
+                                        span { class: "photo-info-label", "Date and time" }
+                                        p { class: "photo-info-value", "{photo_date_str}" }
+                                        if !photo_time_str.read().is_empty() {
+                                            p { class: "photo-info-sub", "{photo_time_str}" }
+                                        }
+                                    }
+
+                                    // Size info
+                                    div { class: "photo-info-section",
+                                        span { class: "photo-info-label", "Size info" }
+                                        p { class: "photo-info-value", "{photo_dims}" }
+                                        div { class: "photo-info-sub-specs",
+                                            span { "{size_badge_text}" }
+                                            if let Some(d) = dpi_badge {
+                                                span { "{d}" }
+                                            }
+                                            if let Some(b) = bit_badge {
+                                                span { "{b}" }
+                                            }
+                                            span { "{ext_badge_text}" }
+                                        }
+                                    }
+
+                                    // Source and folder location
+                                    div { class: "photo-info-section",
+                                        span { class: "photo-info-label", "Source and folder location" }
+                                        p { class: "photo-info-sub",
+                                            if is_local { "This Device (Zero Upload)" } else { "FastMojo Server Uploads" }
+                                        }
+                                        button {
+                                            class: "photo-info-path-link",
+                                            title: "Click to copy path",
+                                            onclick: move |_| {
+                                                let p = loc_copy_link.clone();
+                                                spawn(async move {
+                                                    let _ = document::eval(&format!(
+                                                        "navigator.clipboard && navigator.clipboard.writeText({p:?}).catch(function(){{}});"
+                                                    ));
+                                                });
+                                                toast.success("Location copied");
+                                            },
+                                            "{location_display}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Drawers & Modals
+            if drawer() == Some("wireless_cast") {
+                div {
+                    class: "player-drawer-backdrop",
+                    onclick: move |_| drawer.set(None),
+                    div {
+                        class: "player-drawer-modal party-modal",
+                        onclick: move |e| e.stop_propagation(),
+                        div { class: "player-drawer-header",
+                            h4 {
+                                Icon { kind: IconKind::ArrowUpRight, size: 17 }
+                                span { "Cast to Device" }
+                            }
+                            button {
+                                class: "icon-button sm",
+                                onclick: move |_| drawer.set(None),
+                                Icon { kind: IconKind::Close, size: 16 }
+                            }
+                        }
+                        div { class: "player-drawer-body",
+                            if normal_cast_busy() {
+                                p { class: "muted", "Checking Wi-Fi stream & nearby renderers…" }
+                            } else {
+                                p { class: "muted", style: "margin-top: 0;",
                                     "Find a TV or wireless display on your Wi-Fi and start playing directly (no QR/OTP required). Use Movie Party when you want QR or 6-digit OTP access control."
                                 }
                                 div { class: "party-actions-row",
