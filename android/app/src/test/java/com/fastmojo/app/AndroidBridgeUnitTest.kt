@@ -431,9 +431,15 @@ class AndroidBridgeUnitTest {
             CoreBridge.listLocalMediaSidecars("v_1"),
         )
 
-        CoreBridge.registerLocalMediaHandlers(null, null, null, null) { id ->
-            """{"media_name":"$id.mkv","sidecars":[]}"""
-        }
+        CoreBridge.registerLocalMediaHandlers(
+            listFolders = null,
+            listItems = null,
+            openFd = null,
+            requestPermission = null,
+            listSidecars = { id ->
+                """{"media_name":"$id.mkv","sidecars":[]}"""
+            },
+        )
         assertTrue(CoreBridge.listLocalMediaSidecars("v_1").contains("v_1.mkv"))
         CoreBridge.clearKeepAwakeListeners()
         assertEquals(
