@@ -1,6 +1,6 @@
 # FastMojoApp (FMA) — Product, Engineering & Growth Roadmap
 
-> **Current release line:** `v0.9.26` (`versionCode 32482`) — stay on `v0.9.x` until **Dioxus**, **FastAPI**, and the **latest LTS JDK** align cleanly for `v1.0.0`.
+> **Current release line:** `v0.9.31` (`versionCode 32487`) — stay on `v0.9.x` until **Dioxus**, **FastAPI**, and the **latest LTS JDK** align cleanly for `v1.0.0`.
 
 ## North Star Pitch
 **"Your offline files, media, and PDF studio — one app, zero cloud, zero ads."**
@@ -59,6 +59,22 @@ Lead with the 3 daily jobs FastMojoApp replaces:
 - [x] Publish `CONTRIBUTING.md` + `good first issue` labels to convert GitHub visitors into contributors *(updated `bug_report.yml` with Diagnostics Log + added `PULL_REQUEST_TEMPLATE.md` in `v0.9.30`)*
 - [ ] Refresh `README.md` with crisp mobile + desktop screenshots/GIF
 - [ ] Submit to **Obtainium**, **F-Droid**, and **Winget** after `v1.0.0`
+
+### 4. Senior Engineer (Technical Depth, Reliability & Craft)
+- [ ] Enforce strict Rust/Python API parity contracts (`/api/fs/*`, `/api/media/*`) with automated unit tests
+- [ ] Add memory & cache budgets for PDFium, thumbnail disk cache, and WebView image decoding (LRU eviction)
+- [ ] Replace ad-hoc inline `document::eval(...)` snippets with a tiny typed JS bridge helper module
+- [ ] Break down remaining monoliths incrementally (`media.rs`, `files.rs`, `app.css`) with zero behavior change
+- [ ] Profile cold-start time, MediaStore query latency, and 10k-item scroll FPS on a mid-range Android device
+- [ ] Eliminate compiler warnings (`unused_mut`, `unused_imports`) across `android/core-rs` and `frontend`
+
+### 5. Junior Engineer (Fresh Eyes & Innovative Ideas)
+- [ ] **Smart Duplicate Finder**: detect duplicate photos/videos/PDFs locally (fast size + partial hash) to free phone storage
+- [ ] **Quick Share Drop-Zone**: drag/drop or tap any file to generate an instant LAN QR download card
+- [ ] **Floating Mini-Player**: keep audio playing smoothly across Home, Files, and Document Reader
+- [ ] **Offline OCR-to-Search**: tap a button on any scanned PDF/image to extract text straight into Vault notes
+- [ ] **Customizable Gesture Shortcuts**: let users pick swipe/double-tap actions in Gallery & Video Player
+- [ ] **One-Tap "Clean Junk" Summary**: surface huge forgotten downloads, screen recordings, and APKs cleanly
 
 ---
 
