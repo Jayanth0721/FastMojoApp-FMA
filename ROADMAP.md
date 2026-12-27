@@ -49,7 +49,7 @@ Lead with the 3 daily jobs FastMojoApp replaces:
 - [x] Switch Office/PDF preview images from inline base64 JSON to cached binary HTTP endpoints *(Office done in `v0.9.27`; PDF next)*
 - [ ] Split `frontend/src/pages/media.rs` into focused submodules (`gallery`, `player`, `local_browser`)
 - [ ] Split `frontend/assets/app.css` into scoped stylesheets (`base`, `home`, `files`, `media`, `reader`)
-- [ ] Add local-only Diagnostics Log view in Settings (last 200 errors, scan counts, cache stats)
+- [x] Add local-only Diagnostics Log view in Settings (last 200 errors, scan counts, cache stats) *(session ring-buffer shipped in `v0.9.29`)*
 - [ ] Add automated CI layout/overflow smoke check before release tagging
 - [ ] Keep permanent Android release signing (`fastmojo-release.jks`) backed up safely outside git
 

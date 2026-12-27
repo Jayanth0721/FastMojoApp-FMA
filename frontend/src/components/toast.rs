@@ -18,9 +18,12 @@ pub struct ToastMessage {
     pub text: String,
 }
 
+const MAX_DIAG_LOGS: usize = 200;
+
 #[derive(Clone, Copy)]
 pub struct ToastState {
     items: Signal<Vec<ToastMessage>>,
+    logs: Signal<Vec<ToastMessage>>,
     next_id: Signal<u64>,
 }
 
@@ -33,12 +36,27 @@ impl ToastState {
             level,
             text: text.into(),
         };
+        let mut log_list = self.logs.write();
+        log_list.push(msg.clone());
+        if log_list.len() > MAX_DIAG_LOGS {
+            let drain_count = log_list.len() - MAX_DIAG_LOGS;
+            log_list.drain(0..drain_count);
+        }
+        drop(log_list);
         let mut list = self.items.write();
         list.push(msg);
         if list.len() > 4 {
             let drain_count = list.len() - 4;
             list.drain(0..drain_count);
         }
+    }
+
+    pub fn logs_snapshot(&self) -> Vec<ToastMessage> {
+        self.logs.read().clone()
+    }
+
+    pub fn clear_logs(&mut self) {
+        self.logs.write().clear();
     }
 
     pub fn success(&mut self, text: impl Into<String>) {
@@ -60,8 +78,9 @@ impl ToastState {
 
 pub fn provide_toast_state() {
     let items = use_signal(Vec::<ToastMessage>::new);
+    let logs = use_signal(Vec::<ToastMessage>::new);
     let next_id = use_signal(|| 1u64);
-    use_context_provider(|| ToastState { items, next_id });
+    use_context_provider(|| ToastState { items, logs, next_id });
 }
 
 pub fn use_toast() -> ToastState {

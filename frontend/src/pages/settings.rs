@@ -615,13 +615,83 @@ pub fn Settings() -> Element {
                 }
 
                 section { class: "settings-card",
+                    {
+                        let logs_now = toast.logs_snapshot();
+                        let logs_count = logs_now.len();
+                        let logs_for_copy = logs_now.clone();
+                        rsx! {
+                            div { class: "setting-header-row",
+                                div {
+                                    h2 { "Diagnostics Log" }
+                                    p { "Local-only session events and errors ({logs_count} / 200). Never uploaded." }
+                                }
+                                div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap;",
+                                    button {
+                                        class: "button secondary sm",
+                                        r#type: "button",
+                                        disabled: logs_count == 0,
+                                        onclick: move |_| {
+                                            let mut text = String::new();
+                                            for entry in logs_for_copy.iter().rev() {
+                                                let lvl = match entry.level {
+                                                    crate::components::toast::ToastLevel::Error => "ERROR",
+                                                    crate::components::toast::ToastLevel::Success => "OK",
+                                                    crate::components::toast::ToastLevel::Info => "INFO",
+                                                };
+                                                text.push_str(&format!("[#{} {lvl}] {}\n", entry.id, entry.text));
+                                            }
+                                            let json = serde_json::to_string(&text).unwrap_or_else(|_| "\"\"".to_string());
+                                            let js = format!("if (navigator.clipboard && navigator.clipboard.writeText) {{ navigator.clipboard.writeText({json}).catch(()=>{{}}); }}");
+                                            spawn(async move {
+                                                let _ = document::eval(&js).await;
+                                            });
+                                            toast.success("Copied diagnostics log");
+                                        },
+                                        "Copy Log"
+                                    }
+                                    button {
+                                        class: "button secondary sm",
+                                        r#type: "button",
+                                        disabled: logs_count == 0,
+                                        onclick: move |_| toast.clear_logs(),
+                                        "Clear"
+                                    }
+                                }
+                            }
+                            if logs_now.is_empty() {
+                                p { class: "muted", style: "margin: 12px 0 0; font-size: 0.84rem;", "No events recorded in this session yet." }
+                            } else {
+                                div {
+                                    style: "margin-top: 12px; max-height: 220px; overflow-y: auto; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: rgba(0, 0, 0, 0.22); padding: 10px 12px; font-family: var(--font-mono); font-size: 0.78rem; line-height: 1.5; display: flex; flex-direction: column; gap: 4px;",
+                                    for entry in logs_now.iter().rev() {
+                                        {
+                                            let (lvl, color) = match entry.level {
+                                                crate::components::toast::ToastLevel::Error => ("ERROR", "#f87171"),
+                                                crate::components::toast::ToastLevel::Success => ("OK", "#4ade80"),
+                                                crate::components::toast::ToastLevel::Info => ("INFO", "#93c5fd"),
+                                            };
+                                            rsx! {
+                                                div { key: "diaglog-{entry.id}", style: "word-break: break-word;",
+                                                    span { style: "color: {color}; font-weight: 700; margin-right: 8px;", "[#{entry.id} {lvl}]" }
+                                                    span { style: "color: var(--text-primary);", "{entry.text}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                section { class: "settings-card",
                     div { class: "setting-header-row",
                         div {
                             h2 { "About FastMojoApp" }
                             p { "Fast, offline software for the files you already own." }
                         }
                         div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap;",
-                            span { style: "font-size: 0.82rem; color: var(--text-muted); font-weight: 500;", "v0.9.28 • AGPL-3.0 Open Source" }
+                            span { style: "font-size: 0.82rem; color: var(--text-muted); font-weight: 500;", "v0.9.29 • AGPL-3.0 Open Source" }
                             button {
                                 class: "button secondary sm",
                                 disabled: checking_update(),

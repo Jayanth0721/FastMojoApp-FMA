@@ -2,6 +2,9 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.29]
+- **Local Diagnostics Log (Settings)**: Added a 200-entry in-memory session ring-buffer in `ToastState` and a **Diagnostics Log** card in Settings with **Copy Log**, **Clear**, and color-coded newest-first event viewer (`ERROR` / `OK` / `INFO`, never uploaded).
+
 ## [v0.9.28]
 - **Desktop File Manager Cleanup**: Made the 8-button File Manager action bar contextual (hidden when 0 items selected & clipboard empty, appears as a sleek elevated card when active) and hid the duplicate raw `Go` address bar on desktop behind a **Path** toggle button (saves ~44px).
 
