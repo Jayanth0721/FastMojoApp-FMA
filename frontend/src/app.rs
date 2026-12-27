@@ -1,5 +1,6 @@
 use dioxus::prelude::*;
 
+use crate::api::types::FsEntry;
 use crate::api::{provide_api_client, use_api_client, HealthResponse, UpdateCheckResponse};
 use crate::components::music_player::provide_music_player_state;
 use crate::components::shell::AppShell;
@@ -83,6 +84,17 @@ pub struct HomeStatsCache {
 #[derive(Clone, Copy)]
 pub struct HomeStatsState {
     pub cache: Signal<HomeStatsCache>,
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub struct DocsCache {
+    pub items: Vec<FsEntry>,
+    pub loaded: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct DocsCacheState {
+    pub cache: Signal<DocsCache>,
 }
 
 #[derive(Clone, Copy)]
@@ -194,6 +206,11 @@ pub fn App() -> Element {
     let home_stats_cache = use_signal(HomeStatsCache::default);
     use_context_provider(|| HomeStatsState {
         cache: home_stats_cache,
+    });
+
+    let docs_cache = use_signal(DocsCache::default);
+    use_context_provider(|| DocsCacheState {
+        cache: docs_cache,
     });
 
     let api = use_api_client();

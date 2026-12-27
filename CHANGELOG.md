@@ -2,6 +2,11 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.21]
+- **Documents Cache**: Added global `DocsCacheState` context (like `HomeStatsCache`) so leaving **Documents** → Home preserves the scanned list in memory; reopening **Documents** displays cached items instantly with silent background refresh (spinner only on first load or manual Refresh).
+- **CSV / TSV Inline Preview**: Added pure-Rust delimited parser and sticky-header scrollable table preview in `FsQuickLook` (first 200 rows / 256 KB) instead of falling through to Download.
+- **Office Open With (Android)**: Added `open_external_file` native handler in `MainActivity.kt` + `<external-path>` in `file_paths.xml`, and wired an **"Open with app"** button in `FsQuickLook` for `.doc/.docx/.xls/.xlsx/.ppt/.pptx/.odt/.ods/.odp/.rtf/.csv/.tsv` via `FileProvider` + `Intent.ACTION_VIEW` chooser.
+
 ## [v0.9.20]
 - **Jobs Icon**: Replaced the duplicate `Layers` icon on File Manager **Jobs** with a distinct minimal calendar + clock stroke icon (`IconKind::Jobs`), keeping `Layers` for the Flux theme.
 - **Editorial About Section**: Rewrote the About card in plain English (BT-style) across Settings and Tutorial, removing buzzword copy while preserving the version badge, Check for Updates action, and AGPL-3.0 / GitHub links.

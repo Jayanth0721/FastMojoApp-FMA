@@ -186,6 +186,7 @@ pub fn Files() -> Element {
     let api = use_api_client();
     let mut toast = use_toast();
     let mut handoff = use_context::<crate::app::HandoffState>();
+    let mut docs_cache = use_context::<crate::app::DocsCacheState>();
 
     let mut state = use_signal(ExplorerState::default);
     let mut ui = use_signal(UiState::default);
@@ -193,7 +194,7 @@ pub fn Files() -> Element {
     let mut initialized = use_signal(|| false);
     let mut docs_view_open = use_signal(|| false);
     let mut docs_loading = use_signal(|| false);
-    let mut docs_items = use_signal(Vec::<FsEntry>::new);
+    let mut docs_items = use_signal(move || docs_cache.cache.read().items.clone());
     let mut docs_error = use_signal(|| None::<String>);
     let mut docs_ext_filter = use_signal(|| "all".to_string());
     let mut docs_search_open = use_signal(|| false);
@@ -216,11 +217,19 @@ pub fn Files() -> Element {
             let api_c = api_handoff_fs.clone();
             if trimmed.eq_ignore_ascii_case("type:document") {
                 docs_view_open.set(true);
-                docs_loading.set(true);
+                let cached_ready = docs_cache.cache.read().loaded;
+                if cached_ready {
+                    let cached_items = docs_cache.cache.read().items.clone();
+                    docs_items.set(cached_items);
+                    docs_loading.set(false);
+                } else {
+                    docs_loading.set(true);
+                }
                 docs_error.set(None);
                 docs_ext_filter.set("all".to_string());
                 docs_search_q.set(String::new());
                 docs_search_open.set(false);
+                let mut docs_cache_c = docs_cache;
                 spawn(async move {
                     let scan_root = match api_c.fs_roots().await {
                         Ok(r) => r
@@ -239,12 +248,18 @@ pub fn Files() -> Element {
                             let mut entries = r.entries;
                             entries.retain(|e| !e.is_dir);
                             entries.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
-                            docs_items.set(entries);
+                            docs_items.set(entries.clone());
+                            docs_cache_c.cache.set(crate::app::DocsCache {
+                                items: entries,
+                                loaded: true,
+                            });
                             docs_error.set(None);
                         }
                         Err(err) => {
-                            docs_items.set(Vec::new());
-                            docs_error.set(Some(err));
+                            if !cached_ready {
+                                docs_items.set(Vec::new());
+                                docs_error.set(Some(err));
+                            }
                         }
                     }
                     docs_loading.set(false);
@@ -3407,6 +3422,7 @@ pub fn Files() -> Element {
                                                     onclick: move |_| {
                                                         docs_more_menu_open.set(false);
                                                         let api_c = api_docs_refresh.clone();
+                                                        let mut docs_cache_c = docs_cache;
                                                         docs_loading.set(true);
                                                         docs_error.set(None);
                                                         spawn(async move {
@@ -3426,7 +3442,12 @@ pub fn Files() -> Element {
                                                                 Ok(r) => {
                                                                     let mut entries = r.entries;
                                                                     entries.retain(|e| !e.is_dir);
-                                                                    docs_items.set(entries);
+                                                                    entries.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
+                                                                    docs_items.set(entries.clone());
+                                                                    docs_cache_c.cache.set(crate::app::DocsCache {
+                                                                        items: entries,
+                                                                        loaded: true,
+                                                                    });
                                                                 }
                                                                 Err(err) => docs_error.set(Some(err)),
                                                             }

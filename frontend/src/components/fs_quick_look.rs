@@ -45,6 +45,60 @@ fn format_modified(ms: u64) -> String {
     format!("{year:04}-{mo:02}-{d:02} {h:02}:{m:02}")
 }
 
+fn office_mime(ext: &str) -> &'static str {
+    match ext {
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "odt" => "application/vnd.oasis.opendocument.text",
+        "ods" => "application/vnd.oasis.opendocument.spreadsheet",
+        "odp" => "application/vnd.oasis.opendocument.presentation",
+        "rtf" => "application/rtf",
+        "csv" => "text/csv",
+        "tsv" => "text/tab-separated-values",
+        _ => "*/*",
+    }
+}
+
+fn parse_delimited_rows(content: &str, delim: char, max_rows: usize) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for line in content.lines().take(max_rows) {
+        let mut row = Vec::new();
+        let mut cur = String::new();
+        let mut in_quotes = false;
+        let mut chars = line.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '"' {
+                if in_quotes && chars.peek() == Some(&'"') {
+                    cur.push('"');
+                    chars.next();
+                } else {
+                    in_quotes = !in_quotes;
+                }
+            } else if ch == delim && !in_quotes {
+                row.push(cur.trim().to_string());
+                cur.clear();
+            } else {
+                cur.push(ch);
+            }
+        }
+        row.push(cur.trim().to_string());
+        rows.push(row);
+    }
+    rows
+}
+
+fn open_external_native_js(path: &str, mime: &str) -> String {
+    let path_json = serde_json::to_string(path).unwrap_or_else(|_| "\"\"".to_string());
+    let mime_json = serde_json::to_string(mime).unwrap_or_else(|_| "\"*/*\"".to_string());
+    format!(
+        "if (window.FastMojoNative && typeof window.FastMojoNative.postMessage === 'function') {{ window.FastMojoNative.postMessage(JSON.stringify({{ type: 'open_external_file', path: {path_json}, mime: {mime_json} }})); }}"
+    )
+}
+
 fn kind_icon(kind: &str, is_dir: bool) -> IconKind {
     if is_dir {
         return IconKind::Folder;
@@ -86,12 +140,20 @@ pub fn FsQuickLook(
     let is_pdf = kind == "pdf";
     let ext = entry.ext.to_lowercase();
     let is_markdown = ext == "md" || ext == "markdown";
+    let is_csv = ext == "csv" || ext == "tsv";
+    let is_office = matches!(
+        ext.as_str(),
+        "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "ods" | "odp" | "rtf"
+    );
+    let csv_delim = if ext == "tsv" { '\t' } else { ',' };
+    let ext_mime = office_mime(&ext).to_string();
     let raw_url = api.fs_raw_url(&entry.path);
 
     let api_effect = api.clone();
     let effect_name = entry.name.clone();
     let effect_path = entry.path.clone();
     let effect_kind = entry.kind.clone();
+    let effect_is_csv = is_csv;
 
     use_effect(move || {
         let path = effect_path.clone();
@@ -108,7 +170,7 @@ pub fn FsQuickLook(
         error.set(None);
         loading.set(false);
 
-        if kind == "text" {
+        if kind == "text" || effect_is_csv {
             loading.set(true);
             let api = api_effect.clone();
             spawn(async move {
@@ -190,6 +252,10 @@ pub fn FsQuickLook(
     let entry_for_media = entry.clone();
     let entry_for_folder = entry.clone();
     let entry_for_folder_footer = entry.clone();
+    let path_for_ext_body = entry.path.clone();
+    let path_for_ext_footer = entry.path.clone();
+    let mime_for_ext_body = ext_mime.clone();
+    let mime_for_ext_footer = ext_mime.clone();
     let api_media = api.clone();
 
     let pdf_img_now = pdf_img.read().clone();
@@ -388,6 +454,74 @@ pub fn FsQuickLook(
                             Icon { kind: IconKind::Alert, size: 24 }
                             p { "{err}" }
                         }
+                    } else if is_csv {
+                        if let Some(res) = text_res() {
+                            if res.binary {
+                                div { class: "fs-quicklook-folder",
+                                    Icon { kind: IconKind::File, size: 40 }
+                                    p { "Binary file - no table preview available." }
+                                }
+                            } else {
+                                {
+                                    let rows = parse_delimited_rows(&res.content, csv_delim, 200);
+                                    let headers = rows.first().cloned().unwrap_or_default();
+                                    let body_rows = if rows.len() > 1 { rows[1..].to_vec() } else { Vec::new() };
+                                    rsx! {
+                                        div { class: "fs-quicklook-text-wrap fs-quicklook-csv-wrap",
+                                            if res.truncated {
+                                                div { class: "fs-quicklook-truncated", "Preview truncated to the first 256 KB / 200 rows." }
+                                            }
+                                            table { class: "fs-quicklook-csv-table",
+                                                if !headers.is_empty() {
+                                                    thead {
+                                                        tr {
+                                                            for (ci, h) in headers.iter().enumerate() {
+                                                                th { key: "csvh-{ci}", "{h}" }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                tbody {
+                                                    for (ri, row) in body_rows.iter().enumerate() {
+                                                        tr { key: "csvr-{ri}",
+                                                            for (ci, cell) in row.iter().enumerate() {
+                                                                td { key: "csvc-{ri}-{ci}", "{cell}" }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if is_office {
+                        div { class: "fs-quicklook-folder",
+                            Icon { kind: IconKind::File, size: 48 }
+                            p { "Open this document in your installed Office / viewer app." }
+                            div { style: "display: flex; gap: 10px; flex-wrap: wrap; justify-content: center;",
+                                button {
+                                    class: "btn-primary",
+                                    r#type: "button",
+                                    onclick: move |_| {
+                                        let js = open_external_native_js(&path_for_ext_body, &mime_for_ext_body);
+                                        spawn(async move {
+                                            let _ = document::eval(&js).await;
+                                        });
+                                    },
+                                    Icon { kind: IconKind::Share, size: 16 }
+                                    span { "Open with app" }
+                                }
+                                a {
+                                    class: "btn-secondary",
+                                    href: "{raw_url}",
+                                    download: "{entry.name}",
+                                    Icon { kind: IconKind::Download, size: 16 }
+                                    span { "Download" }
+                                }
+                            }
+                        }
                     } else {
                         match kind.as_str() {
                             "image" => rsx! {
@@ -508,6 +642,20 @@ pub fn FsQuickLook(
                                     on_open.call(entry_for_folder_footer.clone());
                                 },
                                 "Open folder"
+                            }
+                        }
+                        if is_office || is_csv {
+                            button {
+                                class: "btn-primary",
+                                r#type: "button",
+                                onclick: move |_| {
+                                    let js = open_external_native_js(&path_for_ext_footer, &mime_for_ext_footer);
+                                    spawn(async move {
+                                        let _ = document::eval(&js).await;
+                                    });
+                                },
+                                Icon { kind: IconKind::Share, size: 15 }
+                                span { "Open with app" }
                             }
                         }
                         a {

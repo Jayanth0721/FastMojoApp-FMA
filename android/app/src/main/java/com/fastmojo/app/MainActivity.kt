@@ -540,6 +540,13 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread { openLocalMediaInGoogleLens(itemId) }
                 }
             }
+            "open_external_file" -> {
+                val rawPath = msg.optString("path", "").trim()
+                val mime = msg.optString("mime", "").trim()
+                if (rawPath.isNotEmpty()) {
+                    runOnUiThread { openFileInExternalApp(rawPath, mime) }
+                }
+            }
             "native_player_open" -> {
                 val url = msg.optString("url", "").trim()
                 val posMs = (msg.optDouble("positionSec", 0.0) * 1000.0).toLong().coerceAtLeast(0L)
@@ -1080,6 +1087,46 @@ class MainActivity : AppCompatActivity() {
             else -> "audio/*"
         }
         return uri to mime
+    }
+
+    private fun openFileInExternalApp(rawPath: String, requestedMime: String) {
+        val file = java.io.File(rawPath)
+        if (!file.exists() || !file.isFile) {
+            Toast.makeText(this, "File not found on device", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val uri = runCatching {
+            androidx.core.content.FileProvider.getUriForFile(
+                this,
+                "${packageName}.fileprovider",
+                file
+            )
+        }.getOrElse {
+            Toast.makeText(this, "Cannot share this file location", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val ext = file.extension.lowercase()
+        val resolvedMime = requestedMime.takeIf { it.isNotBlank() }
+            ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            ?: when (ext) {
+                "doc" -> "application/msword"
+                "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                "xls" -> "application/vnd.ms-excel"
+                "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                "ppt" -> "application/vnd.ms-powerpoint"
+                "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                "csv" -> "text/csv"
+                else -> "*/*"
+            }
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, resolvedMime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            startActivity(Intent.createChooser(viewIntent, "Open with"))
+        }.onFailure {
+            Toast.makeText(this, "No app installed to open .$ext files", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun shareLocalMediaItem(itemId: String) {

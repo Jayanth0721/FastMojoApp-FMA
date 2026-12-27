@@ -13741,6 +13741,34 @@ video.player-video::-webkit-media-text-track-container {
   box-sizing: border-box;
 }
 
+.fs-quicklook-csv-wrap {
+  padding: 0;
+}
+
+.fs-quicklook-csv-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+  color: var(--text-primary);
+}
+
+.fs-quicklook-csv-table th,
+.fs-quicklook-csv-table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  border-right: 1px solid var(--border-subtle);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.fs-quicklook-csv-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg-elevated, var(--bg-surface));
+  font-weight: 600;
+}
+
 .fs-quicklook-truncated {
   margin-bottom: 10px;
   padding: 6px 10px;
