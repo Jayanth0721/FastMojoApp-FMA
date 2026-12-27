@@ -44,6 +44,7 @@ pub fn AppShell() -> Element {
     let mut palette_active = use_signal(|| 0usize);
     let mut search_seq = use_signal(|| 0u32);
     let mut vault_hits = use_signal(Vec::<VaultSearchHit>::new);
+    let mut file_hits = use_signal(Vec::<crate::api::types::FsEntry>::new);
     let current_route = use_route::<Route>();
     let nav = use_navigator();
     let theme_mode = theme.mode.read().clone();
@@ -99,6 +100,7 @@ pub fn AppShell() -> Element {
                     palette_active.set(0);
                     search_seq.set(search_seq().wrapping_add(1));
                     vault_hits.set(Vec::new());
+                    file_hits.set(Vec::new());
                     palette_open.set(will_open);
                     if !will_open {
                         let _ = document::eval(
@@ -542,6 +544,7 @@ pub fn AppShell() -> Element {
                                 palette_active.set(0);
                                 search_seq.set(search_seq().wrapping_add(1));
                                 vault_hits.set(Vec::new());
+                                file_hits.set(Vec::new());
                                 palette_open.set(true);
                             },
                             Icon { kind: IconKind::Search, size: 16 }
@@ -581,6 +584,7 @@ pub fn AppShell() -> Element {
                         Theme,
                         Refresh,
                         Vault(String),
+                        File(String),
                     }
                     struct PaletteItem {
                         id: String,
@@ -621,6 +625,26 @@ pub fn AppShell() -> Element {
                             hint: hit.snippet,
                             icon: IconKind::Vault,
                             action: PaletteAction::Vault(hit.path),
+                        });
+                    }
+                    for entry in file_hits.read().iter().cloned() {
+                        let ic = if entry.is_dir {
+                            IconKind::Folder
+                        } else if entry.kind == "video" {
+                            IconKind::Media
+                        } else if entry.kind == "audio" {
+                            IconKind::Music
+                        } else if entry.kind == "image" {
+                            IconKind::Image
+                        } else {
+                            IconKind::File
+                        };
+                        items.push(PaletteItem {
+                            id: format!("cmd-opt-{}", items.len()),
+                            label: entry.name.clone(),
+                            hint: entry.path.clone(),
+                            icon: ic,
+                            action: PaletteAction::File(entry.name),
                         });
                     }
 
@@ -691,14 +715,26 @@ pub fn AppShell() -> Element {
                                                 let trimmed = val.trim().to_string();
                                                 if trimmed.len() < 2 {
                                                     vault_hits.set(Vec::new());
+                                                    file_hits.set(Vec::new());
                                                 } else {
-                                                    let api = api.clone();
+                                                    let api_v = api.clone();
+                                                    let trimmed_v = trimmed.clone();
                                                     spawn(async move {
-                                                        let res = api.search_vault(&trimmed).await;
+                                                        let res = api_v.search_vault(&trimmed_v).await;
                                                         if *search_seq.peek() == seq {
                                                             match res {
                                                                 Ok(hits) => vault_hits.set(hits),
                                                                 Err(_) => vault_hits.set(Vec::new()),
+                                                            }
+                                                        }
+                                                    });
+                                                    let api_f = api.clone();
+                                                    spawn(async move {
+                                                        let res = api_f.fs_search(&trimmed, None, 12, false).await;
+                                                        if *search_seq.peek() == seq {
+                                                            match res {
+                                                                Ok(r) => file_hits.set(r.entries),
+                                                                Err(_) => file_hits.set(Vec::new()),
                                                             }
                                                         }
                                                     });
@@ -754,6 +790,13 @@ pub fn AppShell() -> Element {
                                                                 }
                                                                 nav_enter.push(Route::Vault {});
                                                             }
+                                                            PaletteAction::File(file_q) => {
+                                                                {
+                                                                    let mut pw = handoff_c.pending.write();
+                                                                    pw.fs_search_query = Some(file_q);
+                                                                }
+                                                                nav_enter.push(Route::Files {});
+                                                            }
                                                         }
                                                         palette_open.set(false);
                                                     }
@@ -780,6 +823,7 @@ pub fn AppShell() -> Element {
                                                 palette_active.set(0);
                                                 search_seq.set(search_seq().wrapping_add(1));
                                                 vault_hits.set(Vec::new());
+                                                file_hits.set(Vec::new());
                                                 let _ = document::eval(
                                                     "var inp = document.getElementById('cmd-palette-input'); if (inp) inp.focus();",
                                                 );
@@ -855,6 +899,13 @@ pub fn AppShell() -> Element {
                                                                     pw.vault_open_path = Some(target_path);
                                                                 }
                                                                 nav_c.push(Route::Vault {});
+                                                            }
+                                                            PaletteAction::File(file_q) => {
+                                                                {
+                                                                    let mut pw = handoff_c.pending.write();
+                                                                    pw.fs_search_query = Some(file_q);
+                                                                }
+                                                                nav_c.push(Route::Files {});
                                                             }
                                                         }
                                                         palette_open.set(false);

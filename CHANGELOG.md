@@ -2,6 +2,9 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.31]
+- **Unified Global Search (`Ctrl+K` / Search Bar)**: Extended the Command Palette in `shell.rs` to search **device files & documents** (`fs_search`, 12 hits) in parallel with **Vault notes** and **Commands**, opening matched files straight inside File Manager.
+
 ## [v0.9.30]
 - **Binary PDF Page Route**: Replaced `fs_fetch_bytes` + 25× multipart base64 PDF upload/render loop in `FsQuickLook` with lazy binary `GET /api/fs/pdf-info` and `GET /api/fs/pdf-page?path=...&page=N&scale=1.5` (`image/png`, `Cache-Control: private, max-age=300`) across Android Rust `core-rs` (PDFium) and desktop Python (`fitz`).
 - **Modular Split (Phase 1)**: Extracted 279 lines of pure formatting, sorting, and preference helpers from `frontend/src/pages/media.rs` into `frontend/src/pages/media_helpers.rs`.
