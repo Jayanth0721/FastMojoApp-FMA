@@ -2208,7 +2208,7 @@ pub fn Media() -> Element {
                                                                                     r#type: "button",
                                                                                     title: "{display_name}",
                                                                                     onclick: move |_| {
-                                                                                        if is_img || is_vid {
+                                                                                        if is_img {
                                                                                             let src = if is_folder_active {
                                                                                                 local_folder_items.read().clone()
                                                                                             } else {
@@ -2315,6 +2315,11 @@ pub fn Media() -> Element {
                                                                 };
                                                                 let date_txt = item.modified.map(format_epoch_date);
                                                                 let is_aud = item.category.eq_ignore_ascii_case("audio");
+                                                                let is_img_l = item.category.eq_ignore_ascii_case("image")
+                                                                    || matches!(
+                                                                        item.name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str(),
+                                                                        "jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "heif" | "bmp" | "avif"
+                                                                    );
                                                                 let click_id_l = item.id.clone();
                                                                 let is_folder_active_l = active_f.is_some();
                                                                 let cat_f_click_l = lf_category_filter().clone();
@@ -2324,7 +2329,7 @@ pub fn Media() -> Element {
                                                                         class: "lf-folder-row",
                                                                         r#type: "button",
                                                                         onclick: move |_| {
-                                                                            if !is_aud {
+                                                                            if is_img_l {
                                                                                 let src = if is_folder_active_l {
                                                                                     local_folder_items.read().clone()
                                                                                 } else {

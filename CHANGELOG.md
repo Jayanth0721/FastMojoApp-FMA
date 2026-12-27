@@ -2,6 +2,9 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.25]
+- **Video Player UI Fix**: Fixed Gallery Grid and List tap handlers in `media.rs` so tapping any **video** opens the full custom **`MediaPlayerModal`** (ExoPlayer, tracks, subtitles, gestures, lock, aspect ratio, speed, night mode) instead of the bare photo Lightbox `<video controls>`. Photos and GIFs remain in the swipeable Gallery Lightbox.
+
 ## [v0.9.24]
 - **Sub-Feature Fullscreen Workspace**: Automatically hides/collapses the sidebar menu bar and hamburger toggle inside sub-features (`Media`, `Files`, `Convert`, `Vault`, `Settings`, `Guide`, `Roadmap`), keeping the `←` Back button pinned straight to **Home**.
 - **Continuous PDF Scroll**: Upgraded in-app PDF reader to stream pages vertically (page 1 instant, pages `2..=25` in background with generation guard + **Load more pages** button for larger PDFs).
