@@ -7,11 +7,9 @@ use std::io::Read;
 use std::path::Path;
 
 use axum::extract::Query;
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use base64::engine::general_purpose::STANDARD as BASE64_STD;
-use base64::Engine;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use serde::{Deserialize, Serialize};
@@ -33,6 +31,39 @@ const MAX_PPTX_SLIDES: usize = 120;
 #[derive(Debug, Deserialize)]
 pub struct FsOfficeQuery {
     pub path: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FsOfficeMediaQuery {
+    pub path: String,
+    pub entry: String,
+}
+
+fn pct_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 16);
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push_str(&format!("{b:02X}"));
+        }
+    }
+    out
+}
+
+fn office_media_url(raw_path: &str, entry_name: &str) -> String {
+    format!(
+        "/api/fs/office-media?path={}&entry={}",
+        pct_encode(raw_path),
+        pct_encode(entry_name)
+    )
+}
+
+fn is_safe_office_media_entry(entry: &str) -> bool {
+    !entry.contains("..")
+        && (entry.starts_with("word/media/") || entry.starts_with("ppt/media/"))
+        && image_mime_for_path(entry).is_some()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -107,18 +138,14 @@ fn resolve_zip_rel_path(base_dir: &str, target: &str) -> String {
     parts.join("/")
 }
 
-fn read_zip_image_data_url(archive: &mut ZipArchive<File>, entry_name: &str) -> Option<String> {
-    let mime = image_mime_for_path(entry_name)?;
-    let entry = archive.by_name(entry_name).ok()?;
-    if entry.size() > MAX_IMAGE_BYTES || entry.size() == 0 {
-        return None;
+fn has_valid_zip_image(archive: &mut ZipArchive<File>, entry_name: &str) -> bool {
+    if !is_safe_office_media_entry(entry_name) {
+        return false;
     }
-    let mut buf = Vec::new();
-    entry.take(MAX_IMAGE_BYTES).read_to_end(&mut buf).ok()?;
-    if buf.is_empty() {
-        return None;
-    }
-    Some(format!("data:{mime};base64,{}", BASE64_STD.encode(&buf)))
+    archive
+        .by_name(entry_name)
+        .map(|e| e.size() > 0 && e.size() <= MAX_IMAGE_BYTES)
+        .unwrap_or(false)
 }
 
 /// Parses an OOXML `.rels` file and returns `(media_paths, external_links)`.
@@ -192,7 +219,7 @@ fn parse_rels(
     (media_paths, links)
 }
 
-fn parse_docx(path: &Path) -> Result<OfficePreviewResponse, (StatusCode, String)> {
+fn parse_docx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (StatusCode, String)> {
     let file = File::open(path).map_err(|e| (StatusCode::NOT_FOUND, format!("Cannot open file: {e}")))?;
     let mut archive = ZipArchive::new(file)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("Not a valid DOCX archive: {e}")))?;
@@ -327,7 +354,8 @@ fn parse_docx(path: &Path) -> Result<OfficePreviewResponse, (StatusCode, String)
     }
     let images: Vec<String> = media_paths
         .iter()
-        .filter_map(|p| read_zip_image_data_url(&mut archive, p))
+        .filter(|p| has_valid_zip_image(&mut archive, p))
+        .map(|p| office_media_url(raw_path, p))
         .collect();
 
     Ok(OfficePreviewResponse {
@@ -581,7 +609,7 @@ fn parse_xlsx(path: &Path) -> Result<OfficePreviewResponse, (StatusCode, String)
     })
 }
 
-fn parse_pptx(path: &Path) -> Result<OfficePreviewResponse, (StatusCode, String)> {
+fn parse_pptx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (StatusCode, String)> {
     let file = File::open(path).map_err(|e| (StatusCode::NOT_FOUND, format!("Cannot open file: {e}")))?;
     let mut archive = ZipArchive::new(file)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("Not a valid PPTX archive: {e}")))?;
@@ -665,7 +693,8 @@ fn parse_pptx(path: &Path) -> Result<OfficePreviewResponse, (StatusCode, String)
         );
         let images: Vec<String> = media_paths
             .iter()
-            .filter_map(|p| read_zip_image_data_url(&mut archive, p))
+            .filter(|p| has_valid_zip_image(&mut archive, p))
+            .map(|p| office_media_url(raw_path, p))
             .collect();
 
         sections.push(OfficePreviewSection {
@@ -686,6 +715,7 @@ fn parse_pptx(path: &Path) -> Result<OfficePreviewResponse, (StatusCode, String)
 
 /// `GET /api/fs/office-preview?path=...`: extracts structured preview for DOCX/XLSX/PPTX.
 pub async fn fs_office_preview(Query(q): Query<FsOfficeQuery>) -> Response {
+    let raw_path = q.path.clone();
     let path = match validate_fs_path(&q.path) {
         Ok(p) => p,
         Err(st) => return json_error(st, "Invalid path"),
@@ -696,9 +726,9 @@ pub async fn fs_office_preview(Query(q): Query<FsOfficeQuery>) -> Response {
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
     let res = tokio::task::spawn_blocking(move || match ext.as_str() {
-        "docx" => parse_docx(&path),
+        "docx" => parse_docx(&path, &raw_path),
         "xlsx" => parse_xlsx(&path),
-        "pptx" => parse_pptx(&path),
+        "pptx" => parse_pptx(&path, &raw_path),
         _ => Err((
             StatusCode::BAD_REQUEST,
             "Only .docx, .xlsx, and .pptx are supported for inline preview".to_string(),
@@ -710,5 +740,51 @@ pub async fn fs_office_preview(Query(q): Query<FsOfficeQuery>) -> Response {
         Ok(Ok(payload)) => Json(payload).into_response(),
         Ok(Err((st, msg))) => json_error(st, &msg),
         Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Office preview worker failed"),
+    }
+}
+
+/// `GET /api/fs/office-media?path=...&entry=...`: serves one embedded image from DOCX/PPTX as binary.
+pub async fn fs_office_media(Query(q): Query<FsOfficeMediaQuery>) -> Response {
+    if !is_safe_office_media_entry(&q.entry) {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid media entry");
+    }
+    let path = match validate_fs_path(&q.path) {
+        Ok(p) => p,
+        Err(st) => return json_error(st, "Invalid path"),
+    };
+    let entry_name = q.entry;
+    let res = tokio::task::spawn_blocking(move || -> Result<(&'static str, Vec<u8>), (StatusCode, String)> {
+        let mime = image_mime_for_path(&entry_name)
+            .ok_or_else(|| (StatusCode::BAD_REQUEST, "Unsupported image type".to_string()))?;
+        let file = File::open(&path)
+            .map_err(|e| (StatusCode::NOT_FOUND, format!("Cannot open file: {e}")))?;
+        let mut archive = ZipArchive::new(file)
+            .map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid Office archive: {e}")))?;
+        let entry = archive
+            .by_name(&entry_name)
+            .map_err(|_| (StatusCode::NOT_FOUND, "Embedded image not found".to_string()))?;
+        if entry.size() == 0 || entry.size() > MAX_IMAGE_BYTES {
+            return Err((StatusCode::PAYLOAD_TOO_LARGE, "Embedded image exceeds size cap".to_string()));
+        }
+        let mut buf = Vec::new();
+        entry
+            .take(MAX_IMAGE_BYTES)
+            .read_to_end(&mut buf)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed reading image: {e}")))?;
+        Ok((mime, buf))
+    })
+    .await;
+
+    match res {
+        Ok(Ok((mime, bytes))) => (
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::CACHE_CONTROL, "private, max-age=300"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Ok(Err((st, msg))) => json_error(st, &msg),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Office media worker failed"),
     }
 }

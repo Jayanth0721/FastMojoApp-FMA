@@ -2,6 +2,11 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.27]
+- **Gallery Pagination (10k+ Photos)**: Capped initial Gallery render to **200 tiles** with a **Show more (`shown / total`)** button (+200 per tap) in `media.rs`, cutting DOM load & RAM on large photo libraries while keeping full Lightbox swipe order.
+- **Cached Binary Office Media Route**: Replaced inline base64 JSON image blobs for DOCX/PPTX with lazy binary `GET /api/fs/office-media?path=...&entry=...` (`Cache-Control: private, max-age=300`, `word/media/*` & `ppt/media/*`, 2 MB cap) in both Android Rust `core-rs` and desktop Python.
+- **Roadmap**: Added `ROADMAP.md` tracking PM, CTO, and CEO goals on the `v0.9.x` → `v1.0.0` release train.
+
 ## [v0.9.26]
 - **Mobile File Manager Cleanup**: Collapsed all 8 stacked toolbar rows behind a circular **`⋮` Tools** button on mobile (`≤ 768px`, desktop untouched) so the folder/file list fills ~85% of the screen with taller 52px rows.
 - **Home Storage Manage → Drives Modal**: Replaced the Settings redirect on **Manage >** with an in-place **Drives & Storage** modal showing Internal Storage, SD Card, PC drives, and CasaOS with used/total bars and free space.

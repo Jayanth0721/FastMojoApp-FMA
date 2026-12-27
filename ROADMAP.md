@@ -1,0 +1,75 @@
+# FastMojoApp (FMA) — Product, Engineering & Growth Roadmap
+
+> **Current release line:** `v0.9.26` (`versionCode 32482`) — stay on `v0.9.x` until **Dioxus**, **FastAPI**, and the **latest LTS JDK** align cleanly for `v1.0.0`.
+
+## North Star Pitch
+**"Your offline files, media, and PDF studio — one app, zero cloud, zero ads."**
+
+Lead with the 3 daily jobs FastMojoApp replaces:
+1. **Files** — browse device storage, SD card, PC drives, and CasaOS fast.
+2. **Gallery & Player** — view photos/GIFs and play local video/audio with full controls.
+3. **Documents & Studio** — read PDF/DOCX/XLSX/PPTX/CSV, convert, sign, and OCR offline.
+
+---
+
+## Recommended Execution Order (Highest Impact First)
+
+1. **`v0.9.27` — Performance & Smoothness** *(CTO)*
+   - Virtualize / paginate 10k+ photo Gallery grids (avoid mounting all DOM nodes at once).
+   - Replace base64 JSON image blobs for Office/PDF with cached binary HTTP routes (`/api/fs/office-media/...`).
+2. **`v0.9.28` — Desktop File Manager & Unified Viewer Polish** *(PM)*
+   - Simplify desktop File Manager: single clickable breadcrumb (no duplicate `Go` box) + contextual selection bar (hide disabled buttons until 1+ item selected).
+   - Unify header, `⋮` menu, gestures, and dark/light tokens across Gallery, Video Player, Documents, and Reader.
+3. **`v0.9.29` — Modularity & Diagnostics** *(CTO)*
+   - Split monoliths safely: `frontend/src/pages/media.rs` (~9.4k lines), `files.rs` (~3.6k lines), `frontend/assets/app.css` (~18k lines).
+   - Add local-only **Diagnostics Log** inside Settings (last 200 errors, MediaStore counts, thumbnail cache hit rate).
+   - Add CI mobile + desktop layout smoke check (Home, Gallery tap, Video modal, Documents, overflow check).
+4. **`v0.9.30` — Discovery, Docs & Community** *(CEO)*
+   - Add `CONTRIBUTING.md`, issue templates, `good first issue` labels, and clean mobile/desktop screenshots/GIF in `README.md`.
+   - Prepare listings for **Obtainium**, **F-Droid**, and **Winget**.
+5. **`v1.0.0` Gate** *(All 3 Roles)*
+   - Align with target **Dioxus + FastAPI + latest LTS JDK** versions.
+   - Zero known layout overflows on mobile (360px–430px) & desktop (1280px–1920px).
+   - In-place APK update verified across consecutive signed releases (`fastmojo-release.jks`).
+   - Cold-start, Gallery scroll, and Document open meet smooth target feel.
+
+---
+
+## Goals by Role
+
+### 1. Product Manager (User Pain → Daily Habit)
+- [ ] Unify top bar, `⋮` menu, and gesture grammar across Photos, Videos, PDF, Office, and Files
+- [ ] 10-second onboarding: ask *All Files Access* once, scan cleanly, land directly on populated tiles (no `0` flash)
+- [ ] Desktop File Manager simplification: single breadcrumb + contextual action bar when items are selected
+- [ ] Single global search (`Ctrl+K` / Home bar) spanning filenames + PDF/DOCX text + Vault notes
+- [ ] Optional: higher-fidelity `.docx` preview (`docx-preview` or LibreOffice→PDF auto-detect on PC)
+
+### 2. CTO (Reliability, Speed, Maintainability)
+- [x] Paginate / virtualize Gallery grid for 10,000+ photos
+- [x] Switch Office/PDF preview images from inline base64 JSON to cached binary HTTP endpoints *(Office done in `v0.9.27`; PDF next)*
+- [ ] Split `frontend/src/pages/media.rs` into focused submodules (`gallery`, `player`, `local_browser`)
+- [ ] Split `frontend/assets/app.css` into scoped stylesheets (`base`, `home`, `files`, `media`, `reader`)
+- [ ] Add local-only Diagnostics Log view in Settings (last 200 errors, scan counts, cache stats)
+- [ ] Add automated CI layout/overflow smoke check before release tagging
+- [ ] Keep permanent Android release signing (`fastmojo-release.jks`) backed up safely outside git
+
+### 3. CEO (Positioning, Trust, Growth)
+- [ ] Keep messaging focused on the 3 core offline workflows (Files, Media, PDF/Convert)
+- [ ] Stay on `v0.9.x` stabilization/polish line until `v1.0.0` toolchain & quality gates are green
+- [ ] Publish `CONTRIBUTING.md` + `good first issue` labels to convert GitHub visitors into contributors
+- [ ] Refresh `README.md` with crisp mobile + desktop screenshots/GIF
+- [ ] Submit to **Obtainium**, **F-Droid**, and **Winget** after `v1.0.0`
+
+---
+
+## Already Shipped (Baseline @ `v0.9.26`)
+- [x] Permanent self-signed Android release keystore (`fastmojo-release.jks`) wired in GitHub Secrets
+- [x] Mobile File Manager 8-row toolbar collapsed behind `⋮` with larger 52px folder rows
+- [x] Home **Storage → Manage >** modal listing Internal Storage, SD Card, PC drives & CasaOS
+- [x] In-app Google-style reader for `.pdf`, `.docx`, `.xlsx`, `.pptx`, `.csv`, `.tsv`, `.md`, `.txt`
+- [x] Continuous vertical PDF scroll + DOCX Print Layout toggle + embedded images & links (`Option A`)
+- [x] Rich `⋮` menu (Find, Share, Go to page/slide, Copy text/path, Dark/Light reading mode, Print, Open with app, Download, Info)
+- [x] Portrait-locked Android app (rotation unlocked only during ExoPlayer video playback)
+- [x] Global `DocsCacheState` (instant reopen) + `HomeStatsCache`
+- [x] Desktop Video Gallery 16:10 cards + `/api/media/local-thumb/{item_id}`
+- [x] Sub-feature auto-hide sidebar with `←` Back returning straight to Home

@@ -353,7 +353,7 @@ pub fn Tutorial() -> Element {
                         }
                         div { class: "tutorial-card-title",
                             span { "ABOUT" }
-                            h3 { "FastMojoApp v0.9.26 · AGPL-3.0" }
+                            h3 { "FastMojoApp v0.9.27 · AGPL-3.0" }
                         }
                     }
                     div { class: "tutorial-card-body",

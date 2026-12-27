@@ -178,9 +178,9 @@ async def fs_text(request: Request, path: str, max_bytes: int = fs_manager.MAX_T
 
 
 def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
-    import base64
     import posixpath
     import re
+    import urllib.parse
     import zipfile
     import xml.etree.ElementTree as ET
     from pathlib import Path
@@ -189,6 +189,14 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
     if not p.is_file():
         raise HTTPException(status_code=404, detail="File not found")
     ext = p.suffix.lower().lstrip(".")
+
+    def media_url(entry_name: str) -> str:
+        return (
+            "/api/fs/office-media?path="
+            + urllib.parse.quote(raw_path, safe="")
+            + "&entry="
+            + urllib.parse.quote(entry_name, safe="")
+        )
 
     def local(tag: str) -> str:
         return tag.rsplit("}", 1)[-1] if "}" in tag else tag
@@ -229,9 +237,8 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                 if mime and resolved in zf.namelist():
                     try:
                         info = zf.getinfo(resolved)
-                        if 0 < info.file_size <= 2 * 1024 * 1024:
-                            b64 = base64.b64encode(zf.read(resolved)).decode("ascii")
-                            url = f"data:{mime};base64,{b64}"
+                        if 0 < info.file_size <= 2 * 1024 * 1024 and (resolved.startswith("word/media/") or resolved.startswith("ppt/media/")):
+                            url = media_url(resolved)
                             if url not in imgs:
                                 imgs.append(url)
                     except Exception:
@@ -300,7 +307,7 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                         try:
                             info = zf.getinfo(n)
                             if 0 < info.file_size <= 2 * 1024 * 1024:
-                                imgs.append(f"data:{mime};base64,{base64.b64encode(zf.read(n)).decode('ascii')}")
+                                imgs.append(media_url(n))
                         except Exception:
                             pass
             return {"kind": "docx", "sections": [{"title": "Document", "blocks": blocks, "rows": rows, "images": imgs, "links": links}], "truncated": truncated}
@@ -396,6 +403,40 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
 async def fs_office_preview(request: Request, path: str) -> dict[str, Any]:
     _require_local(request)
     return await _run_bounded(_extract_office_preview_sync, path)
+
+
+@router.get("/api/fs/office-media")
+async def fs_office_media(request: Request, path: str, entry: str) -> Response:
+    import zipfile
+    from pathlib import Path
+    from fastapi.responses import Response as FastResponse
+
+    _require_local(request)
+    if ".." in entry or not (entry.startswith("word/media/") or entry.startswith("ppt/media/")):
+        raise HTTPException(status_code=400, detail="Invalid media entry")
+    ext = entry.rsplit(".", 1)[-1].lower() if "." in entry else ""
+    mime = {
+        "png": "image/png",
+        "jpg": "image/jpeg",
+        "jpeg": "image/jpeg",
+        "gif": "image/gif",
+        "webp": "image/webp",
+        "bmp": "image/bmp",
+        "svg": "image/svg+xml",
+    }.get(ext)
+    if not mime:
+        raise HTTPException(status_code=400, detail="Unsupported image type")
+    p = Path(path).expanduser()
+    if not p.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    with zipfile.ZipFile(p, "r") as zf:
+        if entry not in zf.namelist():
+            raise HTTPException(status_code=404, detail="Embedded image not found")
+        info = zf.getinfo(entry)
+        if info.file_size <= 0 or info.file_size > 2 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Embedded image exceeds size cap")
+        data = zf.read(entry)
+    return FastResponse(content=data, media_type=mime, headers={"Cache-Control": "private, max-age=300"})
 
 
 # ---------------------------------------------------------------------------

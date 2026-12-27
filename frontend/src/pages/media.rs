@@ -206,6 +206,7 @@ pub fn Media() -> Element {
     let nav_lf = use_navigator();
     let mut gallery_viewer_items = use_signal(Vec::<LocalFolderItem>::new);
     let mut gallery_viewer_index = use_signal(|| None::<usize>);
+    let mut gallery_render_limit = use_signal(|| 200usize);
     let mut gallery_touch_start_x = use_signal(|| None::<f64>);
     let mut gallery_info_open = use_signal(|| false);
     let mut gallery_favorites = use_signal(Vec::<String>::new);
@@ -2143,8 +2144,11 @@ pub fn Media() -> Element {
                                                         .partial_cmp(&a.modified.unwrap_or(0.0))
                                                         .unwrap_or(std::cmp::Ordering::Equal)
                                                 });
+                                                let total_sorted_len = sorted_items.len();
+                                                let render_limit = gallery_render_limit();
+                                                let shown_count = total_sorted_len.min(render_limit);
                                                 let mut groups: Vec<(&'static str, Vec<crate::api::types::LocalFolderItem>)> = Vec::new();
-                                                for item in sorted_items {
+                                                for item in sorted_items.into_iter().take(render_limit) {
                                                     let b = match item.modified {
                                                         Some(ts) if ts > 0.0 && now_sec >= ts => {
                                                             let age_days = (now_sec - ts) / 86400.0;
@@ -2291,6 +2295,16 @@ pub fn Media() -> Element {
                                                                             }
                                                                         }
                                                                     }
+                                                                }
+                                                            }
+                                                        }
+                                                        if shown_count < total_sorted_len {
+                                                            div { style: "display: flex; justify-content: center; padding: 14px 8px 20px;",
+                                                                button {
+                                                                    class: "btn-secondary",
+                                                                    r#type: "button",
+                                                                    onclick: move |_| gallery_render_limit.set(gallery_render_limit() + 200),
+                                                                    "Show more ({shown_count} / {total_sorted_len})"
                                                                 }
                                                             }
                                                         }
