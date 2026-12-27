@@ -9,7 +9,9 @@
 
 > **Formerly `3in1.py` → `Streamlit_Page-3.1` → `FastMojoApp (FMA)`** (`FastMojoApp-FMA` on GitHub)
 
-A fast, offline-first desktop and web productivity suite uniting a **File & All-in-One PDF Workbench**, **Theatre Media & Windows-11-Style Photo Studio**, **Connected Knowledge Vault**, and **Home Server / NAS Sync** — built with **FastAPI (Python 3.12)**, **Dioxus 0.7 (Rust / WebAssembly)**, **Anime.js**, and **PyWebView**.
+**Your offline files, media, and PDF studio — one app, zero cloud, zero ads.**
+
+Browse device storage, SD card, PC drives, and CasaOS; view photos/GIFs and play local video/audio with full controls; and read PDF, DOCX, XLSX, PPTX, and CSV files, convert, sign, and OCR offline. Built with **Rust / Dioxus 0.7**, **FastAPI (Python 3.12)**, native **Android `core-rs` + PDFium**, and **FFmpeg**.
 
 ---
 
@@ -21,7 +23,8 @@ A fast, offline-first desktop and web productivity suite uniting a **File & All-
 | **Windows (Portable ZIP)** | [FastMojoApp-Windows-x64.zip](https://github.com/Jayanth0721/FastMojoApp-FMA/releases/latest/download/FastMojoApp-Windows-x64.zip) | Unzip → run `FastMojoApp.exe` |
 | **Windows Rust Core Beta (Installer / ZIP)** | [FastMojoApp-Setup-Rust-Beta.exe](https://github.com/Jayanth0721/FastMojoApp-FMA/releases/latest/download/FastMojoApp-Setup-Rust-Beta.exe) · [ZIP](https://github.com/Jayanth0721/FastMojoApp-FMA/releases/latest/download/FastMojoApp-Windows-x64-Rust-Beta.zip) | Native `core-rs` + `wry` shell (no Python runtime required) |
 | **Winget (Windows Package Manager)** | `winget install Jayanth0721.FastMojoApp` | Installs & upgrades directly from Windows Terminal / PowerShell |
-| **Android APK (`arm64-v8a`)** | [FastMojoApp-Android-arm64.apk](https://github.com/Jayanth0721/FastMojoApp-FMA/releases/latest/download/FastMojoApp-Android-arm64.apk) | Allow installs from browser/files → tap to install (100% offline Rust + PDFium) |
+| **Android APK (`arm64-v8a`)** | [FastMojoApp-Android-arm64.apk](https://github.com/Jayanth0721/FastMojoApp-FMA/releases/latest/download/FastMojoApp-Android-arm64.apk) | Allow installs from browser/files → tap to install (100% offline Rust + PDFium, signed with permanent release key) |
+| **Android Auto-Updates (Obtainium)** | `https://github.com/Jayanth0721/FastMojoApp-FMA` | Add repo URL in [Obtainium](https://github.com/ImranR98/Obtainium) for automatic in-place updates |
 | **All Releases** | [GitHub Releases](https://github.com/Jayanth0721/FastMojoApp-FMA/releases) | Browse older versions & release notes |
 | **Web / Home LAN Server** | FastAPI + Dioxus WASM | Run `launch_web.bat` (or `uv run uvicorn app:app --host 0.0.0.0 --port 8000`) |
 | **iOS / Other Mobile** | Responsive Web / LAN App | Open `http://<your-PC-IP>:8000` in mobile browser → **Add to Home Screen** |
