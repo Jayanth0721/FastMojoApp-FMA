@@ -2,6 +2,14 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.24]
+- **Sub-Feature Fullscreen Workspace**: Automatically hides/collapses the sidebar menu bar and hamburger toggle inside sub-features (`Media`, `Files`, `Convert`, `Vault`, `Settings`, `Guide`, `Roadmap`), keeping the `←` Back button pinned straight to **Home**.
+- **Continuous PDF Scroll**: Upgraded in-app PDF reader to stream pages vertically (page 1 instant, pages `2..=25` in background with generation guard + **Load more pages** button for larger PDFs).
+- **Always Full-Screen Document Reader**: Pinned `.gdoc-shell.is-fullscreen` via `position: fixed; inset: 0;` and removed the half-screen toggle from `⋮`.
+- **Upgraded `⋮` Document Menu**: Added native Android **Share** (`share_external_file` via `FileProvider`), **Go to page / slide** jump input, **Copy all text**, **Copy file path**, **Dark / Light reading mode**, and **Print**.
+- **PPTX Google Slides Fix**: Fixed squished slide cards (`flex: 0 0 auto; height: auto; min-height: 200px;`), moved `Slide N` pill out of text flow, added divider under titles, and raised cap `60 → 120` slides.
+- **Mobile Touch & Gesture Controls**: Showed Touch & Gesture Controls (Gallery, Documents, File Manager) on mobile (`≤ 768px`) instead of PC keyboard shortcuts, and prevented keycap wrapping (`white-space: nowrap;`).
+
 ## [v0.9.23]
 - **In-App Google-Style Document Reader**: Added full-screen Google Docs/Sheets/Slides/Drive-style viewer for `.pdf`, `.docx`, `.xlsx`, `.pptx`, `.csv`, `.tsv`, `.md`, and `.txt` with color-coded header badge, inline Find bar, and frosted `⋮` 3-dots menu (Find in file, Zoom, Open with app, Download, File details, Fullscreen). Backed by zero-new-dependency `GET /api/fs/office-preview` in both Android Rust `core-rs` (`zip` + `quick-xml`) and desktop Python (`zipfile` + `ElementTree`).
 - **Mobile & Desktop Layout Fix**: Scoped the `v0.9.22` stacking-context rule strictly to `.app-shell > .workspace-shell` (fixing broken `position: fixed` on mobile `.sidebar` drawer, Setup Wizard, desktop `.toast-viewport`, and full-width PDF Workbench). Scoped mobile `.welcome-hero` breakout margins cleanly.

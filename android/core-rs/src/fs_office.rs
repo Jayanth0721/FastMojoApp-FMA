@@ -21,7 +21,7 @@ const MAX_DOCX_BLOCKS: usize = 600;
 const MAX_XLSX_SHEETS: usize = 10;
 const MAX_XLSX_ROWS: usize = 200;
 const MAX_XLSX_COLS: usize = 40;
-const MAX_PPTX_SLIDES: usize = 60;
+const MAX_PPTX_SLIDES: usize = 120;
 
 #[derive(Debug, Deserialize)]
 pub struct FsOfficeQuery {

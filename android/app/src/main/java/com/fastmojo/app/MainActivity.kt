@@ -547,6 +547,13 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread { openFileInExternalApp(rawPath, mime) }
                 }
             }
+            "share_external_file" -> {
+                val rawPath = msg.optString("path", "").trim()
+                val mime = msg.optString("mime", "").trim()
+                if (rawPath.isNotEmpty()) {
+                    runOnUiThread { shareFileInExternalApp(rawPath, mime) }
+                }
+            }
             "native_player_open" -> {
                 val url = msg.optString("url", "").trim()
                 val posMs = (msg.optDouble("positionSec", 0.0) * 1000.0).toLong().coerceAtLeast(0L)
@@ -1087,6 +1094,51 @@ class MainActivity : AppCompatActivity() {
             else -> "audio/*"
         }
         return uri to mime
+    }
+
+    private fun resolveExternalMime(file: java.io.File, requestedMime: String): String {
+        val ext = file.extension.lowercase()
+        return requestedMime.takeIf { it.isNotBlank() }
+            ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            ?: when (ext) {
+                "pdf" -> "application/pdf"
+                "doc" -> "application/msword"
+                "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                "xls" -> "application/vnd.ms-excel"
+                "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                "ppt" -> "application/vnd.ms-powerpoint"
+                "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                "csv" -> "text/csv"
+                else -> "*/*"
+            }
+    }
+
+    private fun shareFileInExternalApp(rawPath: String, requestedMime: String) {
+        val file = java.io.File(rawPath)
+        if (!file.exists() || !file.isFile) {
+            Toast.makeText(this, "File not found on device", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val uri = runCatching {
+            androidx.core.content.FileProvider.getUriForFile(
+                this,
+                "${packageName}.fileprovider",
+                file
+            )
+        }.getOrElse {
+            Toast.makeText(this, "Cannot share this file location", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = resolveExternalMime(file, requestedMime)
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching {
+            startActivity(Intent.createChooser(sendIntent, "Share via"))
+        }.onFailure {
+            Toast.makeText(this, "Unable to open share sheet", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun openFileInExternalApp(rawPath: String, requestedMime: String) {

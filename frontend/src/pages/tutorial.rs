@@ -207,11 +207,12 @@ pub fn Tutorial() -> Element {
                         }
                         div { class: "tutorial-card-title",
                             span { "CONTROLS" }
-                            h3 { "Keyboard Shortcuts" }
+                            h3 { class: "controls-desktop-only", "Keyboard Shortcuts" }
+                            h3 { class: "controls-mobile-only", "Touch & Gesture Controls" }
                         }
                     }
                     div { class: "tutorial-card-body",
-                        div { class: "shortcuts-catalog-grid",
+                        div { class: "shortcuts-catalog-grid controls-desktop-only",
                             div { class: "shortcut-category-card",
                                 h4 { "Playback" }
                                 table { class: "shortcuts-table",
@@ -243,6 +244,40 @@ pub fn Tutorial() -> Element {
                                         tr { td { kbd { "R" } } td { "Rotate 90°" } }
                                         tr { td { kbd { "N" } } td { "Night Mode" } }
                                         tr { td { kbd { "Esc" } } td { "Close panel / player" } }
+                                    }
+                                }
+                            }
+                        }
+                        div { class: "shortcuts-catalog-grid controls-mobile-only",
+                            div { class: "shortcut-category-card",
+                                h4 { "Gallery & Media" }
+                                table { class: "shortcuts-table",
+                                    tbody {
+                                        tr { td { kbd { "Tap" } } td { "Open photo, GIF, video, or track" } }
+                                        tr { td { kbd { "Swipe ←" } } td { "Next photo or video" } }
+                                        tr { td { kbd { "Swipe →" } } td { "Previous photo or video" } }
+                                        tr { td { kbd { "Lens" } } td { "Open photo in Google Lens" } }
+                                        tr { td { kbd { "Share" } } td { "Send via WhatsApp or other apps" } }
+                                    }
+                                }
+                            }
+                            div { class: "shortcut-category-card",
+                                h4 { "Documents" }
+                                table { class: "shortcuts-table",
+                                    tbody {
+                                        tr { td { kbd { "Tap" } } td { "Open PDF, DOCX, XLSX, PPTX, or CSV" } }
+                                        tr { td { kbd { "Search" } } td { "Find text inside the file" } }
+                                        tr { td { kbd { "⋮ Menu" } } td { "Zoom, Open with app, Download, Info" } }
+                                    }
+                                }
+                            }
+                            div { class: "shortcut-category-card",
+                                h4 { "File Manager" }
+                                table { class: "shortcuts-table",
+                                    tbody {
+                                        tr { td { kbd { "Tap" } } td { "Open folder directly" } }
+                                        tr { td { kbd { "← Back" } } td { "Return to parent folder or Home" } }
+                                        tr { td { kbd { "Shelf" } } td { "Batch Copy, Move, ZIP, or Convert" } }
                                     }
                                 }
                             }
@@ -318,7 +353,7 @@ pub fn Tutorial() -> Element {
                         }
                         div { class: "tutorial-card-title",
                             span { "ABOUT" }
-                            h3 { "FastMojoApp v0.9.23 · AGPL-3.0" }
+                            h3 { "FastMojoApp v0.9.24 · AGPL-3.0" }
                         }
                     }
                     div { class: "tutorial-card-body",

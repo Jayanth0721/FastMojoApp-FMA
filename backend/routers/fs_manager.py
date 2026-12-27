@@ -315,9 +315,9 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                 ),
                 key=lambda x: x[0],
             )
-            truncated = len(slides) > 60
+            truncated = len(slides) > 120
             sections = []
-            for num, sname in slides[:60]:
+            for num, sname in slides[:120]:
                 sl_root = ET.fromstring(zf.read(sname))
                 blocks = []
                 for p_el in sl_root.iter():

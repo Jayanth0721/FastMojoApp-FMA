@@ -264,10 +264,10 @@ pub fn AppShell() -> Element {
 
     let sidebar_class = {
         let mut cls = String::from("sidebar");
-        if !desktop_open() {
+        if !desktop_open() || show_topbar_back {
             cls.push_str(" is-collapsed");
         }
-        if mobile_open() {
+        if mobile_open() && !show_topbar_back {
             cls.push_str(" is-open");
         }
         cls
@@ -282,7 +282,7 @@ pub fn AppShell() -> Element {
         } else if theme_mode == "glass" {
             cls.push_str(" glass");
         }
-        if !desktop_open() {
+        if !desktop_open() || show_topbar_back {
             cls.push_str(" is-sidebar-collapsed");
         }
         cls
@@ -498,37 +498,34 @@ pub fn AppShell() -> Element {
                             button {
                                 class: "icon-button topbar-back-btn",
                                 r#type: "button",
-                                title: "{back_target_label}",
-                                aria_label: "{back_target_label}",
+                                title: "Back to Home",
+                                aria_label: "Back to Home",
                                 onclick: move |_| {
                                     mobile_open.set(false);
-                                    if route_trail.read().len() >= 2 {
-                                        nav.go_back();
-                                    } else {
-                                        nav.push(Route::Home {});
-                                    }
+                                    nav.replace(Route::Home {});
                                 },
                                 Icon { kind: IconKind::ChevronLeft, size: 20 }
                             }
-                        }
-                        button {
-                            class: "icon-button desktop-only-btn",
-                            title: if desktop_open() { "Collapse menu bar" } else { "Open menu bar" },
-                            aria_label: if desktop_open() { "Collapse menu bar" } else { "Open menu bar" },
-                            aria_expanded: desktop_open(),
-                            onclick: move |_| desktop_open.set(!desktop_open()),
-                            Icon { kind: IconKind::Menu, size: 18 }
-                        }
-                        button {
-                            class: "icon-button mobile-only-btn",
-                            title: if mobile_open() { "Close menu bar" } else { "Open menu bar" },
-                            aria_label: if mobile_open() { "Close menu bar" } else { "Open menu bar" },
-                            aria_expanded: mobile_open(),
-                            onclick: move |_| mobile_open.set(!mobile_open()),
-                            if mobile_open() {
-                                Icon { kind: IconKind::Close, size: 18 }
-                            } else {
+                        } else {
+                            button {
+                                class: "icon-button desktop-only-btn",
+                                title: if desktop_open() { "Collapse menu bar" } else { "Open menu bar" },
+                                aria_label: if desktop_open() { "Collapse menu bar" } else { "Open menu bar" },
+                                aria_expanded: desktop_open(),
+                                onclick: move |_| desktop_open.set(!desktop_open()),
                                 Icon { kind: IconKind::Menu, size: 18 }
+                            }
+                            button {
+                                class: "icon-button mobile-only-btn",
+                                title: if mobile_open() { "Close menu bar" } else { "Open menu bar" },
+                                aria_label: if mobile_open() { "Close menu bar" } else { "Open menu bar" },
+                                aria_expanded: mobile_open(),
+                                onclick: move |_| mobile_open.set(!mobile_open()),
+                                if mobile_open() {
+                                    Icon { kind: IconKind::Close, size: 18 }
+                                } else {
+                                    Icon { kind: IconKind::Menu, size: 18 }
+                                }
                             }
                         }
 

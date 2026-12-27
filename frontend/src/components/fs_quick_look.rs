@@ -99,6 +99,19 @@ fn open_external_native_js(path: &str, mime: &str) -> String {
     )
 }
 
+fn share_external_native_js(path: &str, mime: &str) -> String {
+    let path_json = serde_json::to_string(path).unwrap_or_else(|_| "\"\"".to_string());
+    let mime_json = serde_json::to_string(mime).unwrap_or_else(|_| "\"*/*\"".to_string());
+    format!(
+        "if (window.FastMojoNative && typeof window.FastMojoNative.postMessage === 'function') {{ window.FastMojoNative.postMessage(JSON.stringify({{ type: 'share_external_file', path: {path_json}, mime: {mime_json} }})); }}"
+    )
+}
+
+fn copy_text_js(text: &str) -> String {
+    let json = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string());
+    format!("if (navigator.clipboard && navigator.clipboard.writeText) {{ navigator.clipboard.writeText({json}).catch(()=>{{}}); }}")
+}
+
 fn format_badge(ext: &str, kind: &str) -> (&'static str, &'static str) {
     match ext {
         "pdf" => ("PDF", "is-pdf"),
@@ -143,17 +156,18 @@ pub fn FsQuickLook(
     let mut text_res = use_signal(|| Option::<FsTextResponse>::None);
     let mut office_res = use_signal(|| Option::<OfficePreviewResponse>::None);
     let mut active_sheet = use_signal(|| 0usize);
-    let mut pdf_img = use_signal(String::new);
+    let mut pdf_pages = use_signal(Vec::<(usize, String)>::new);
+    let mut pdf_gen = use_signal(|| 0u64);
     let mut pdf_bytes = use_signal(Vec::<u8>::new);
-    let mut pdf_page = use_signal(|| 1usize);
     let mut pdf_page_count = use_signal(|| 0usize);
-    let mut pdf_page_loading = use_signal(|| false);
+    let mut pdf_more_loading = use_signal(|| false);
     let mut zoom = use_signal(|| 1.0_f64);
-    let mut fullscreen = use_signal(|| true);
     let mut menu_open = use_signal(|| false);
     let mut find_open = use_signal(|| false);
     let mut find_query = use_signal(String::new);
     let mut info_open = use_signal(|| false);
+    let mut dark_reader = use_signal(|| false);
+    let mut jump_input = use_signal(String::new);
     let mut loading = use_signal(|| false);
     let mut error = use_signal(|| Option::<String>::None);
     let mut media_busy = use_signal(|| false);
@@ -186,13 +200,13 @@ pub fn FsQuickLook(
         text_res.set(None);
         office_res.set(None);
         active_sheet.set(0);
-        pdf_img.set(String::new());
+        pdf_pages.set(Vec::new());
+        let next_gen = pdf_gen.peek().wrapping_add(1);
+        pdf_gen.set(next_gen);
         pdf_bytes.set(Vec::new());
-        pdf_page.set(1);
         pdf_page_count.set(0);
-        pdf_page_loading.set(false);
+        pdf_more_loading.set(false);
         zoom.set(1.0);
-        fullscreen.set(true);
         menu_open.set(false);
         find_open.set(false);
         find_query.set(String::new());
@@ -226,12 +240,39 @@ pub fn FsQuickLook(
             spawn(async move {
                 match api.fs_fetch_bytes(&path).await {
                     Ok(bytes) => {
+                        if *pdf_gen.peek() != next_gen {
+                            return;
+                        }
                         pdf_bytes.set(bytes.clone());
-                        match api.pdf_render_page(&name, bytes, 1, 1.6, "", &[]).await {
+                        match api.pdf_render_page(&name, bytes.clone(), 1, 1.5, "", &[]).await {
                             Ok(res) if res.success && !res.image.is_empty() => {
-                                pdf_img.set(res.image);
-                                pdf_page.set(res.page.max(1));
-                                pdf_page_count.set(res.page_count.max(1));
+                                if *pdf_gen.peek() != next_gen {
+                                    return;
+                                }
+                                let total = res.page_count.max(1);
+                                pdf_page_count.set(total);
+                                pdf_pages.set(vec![(1, res.image)]);
+                                loading.set(false);
+                                let initial_cap = total.min(25);
+                                if initial_cap >= 2 {
+                                    pdf_more_loading.set(true);
+                                    for p in 2..=initial_cap {
+                                        if *pdf_gen.peek() != next_gen {
+                                            break;
+                                        }
+                                        if let Ok(pr) = api.pdf_render_page(&name, bytes.clone(), p, 1.5, "", &[]).await {
+                                            if pr.success && !pr.image.is_empty() && *pdf_gen.peek() == next_gen {
+                                                let mut list = pdf_pages.read().clone();
+                                                list.push((p, pr.image));
+                                                pdf_pages.set(list);
+                                            }
+                                        }
+                                    }
+                                    if *pdf_gen.peek() == next_gen {
+                                        pdf_more_loading.set(false);
+                                    }
+                                }
+                                return;
                             }
                             Ok(res) => error.set(Some(
                                 res.error
@@ -247,36 +288,41 @@ pub fn FsQuickLook(
         }
     });
 
-    let go_pdf_page = {
+    let load_more_pdf_pages = {
         let api = api.clone();
         let name = entry.name.clone();
-        Callback::new(move |page: usize| {
-            let bytes = pdf_bytes.read().clone();
-            if bytes.is_empty() {
+        Callback::new(move |_: ()| {
+            if pdf_more_loading() {
                 return;
             }
-            let total = pdf_page_count().max(1);
-            let page = page.clamp(1, total);
+            let bytes = pdf_bytes.read().clone();
+            let total = pdf_page_count();
+            let loaded = pdf_pages.read().len();
+            if bytes.is_empty() || loaded >= total {
+                return;
+            }
+            let start = loaded + 1;
+            let end = (loaded + 25).min(total);
+            let cur_gen = *pdf_gen.peek();
             let api = api.clone();
             let name = name.clone();
-            pdf_page.set(page);
-            pdf_page_loading.set(true);
-            error.set(None);
+            pdf_more_loading.set(true);
             spawn(async move {
-                match api.pdf_render_page(&name, bytes, page, 1.6, "", &[]).await {
-                    Ok(res) if res.success && !res.image.is_empty() => {
-                        pdf_img.set(res.image);
-                        if res.page_count > 0 {
-                            pdf_page_count.set(res.page_count);
+                for p in start..=end {
+                    if *pdf_gen.peek() != cur_gen {
+                        break;
+                    }
+                    if let Ok(pr) = api.pdf_render_page(&name, bytes.clone(), p, 1.5, "", &[]).await {
+                        if pr.success && !pr.image.is_empty() && *pdf_gen.peek() == cur_gen {
+                            let mut list = pdf_pages.read().clone();
+                            list.push((p, pr.image));
+                            pdf_pages.set(list);
                         }
                     }
-                    Ok(res) => error.set(Some(
-                        res.error
-                            .unwrap_or_else(|| format!("Could not render page {page}")),
-                    )),
-                    Err(err) => error.set(Some(err)),
                 }
-                pdf_page_loading.set(false);
+                if *pdf_gen.peek() == cur_gen {
+                    pdf_more_loading.set(false);
+                }
             });
         })
     };
@@ -294,18 +340,23 @@ pub fn FsQuickLook(
     let entry_for_folder_footer = entry.clone();
     let path_for_ext_body = entry.path.clone();
     let path_for_ext_menu = entry.path.clone();
+    let path_for_share = entry.path.clone();
+    let path_for_copy = entry.path.clone();
     let mime_for_ext_body = ext_mime.clone();
     let mime_for_ext_menu = ext_mime.clone();
+    let mime_for_share = ext_mime.clone();
+    let is_pptx = ext == "pptx";
+    let is_docx = ext == "docx";
     let api_media = api.clone();
 
-    let pdf_img_now = pdf_img.read().clone();
-    let cur_pdf_page = pdf_page().clamp(1, pdf_page_count().max(1));
+    let pdf_pages_now = pdf_pages.read().clone();
+    let pdf_loaded_count = pdf_pages_now.len();
     let total_pdf_pages = pdf_page_count().max(1);
     let zoom_pct = (zoom() * 100.0).round() as i32;
     let find_q_lower = find_query.read().trim().to_lowercase();
 
     let subtitle_text = if is_pdf && pdf_page_count() > 0 {
-        format!("Page {cur_pdf_page} of {total_pdf_pages} · {size_label}")
+        format!("{total_pdf_pages} pages · {size_label}")
     } else if is_ooxml {
         if let Some(ref o) = *office_res.read() {
             match o.kind.as_str() {
@@ -331,15 +382,15 @@ pub fn FsQuickLook(
 
     let use_google_shell = is_doc_reader || kind == "text" || is_legacy_office;
     let dialog_class = if use_google_shell {
-        if fullscreen() {
-            "fs-quicklook-dialog gdoc-shell is-fullscreen"
+        if dark_reader() {
+            "fs-quicklook-dialog gdoc-shell is-fullscreen is-dark-reader"
         } else {
-            "fs-quicklook-dialog gdoc-shell"
+            "fs-quicklook-dialog gdoc-shell is-fullscreen"
         }
     } else {
         "fs-quicklook-dialog"
     };
-    let backdrop_class = if use_google_shell && fullscreen() {
+    let backdrop_class = if use_google_shell {
         "modal-backdrop fs-quicklook-backdrop gdoc-backdrop is-fullscreen"
     } else {
         "modal-backdrop fs-quicklook-backdrop"
@@ -364,25 +415,16 @@ pub fn FsQuickLook(
                         let _ = e.set_focus(true).await;
                     });
                 },
-                onkeydown: {
-                    let go_pdf = go_pdf_page.clone();
-                    move |e| {
-                        if e.key() == Key::Escape {
-                            e.stop_propagation();
-                            if menu_open() {
-                                menu_open.set(false);
-                            } else if find_open() {
-                                find_open.set(false);
-                                find_query.set(String::new());
-                            } else {
-                                on_close.call(());
-                            }
-                        } else if is_pdf && e.key() == Key::ArrowLeft && cur_pdf_page > 1 {
-                            e.stop_propagation();
-                            go_pdf.call(cur_pdf_page - 1);
-                        } else if is_pdf && e.key() == Key::ArrowRight && cur_pdf_page < total_pdf_pages {
-                            e.stop_propagation();
-                            go_pdf.call(cur_pdf_page + 1);
+                onkeydown: move |e| {
+                    if e.key() == Key::Escape {
+                        e.stop_propagation();
+                        if menu_open() {
+                            menu_open.set(false);
+                        } else if find_open() {
+                            find_open.set(false);
+                            find_query.set(String::new());
+                        } else {
+                            on_close.call(());
                         }
                     }
                 },
@@ -477,6 +519,119 @@ pub fn FsQuickLook(
                                             r#type: "button",
                                             onclick: move |_| {
                                                 menu_open.set(false);
+                                                let js = share_external_native_js(&path_for_share, &mime_for_share);
+                                                spawn(async move {
+                                                    let _ = document::eval(&js).await;
+                                                });
+                                            },
+                                            Icon { kind: IconKind::Share, size: 17 }
+                                            span { "Share" }
+                                        }
+                                        if is_pdf || is_pptx {
+                                            div { class: "gdoc-menu-row",
+                                                span { class: "gdoc-menu-label", if is_pdf { "Go to page" } else { "Go to slide" } }
+                                                div { class: "gdoc-zoom-btns",
+                                                    input {
+                                                        class: "gdoc-jump-input",
+                                                        r#type: "number",
+                                                        min: "1",
+                                                        placeholder: "#",
+                                                        value: "{jump_input}",
+                                                        oninput: move |e| jump_input.set(e.value()),
+                                                    }
+                                                    button {
+                                                        class: "gdoc-zoom-btn",
+                                                        r#type: "button",
+                                                        onclick: move |_| {
+                                                            if let Ok(n) = jump_input().trim().parse::<usize>() {
+                                                                let target_id = if is_pdf {
+                                                                    format!("gdoc-pdfp-{n}")
+                                                                } else {
+                                                                    format!("gdoc-sl-{n}")
+                                                                };
+                                                                let js = format!("var el=document.getElementById('{target_id}'); if(el) el.scrollIntoView({{behavior:'smooth',block:'start'}});");
+                                                                menu_open.set(false);
+                                                                spawn(async move {
+                                                                    let _ = document::eval(&js).await;
+                                                                });
+                                                            }
+                                                        },
+                                                        "Go"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if is_docx || is_pptx || kind == "text" {
+                                            button {
+                                                class: "gdoc-menu-item",
+                                                r#type: "button",
+                                                onclick: move |_| {
+                                                    let mut collected = String::new();
+                                                    if let Some(ref tr) = *text_res.read() {
+                                                        collected = tr.content.clone();
+                                                    } else if let Some(ref od) = *office_res.read() {
+                                                        for s in &od.sections {
+                                                            if !s.title.is_empty() && od.kind == "pptx" {
+                                                                collected.push_str(&format!("\n--- {} ---\n", s.title));
+                                                            }
+                                                            for b in &s.blocks {
+                                                                collected.push_str(&b.text);
+                                                                collected.push('\n');
+                                                            }
+                                                        }
+                                                    }
+                                                    let js = copy_text_js(&collected);
+                                                    menu_open.set(false);
+                                                    spawn(async move {
+                                                        let _ = document::eval(&js).await;
+                                                    });
+                                                    toast.success("Copied text");
+                                                },
+                                                Icon { kind: IconKind::File, size: 17 }
+                                                span { "Copy all text" }
+                                            }
+                                            button {
+                                                class: "gdoc-menu-item",
+                                                r#type: "button",
+                                                onclick: move |_| {
+                                                    dark_reader.set(!dark_reader());
+                                                    menu_open.set(false);
+                                                },
+                                                Icon { kind: IconKind::Edit, size: 17 }
+                                                span { if dark_reader() { "Light reading mode" } else { "Dark reading mode" } }
+                                            }
+                                        }
+                                        button {
+                                            class: "gdoc-menu-item",
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                let js = copy_text_js(&path_for_copy);
+                                                menu_open.set(false);
+                                                spawn(async move {
+                                                    let _ = document::eval(&js).await;
+                                                });
+                                                toast.success("Copied file path");
+                                            },
+                                            Icon { kind: IconKind::Folder, size: 17 }
+                                            span { "Copy file path" }
+                                        }
+                                        button {
+                                            class: "gdoc-menu-item",
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                menu_open.set(false);
+                                                spawn(async move {
+                                                    let _ = document::eval("window.print();").await;
+                                                });
+                                            },
+                                            Icon { kind: IconKind::Download, size: 17 }
+                                            span { "Print" }
+                                        }
+                                        button {
+                                            class: "gdoc-menu-item",
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                menu_open.set(false);
                                                 let js = open_external_native_js(&path_for_ext_menu, &mime_for_ext_menu);
                                                 spawn(async move {
                                                     let _ = document::eval(&js).await;
@@ -502,16 +657,6 @@ pub fn FsQuickLook(
                                             },
                                             Icon { kind: IconKind::File, size: 17 }
                                             span { "File details" }
-                                        }
-                                        button {
-                                            class: "gdoc-menu-item",
-                                            r#type: "button",
-                                            onclick: move |_| {
-                                                fullscreen.set(!fullscreen());
-                                                menu_open.set(false);
-                                            },
-                                            Icon { kind: if fullscreen() { IconKind::Minimize } else { IconKind::Maximize }, size: 17 }
-                                            span { if fullscreen() { "Exit fullscreen" } else { "Fullscreen" } }
                                         }
                                     }
                                 }
@@ -576,7 +721,7 @@ pub fn FsQuickLook(
 
                 // ---- Main Content Stage ----
                 div { class: if use_google_shell { "gdoc-body" } else { "fs-quicklook-body" },
-                    if loading() && (!is_pdf || pdf_img_now.is_empty()) {
+                    if loading() && (!is_pdf || pdf_pages_now.is_empty()) {
                         div { class: "fs-quicklook-loading", "Opening {badge_label}…" }
                     } else if let Some(err) = error() {
                         div { class: "fs-quicklook-error",
@@ -599,39 +744,27 @@ pub fn FsQuickLook(
                         }
                     } else if is_pdf {
                         div { class: "gdoc-pdf-stage",
-                            if pdf_page_loading() {
-                                div { class: "fs-quicklook-loading", "Rendering page {cur_pdf_page}…" }
-                            } else if !pdf_img_now.is_empty() {
-                                img {
-                                    class: "gdoc-pdf-page",
-                                    src: "{pdf_img_now}",
-                                    alt: "{entry.name} - page {cur_pdf_page}",
-                                    style: "{pdf_zoom_style}",
-                                    draggable: "false",
+                            for (pnum, pimg) in pdf_pages_now.iter() {
+                                div { id: "gdoc-pdfp-{pnum}", key: "pdfp-{pnum}", class: "gdoc-pdf-page-wrap",
+                                    img {
+                                        class: "gdoc-pdf-page",
+                                        src: "{pimg}",
+                                        alt: "{entry.name} - page {pnum}",
+                                        style: "{pdf_zoom_style}",
+                                        draggable: "false",
+                                    }
+                                    span { class: "gdoc-pdf-page-chip", "{pnum} / {total_pdf_pages}" }
                                 }
                             }
-                        }
-                        div { class: "gdoc-pdf-pager",
-                            button {
-                                class: "gdoc-icon-btn sm",
-                                r#type: "button",
-                                disabled: loading() || pdf_page_loading() || cur_pdf_page <= 1,
-                                onclick: {
-                                    let go = go_pdf_page.clone();
-                                    move |_| go.call(cur_pdf_page.saturating_sub(1).max(1))
-                                },
-                                Icon { kind: IconKind::ChevronLeft, size: 18 }
-                            }
-                            span { class: "gdoc-pager-count", "{cur_pdf_page} / {total_pdf_pages}" }
-                            button {
-                                class: "gdoc-icon-btn sm",
-                                r#type: "button",
-                                disabled: loading() || pdf_page_loading() || cur_pdf_page >= total_pdf_pages,
-                                onclick: {
-                                    let go = go_pdf_page.clone();
-                                    move |_| go.call((cur_pdf_page + 1).min(total_pdf_pages))
-                                },
-                                Icon { kind: IconKind::ChevronRight, size: 18 }
+                            if pdf_more_loading() {
+                                div { class: "gdoc-pdf-status", "Loading pages ({pdf_loaded_count} / {total_pdf_pages})…" }
+                            } else if pdf_loaded_count < total_pdf_pages {
+                                button {
+                                    class: "btn-secondary",
+                                    r#type: "button",
+                                    onclick: move |_| load_more_pdf_pages.call(()),
+                                    "Load more pages ({pdf_loaded_count} / {total_pdf_pages})"
+                                }
                             }
                         }
                     } else if is_ooxml {
@@ -752,11 +885,11 @@ pub fn FsQuickLook(
                                 "pptx" => rsx! {
                                     div { class: "gdoc-slides-stage",
                                         if doc.truncated {
-                                            div { class: "fs-quicklook-truncated", "Preview capped at 60 slides. Use ⋮ → Open with app for full deck." }
+                                            div { class: "fs-quicklook-truncated", "Preview capped at 120 slides. Use ⋮ → Open with app for full deck." }
                                         }
                                         for (si, s) in doc.sections.iter().enumerate() {
                                             if find_q_lower.is_empty() || s.blocks.iter().any(|b| b.text.to_lowercase().contains(&find_q_lower)) {
-                                                div { key: "sl-{si}", class: "gdoc-slide-card",
+                                                div { id: "gdoc-sl-{si + 1}", key: "sl-{si}", class: "gdoc-slide-card",
                                                     span { class: "gdoc-slide-num", "{s.title}" }
                                                     for (bi, blk) in s.blocks.iter().enumerate() {
                                                         if blk.kind == "heading" {
