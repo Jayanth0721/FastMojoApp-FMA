@@ -568,15 +568,41 @@ object LocalMediaBridge {
         val ctx = appContext ?: return ByteArray(0)
         if (!hasMediaPermission(ctx) || !isValidItemId(itemId)) return ByteArray(0)
         val prefix = itemId.substringBefore('_')
-        if (prefix != "v" && prefix != "i") return ByteArray(0)
+        if (prefix != "v" && prefix != "i" && prefix != "a") return ByteArray(0)
         val rawId = itemId.substringAfter('_').toLongOrNull() ?: return ByteArray(0)
         if (rawId < 0L) return ByteArray(0)
-        val collection = if (prefix == "v") {
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-        } else {
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val collection = when (prefix) {
+            "v" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            "i" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            else -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         }
         val uri = ContentUris.withAppendedId(collection, rawId)
+        if (prefix == "a") {
+            val embedded = runCatching {
+                val mmr = android.media.MediaMetadataRetriever()
+                try {
+                    mmr.setDataSource(ctx, uri)
+                    mmr.embeddedPicture
+                } finally {
+                    runCatching { mmr.release() }
+                }
+            }.getOrNull()
+            if (embedded != null && embedded.isNotEmpty()) {
+                return embedded
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val artBitmap: Bitmap = runCatching {
+                    ctx.contentResolver.loadThumbnail(uri, Size(320, 320), null)
+                }.getOrNull() ?: return ByteArray(0)
+                return runCatching {
+                    val out = ByteArrayOutputStream()
+                    artBitmap.compress(Bitmap.CompressFormat.JPEG, 78, out)
+                    artBitmap.recycle()
+                    out.toByteArray()
+                }.getOrDefault(ByteArray(0))
+            }
+            return ByteArray(0)
+        }
         val bitmap: Bitmap = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ctx.contentResolver.loadThumbnail(uri, Size(320, 320), null)

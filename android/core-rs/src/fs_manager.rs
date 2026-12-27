@@ -1169,25 +1169,27 @@ pub async fn fs_roots(State(state): State<AppState>) -> Response {
                 "free_bytes": root_free,
             }));
         }
-        for mount_base in ["/mnt", "/media", "/storage", "/Volumes"] {
-            if let Ok(rd) = fs::read_dir(mount_base) {
-                let mut names: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-                names.sort();
-                for mount in names {
-                    let name = mount
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_default();
-                    let mount_path = mount.to_string_lossy().to_string();
-                    let (total, free) = disk_usage(&mount_path);
-                    add(json!({
-                        "id": format!("mount:{}", mount.display()),
-                        "name": name,
-                        "path": mount_path,
-                        "kind": "drive",
-                        "total_bytes": total,
-                        "free_bytes": free,
-                    }));
+        if !cfg!(target_os = "android") {
+            for mount_base in ["/mnt", "/media", "/storage", "/Volumes"] {
+                if let Ok(rd) = fs::read_dir(mount_base) {
+                    let mut names: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+                    names.sort();
+                    for mount in names {
+                        let name = mount
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        let mount_path = mount.to_string_lossy().to_string();
+                        let (total, free) = disk_usage(&mount_path);
+                        add(json!({
+                            "id": format!("mount:{}", mount.display()),
+                            "name": name,
+                            "path": mount_path,
+                            "kind": "drive",
+                            "total_bytes": total,
+                            "free_bytes": free,
+                        }));
+                    }
                 }
             }
         }

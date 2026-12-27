@@ -2231,6 +2231,17 @@ pub fn render_pane(
     });
     let api_click = api.clone();
     let entry_click = Callback::new(move |(idx, ctrl, shift): (usize, bool, bool)| {
+        let is_dir = state
+            .read()
+            .tabs
+            .get(tab_idx)
+            .and_then(|t| t.panes.get(pane_idx))
+            .and_then(|p| p.entries.get(idx))
+            .is_some_and(|e| e.is_dir);
+        if is_dir && !ctrl && !shift {
+            entry_open_pane(state, api_click.clone(), tab_idx, pane_idx, idx);
+            return;
+        }
         entry_click_pane(state, tab_idx, pane_idx, idx, ctrl, shift);
         if view_now == ViewMode::Columns {
             refresh_miller_preview(state, api_click.clone(), pane_id);

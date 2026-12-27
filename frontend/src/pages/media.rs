@@ -2272,6 +2272,12 @@ pub fn Media() -> Element {
                                                                                     } else {
                                                                                         div { class: "lf-gallery-audio-tile",
                                                                                             Icon { kind: IconKind::Music, size: 26 }
+                                                                                            img {
+                                                                                                class: "lf-audio-cover",
+                                                                                                src: "{thumb_url}",
+                                                                                                alt: "",
+                                                                                                loading: "lazy",
+                                                                                            }
                                                                                             span { class: "lf-gallery-audio-name", "{display_name}" }
                                                                                         }
                                                                                     }
@@ -2353,9 +2359,15 @@ pub fn Media() -> Element {
                                                                             local_browser_open.set(false);
                                                                         },
                                                                         if prefs.show_thumb {
-                                                                            div { class: "lf-folder-icon lf-file-icon",
+                                                                            div { class: "lf-folder-icon lf-file-icon lf-audio-icon-wrap",
                                                                                 if is_aud {
                                                                                     Icon { kind: IconKind::Music, size: 26 }
+                                                                                    img {
+                                                                                        class: "lf-audio-cover",
+                                                                                        src: "/api/media/local-thumb/{item.id}",
+                                                                                        alt: "",
+                                                                                        loading: "lazy",
+                                                                                    }
                                                                                 } else {
                                                                                     Icon { kind: IconKind::Video, size: 26 }
                                                                                 }

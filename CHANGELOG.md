@@ -2,6 +2,12 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.19]
+- **Home**: Moved the **All files access / Enable** bar cleanly below the clickable storage banner with `stop_propagation()` so tapping Enable never jumps into File Manager; tightened mobile Home bottom spacing (`main-content`, `home-bottom-grid`, `home-dashboard`).
+- **Audio Cover Art**: Enabled embedded album art extraction (`a_` IDs) via Android `MediaMetadataRetriever.embeddedPicture` + `loadThumbnail` fallback on `/api/media/local-thumb/{item_id}` and overlaid covers on audio tiles & rows.
+- **File Manager**: Single-tapping any folder now navigates straight inside it (like Android My Files & Windows Explorer); kept `Ctrl/Shift+Click` for multi-select.
+- **Android Drives**: Hidden noisy system mounts (`/mnt`, `/media`, `/storage`, `/Volumes`) on Android so **Drives** shows only **Internal Storage** (desktop drives untouched).
+
 ## [v0.9.18]
 - **Gallery Lightbox Swipe**: Disabled native image drag/long-press (`draggable="false"`, `pointer-events: none`, `-webkit-user-drag: none`) on Lightbox `<img>` so horizontal swipe right (next) / left (previous) fires reliably on Android WebView.
 - **Documents Preview & Views**: Raised `.fs-quicklook-backdrop` (`z-index: 2600`) and `.docs-glass-menu` (`z-index: 2300`) above `.docs-overlay` (`2200`), and made Grid (3-col), Waterfall (2-col masonry), and List clearly distinct.

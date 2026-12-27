@@ -2884,7 +2884,9 @@ pub async fn get_local_media_thumb(
     State(state): State<AppState>,
     AxumPath(item_id): AxumPath<String>,
 ) -> Response {
-    if !is_valid_local_item_id(&item_id) || !(item_id.starts_with("v_") || item_id.starts_with("i_")) {
+    if !is_valid_local_item_id(&item_id)
+        || !(item_id.starts_with("v_") || item_id.starts_with("i_") || item_id.starts_with("a_"))
+    {
         return StatusCode::NOT_FOUND.into_response();
     }
     let hook = state

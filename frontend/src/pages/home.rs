@@ -561,29 +561,31 @@ pub fn Home() -> Element {
                         }
                         span { "{device_file_total} files on device · {converted_count()} converted · {note_total()} notes" }
                     }
-                    if all_files_needed() && document_count() == 0 {
-                        div {
-                            style: "display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(59,130,246,0.28); background: rgba(59,130,246,0.08); font-size: 0.78rem;",
-                            span { style: "color: var(--text-secondary);", "Allow All files access to show Documents (PDF/DOCX)" }
-                            button {
-                                r#type: "button",
-                                style: "flex: 0 0 auto; padding: 4px 10px; border-radius: 6px; border: none; background: var(--primary); color: #fff; font-size: 0.74rem; font-weight: 600; cursor: pointer;",
-                                onclick: move |_| {
-                                    spawn(async move {
-                                        let _ = document::eval(
-                                            "if (window.FastMojoNative && typeof window.FastMojoNative.postMessage === 'function') { window.FastMojoNative.postMessage(JSON.stringify({ type: 'request_all_files' })); }",
-                                        );
-                                    });
-                                },
-                                "Enable"
-                            }
+                }
+
+                if all_files_needed() && document_count() == 0 {
+                    div {
+                        style: "display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(59,130,246,0.32); background: rgba(59,130,246,0.1); font-size: 0.8rem;",
+                        span { style: "color: var(--text-secondary);", "Allow All files access to show Documents (PDF/DOCX)" }
+                        button {
+                            r#type: "button",
+                            style: "flex: 0 0 auto; padding: 6px 14px; border-radius: 8px; border: none; background: var(--primary); color: #fff; font-size: 0.78rem; font-weight: 600; cursor: pointer;",
+                            onclick: move |e| {
+                                e.stop_propagation();
+                                spawn(async move {
+                                    let _ = document::eval(
+                                        "if (window.FastMojoNative && typeof window.FastMojoNative.postMessage === 'function') { window.FastMojoNative.postMessage(JSON.stringify({ type: 'request_all_files' })); }",
+                                    );
+                                });
+                            },
+                            "Enable"
                         }
                     }
-                    if let Some(status_msg) = local_media_status() {
-                        p {
-                            style: "margin: 8px 0 0; font-size: 0.78rem; color: #f59e0b; word-break: break-word;",
-                            "{status_msg}"
-                        }
+                }
+                if let Some(status_msg) = local_media_status() {
+                    p {
+                        style: "margin: 8px 2px 0; font-size: 0.78rem; color: #f59e0b; word-break: break-word;",
+                        "{status_msg}"
                     }
                 }
 
