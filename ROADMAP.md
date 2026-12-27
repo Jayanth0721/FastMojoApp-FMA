@@ -50,7 +50,7 @@ Lead with the 3 daily jobs FastMojoApp replaces:
 - [ ] Split `frontend/src/pages/media.rs` into focused submodules (`gallery`, `player`, `local_browser`)
 - [ ] Split `frontend/assets/app.css` into scoped stylesheets (`base`, `home`, `files`, `media`, `reader`)
 - [x] Add local-only Diagnostics Log view in Settings (last 200 errors, scan counts, cache stats) *(session ring-buffer shipped in `v0.9.29`)*
-- [ ] Add automated CI layout/overflow smoke check before release tagging
+- [x] Add automated CI layout/overflow smoke check before release tagging *(added `.github/workflows/sanity-checks.yml` for version parity, CSS guard, format-string guard & `py_compile`)*
 - [ ] Keep permanent Android release signing (`fastmojo-release.jks`) backed up safely outside git
 
 ### 3. CEO (Positioning, Trust, Growth)

@@ -1,0 +1,78 @@
+name: Sanity Checks (Version, CSS & Syntax)
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  sanity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run version parity, CSS guard, and Python syntax checks
+        run: |
+          python - <<'PY'
+          import py_compile
+          import re
+          import sys
+          from pathlib import Path
+
+          errors = []
+
+          # 1. Python syntax checks on core routers
+          for py in [
+              "backend/routers/media.py",
+              "backend/routers/fs_manager.py",
+              "backend/routers/system.py",
+          ]:
+              try:
+                  py_compile.compile(py, doraise=True)
+              except Exception as exc:
+                  errors.append(f"py_compile failed for {py}: {exc}")
+
+          # 2. Version parity across release files
+          version_patterns = {
+              ".github/workflows/release.yml": r'default:\s*"v(\d+\.\d+\.\d+)"',
+              "android/app/build.gradle.kts": r'versionName\s*=\s*"(\d+\.\d+\.\d+)"',
+              "android/core-rs/src/system.rs": r'APP_VERSION:\s*&str\s*=\s*"(\d+\.\d+\.\d+)"',
+              "android/core-rs/tests/parity_system_and_guard.rs": r'body\["version"\],\s*"(\d+\.\d+\.\d+)"',
+              "backend/routers/system.py": r'APP_VERSION\s*=\s*"(\d+\.\d+\.\d+)"',
+              "installer.iss": r'#define MyAppVersion\s+"(\d+\.\d+\.\d+)"',
+          }
+          found = {}
+          for path, pat in version_patterns.items():
+              text = Path(path).read_text(encoding="utf-8")
+              m = re.search(pat, text)
+              if not m:
+                  errors.append(f"Could not find version in {path}")
+              else:
+                  found[path] = m.group(1)
+          if len(set(found.values())) > 1:
+              errors.append(f"Version mismatch across files: {found}")
+
+          # 3. CSS guards
+          css = Path("frontend/assets/app.css").read_text(encoding="utf-8")
+          if css.count("{") != css.count("}"):
+              errors.append(f"Unbalanced braces in app.css: {{={css.count('{')} }}={css.count('}')}")
+          if re.search(r"\.app-shell\s*>\s*\*\s*\{[^}]*position\s*:\s*relative", css):
+              errors.append("Forbidden `.app-shell > * { position: relative }` regression detected in app.css")
+
+          # 4. Bare unformatted match-arm interpolation guard in frontend/src
+          for rs in Path("frontend/src").rglob("*.rs"):
+              text = rs.read_text(encoding="utf-8")
+              for idx, line in enumerate(text.splitlines(), 1):
+                  if re.search(r'=>\s*"[^"]*\{[a-z_][a-z0-9_.\(\)]*\}[^"]*"\s*,', line):
+                      errors.append(f"Likely missing format!(...) at {rs}:{idx}: {line.strip()}")
+
+          if errors:
+              for e in errors:
+                  print(f"ERROR: {e}", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"All sanity checks passed! Version={next(iter(found.values()), '?')}")
+          PY
