@@ -56,7 +56,7 @@ Lead with the 3 daily jobs FastMojoApp replaces:
 ### 3. CEO (Positioning, Trust, Growth)
 - [ ] Keep messaging focused on the 3 core offline workflows (Files, Media, PDF/Convert)
 - [ ] Stay on `v0.9.x` stabilization/polish line until `v1.0.0` toolchain & quality gates are green
-- [ ] Publish `CONTRIBUTING.md` + `good first issue` labels to convert GitHub visitors into contributors
+- [x] Publish `CONTRIBUTING.md` + `good first issue` labels to convert GitHub visitors into contributors *(updated `bug_report.yml` with Diagnostics Log + added `PULL_REQUEST_TEMPLATE.md` in `v0.9.30`)*
 - [ ] Refresh `README.md` with crisp mobile + desktop screenshots/GIF
 - [ ] Submit to **Obtainium**, **F-Droid**, and **Winget** after `v1.0.0`
 

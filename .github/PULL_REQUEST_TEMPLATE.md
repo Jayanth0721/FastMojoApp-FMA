@@ -1,20 +1,17 @@
 ## Summary
+<!-- What does this PR change and why? -->
 
-<!-- Describe what this PR changes and why. -->
+## Platform Impact
+- [ ] Android APK (`core-rs` + Kotlin)
+- [ ] Windows Desktop (`FastAPI` + PyWebView)
+- [ ] Windows Rust Core Beta (`core-rs` + `wry`)
+- [ ] Frontend WASM (`frontend/`)
 
-## Related Issue
+## Verification Checklist
+- [ ] Focused diff — no unrelated scratch/generated files included
+- [ ] Tested relevant flow (mobile & desktop layout where UI changed)
+- [ ] `cargo check` / unit tests / `py_compile` clean for touched code
+- [ ] Updated `ROADMAP.md` or `CHANGELOG.md` if applicable
 
-<!-- Fixes #<issue> -->
-
-## Platforms Affected
-
-- [ ] Windows (Python / PyWebView)
-- [ ] Windows Rust Core Beta (`desktop-rs` + `core-rs`)
-- [ ] Android (`android/` + `core-rs`)
-- [ ] Frontend (`Dioxus WASM`)
-
-## Verification
-
-- [ ] `.venv\Scripts\python.exe -m unittest discover -s tests -v` passes
-- [ ] `cargo check --manifest-path Cargo.toml` passes
-- [ ] `cargo check --manifest-path frontend/Cargo.toml` passes
+## Screenshots / Notes
+<!-- Attach before/after screenshots for UI changes -->

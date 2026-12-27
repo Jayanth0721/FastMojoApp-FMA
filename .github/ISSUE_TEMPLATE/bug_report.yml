@@ -18,7 +18,7 @@ body:
     id: version
     attributes:
       label: App Version
-      placeholder: "e.g. v3.2.4.53"
+      placeholder: "e.g. v0.9.30"
     validations:
       required: true
   - type: textarea
@@ -38,3 +38,9 @@ body:
         3. Observe...
     validations:
       required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics Log (optional)
+      description: Paste output from Settings → Diagnostics Log → Copy Log (local-only, never uploaded).
+      render: text
