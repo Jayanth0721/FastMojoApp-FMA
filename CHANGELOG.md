@@ -2,6 +2,9 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.28]
+- **Desktop File Manager Cleanup**: Made the 8-button File Manager action bar contextual (hidden when 0 items selected & clipboard empty, appears as a sleek elevated card when active) and hid the duplicate raw `Go` address bar on desktop behind a **Path** toggle button (saves ~44px).
+
 ## [v0.9.27]
 - **Gallery Pagination (10k+ Photos)**: Capped initial Gallery render to **200 tiles** with a **Show more (`shown / total`)** button (+200 per tap) in `media.rs`, cutting DOM load & RAM on large photo libraries while keeping full Lightbox swipe order.
 - **Cached Binary Office Media Route**: Replaced inline base64 JSON image blobs for DOCX/PPTX with lazy binary `GET /api/fs/office-media?path=...&entry=...` (`Cache-Control: private, max-age=300`, `word/media/*` & `ppt/media/*`, 2 MB cap) in both Android Rust `core-rs` and desktop Python.

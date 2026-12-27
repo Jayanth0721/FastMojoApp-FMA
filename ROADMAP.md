@@ -40,7 +40,7 @@ Lead with the 3 daily jobs FastMojoApp replaces:
 ### 1. Product Manager (User Pain → Daily Habit)
 - [ ] Unify top bar, `⋮` menu, and gesture grammar across Photos, Videos, PDF, Office, and Files
 - [ ] 10-second onboarding: ask *All Files Access* once, scan cleanly, land directly on populated tiles (no `0` flash)
-- [ ] Desktop File Manager simplification: single breadcrumb + contextual action bar when items are selected
+- [x] Desktop File Manager simplification: single breadcrumb + contextual action bar when items are selected
 - [ ] Single global search (`Ctrl+K` / Home bar) spanning filenames + PDF/DOCX text + Vault notes
 - [ ] Optional: higher-fidelity `.docx` preview (`docx-preview` or LibreOffice→PDF auto-detect on PC)
 

@@ -18088,6 +18088,25 @@ video.player-video::-webkit-media-text-track-container {
     }
 }
 
+/* v0.9.28: Contextual action bar + single clean path bar on desktop File Manager */
+.fs-action-row.is-hidden-empty {
+    display: none !important;
+}
+
+.fs-action-row.is-visible {
+    padding: 6px 10px;
+    border-radius: 10px;
+    background: var(--bg-surface-elevated);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-sm);
+}
+
+@media (min-width: 769px) {
+    .fs-explorer:not(.is-address-open) .fs-address-row {
+        display: none !important;
+    }
+}
+
 @media (max-width: 768px) {
     .controls-desktop-only {
         display: none;

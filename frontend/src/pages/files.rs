@@ -204,6 +204,7 @@ pub fn Files() -> Element {
     let mut docs_view_menu_open = use_signal(|| false);
     let mut docs_more_menu_open = use_signal(|| false);
     let mut mobile_tools_open = use_signal(|| false);
+    let mut address_bar_open = use_signal(|| false);
 
     // ---- cross-page category handoff (global search across all sources: WhatsApp, Chrome, DCIM, etc.) ----
     let api_handoff_fs = api.clone();
@@ -1795,7 +1796,12 @@ pub fn Files() -> Element {
     rsx! {
         section {
             id: "fs-explorer-root",
-            class: if mobile_tools_open() { "workspace-page fs-explorer is-mobile-tools-open" } else { "workspace-page fs-explorer" },
+            class: match (mobile_tools_open(), address_bar_open()) {
+                (true, true) => "workspace-page fs-explorer is-mobile-tools-open is-address-open",
+                (true, false) => "workspace-page fs-explorer is-mobile-tools-open",
+                (false, true) => "workspace-page fs-explorer is-address-open",
+                (false, false) => "workspace-page fs-explorer",
+            },
             tabindex: "0",
             onmounted: move |e| {
                 spawn(async move {
@@ -2047,6 +2053,14 @@ pub fn Files() -> Element {
                     }
                 }
                 div { class: "fs-title-actions",
+                    button {
+                        class: if address_bar_open() { "button secondary fs-btn active" } else { "button secondary fs-btn" },
+                        r#type: "button",
+                        title: "Edit / paste path",
+                        onclick: move |_| address_bar_open.set(!address_bar_open()),
+                        Icon { kind: IconKind::Edit, size: 14 }
+                        span { "Path" }
+                    }
                     button {
                         class: "btn-secondary fs-btn",
                         r#type: "button",
@@ -2409,8 +2423,8 @@ pub fn Files() -> Element {
                         }
                     }
 
-                    // ---- Action toolbar ----
-                    div { class: "fs-action-row",
+                    // ---- Action toolbar (contextual: shown when 1+ item selected or clipboard active) ----
+                    div { class: if active_selected_count > 0 || has_clipboard { "fs-action-row is-visible" } else { "fs-action-row is-hidden-empty" },
                         button {
                             class: "fs-action-btn",
                             r#type: "button",
