@@ -2060,7 +2060,7 @@ pub fn Files() -> Element {
                         r#type: "button",
                         title: "Toggle Background Jobs drawer",
                         onclick: move |_| toggle_jobs.call(()),
-                        Icon { kind: IconKind::Layers, size: 15 }
+                        Icon { kind: IconKind::Jobs, size: 15 }
                         span { "Jobs" }
                         if jobs_active_now > 0 {
                             span { class: "fs-badge active", "{jobs_active_now}" }

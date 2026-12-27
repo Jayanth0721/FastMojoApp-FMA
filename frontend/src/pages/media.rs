@@ -2453,10 +2453,10 @@ pub fn Media() -> Element {
                                                     ontouchend: move |e| {
                                                         if let (Some(sx), Some(t)) = (gallery_touch_start_x(), e.touches_changed().first()) {
                                                             let dx = t.client_coordinates().x - sx;
-                                                            if dx > 30.0 && v_idx + 1 < total_v {
+                                                            if dx < -30.0 && v_idx + 1 < total_v {
                                                                 gallery_viewer_index.set(Some(v_idx + 1));
                                                                 gallery_info_open.set(false);
-                                                            } else if dx < -30.0 && v_idx > 0 {
+                                                            } else if dx > 30.0 && v_idx > 0 {
                                                                 gallery_viewer_index.set(Some(v_idx - 1));
                                                                 gallery_info_open.set(false);
                                                             }
@@ -2471,10 +2471,10 @@ pub fn Media() -> Element {
                                                     onpointerup: move |e| {
                                                         if let Some(sx) = gallery_touch_start_x() {
                                                             let dx = e.client_coordinates().x - sx;
-                                                            if dx > 30.0 && v_idx + 1 < total_v {
+                                                            if dx < -30.0 && v_idx + 1 < total_v {
                                                                 gallery_viewer_index.set(Some(v_idx + 1));
                                                                 gallery_info_open.set(false);
-                                                            } else if dx < -30.0 && v_idx > 0 {
+                                                            } else if dx > 30.0 && v_idx > 0 {
                                                                 gallery_viewer_index.set(Some(v_idx - 1));
                                                                 gallery_info_open.set(false);
                                                             }

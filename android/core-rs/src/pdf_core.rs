@@ -567,31 +567,12 @@ fn render_page_rgb(
     let cfg = PdfRenderConfig::new()
         .set_target_width(target_w as i32)
         .set_maximum_height(target_h as i32)
-        .set_format(PdfBitmapFormat::BGR);
+        .set_format(PdfBitmapFormat::BGRA);
     let bitmap = page
         .render_with_config(&cfg)
         .map_err(|e| format!("PDFium render failed: {e}"))?;
-    let w = bitmap.width() as u32;
-    let h = bitmap.height() as u32;
-    let raw = bitmap.as_raw_bytes();
-    let expected = (w as usize).saturating_mul(h as usize).saturating_mul(3);
-    let mut rgb = Vec::with_capacity(expected);
-    if raw.len() >= expected && bitmap.format().ok() == Some(PdfBitmapFormat::BGR) {
-        let row_bytes = (w as usize).saturating_mul(3);
-        let stride = if h > 0 { raw.len() / (h as usize) } else { row_bytes };
-        for y in 0..(h as usize) {
-            let row = &raw[y * stride..y * stride + row_bytes];
-            for px in row.as_chunks::<3>().0 {
-                rgb.push(px[2]);
-                rgb.push(px[1]);
-                rgb.push(px[0]);
-            }
-        }
-    } else {
-        let img = bitmap.as_image().to_rgb8();
-        return Ok((img.width(), img.height(), img.into_raw()));
-    }
-    Ok((w, h, rgb))
+    let img = bitmap.as_image().to_rgb8();
+    Ok((img.width(), img.height(), img.into_raw()))
 }
 
 fn render_page_png_data_url(

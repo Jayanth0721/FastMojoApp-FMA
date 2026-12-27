@@ -618,10 +618,10 @@ pub fn Settings() -> Element {
                     div { class: "setting-header-row",
                         div {
                             h2 { "About FastMojoApp" }
-                            p { "Local-First Desktop & Web Productivity Suite • Zero Cloud Telemetry" }
+                            p { "Fast, offline software for the files you already own." }
                         }
                         div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap;",
-                            span { class: "badge badge-success", "v0.9.19 • AGPL-3.0 Open Source" }
+                            span { class: "badge badge-success", "v0.9.20 • AGPL-3.0 Open Source" }
                             button {
                                 class: "button secondary sm",
                                 disabled: checking_update(),
@@ -653,34 +653,26 @@ pub fn Settings() -> Element {
                         }
                     }
 
-                    div { class: "about-grid", style: "display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-top: 14px;",
+                    p { style: "margin: 14px 0 0; font-size: 0.92rem; line-height: 1.6; color: var(--text-secondary); max-width: 72ch;",
+                        "FastMojoApp brings media playback, file browsing, document conversion, and local notes into one app. Everything runs on your phone or PC — no accounts, no uploads, and no tracking."
+                    }
+
+                    div { class: "about-grid", style: "display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-top: 16px;",
                         div { class: "diag-item",
-                            span { class: "diag-label", "User Interface" }
-                            span { style: "font-size: 0.88rem; font-weight: 600; color: var(--text-primary);", "Dioxus 0.7 (Rust / WASM)" }
+                            span { class: "diag-label", "Files & Media" }
+                            span { style: "font-size: 0.86rem; font-weight: 500; color: var(--text-primary); line-height: 1.45;", "Browse device storage, play local video and audio, cast on Wi-Fi, or watch together." }
                         }
                         div { class: "diag-item",
-                            span { class: "diag-label", "Backend Engine" }
-                            span { style: "font-size: 0.88rem; font-weight: 600; color: var(--text-primary);", "FastAPI (Async Python 3.12)" }
+                            span { class: "diag-label", "Documents & Convert" }
+                            span { style: "font-size: 0.86rem; font-weight: 500; color: var(--text-primary); line-height: 1.45;", "View PDFs, Office files, and convert documents, images, and media offline." }
                         }
                         div { class: "diag-item",
-                            span { class: "diag-label", "Media & Movie Party" }
-                            span { style: "font-size: 0.88rem; font-weight: 600; color: var(--text-primary);", "0-Auth Wireless Cast + 5-Min QR/OTP Sync Party + Projector Mode" }
+                            span { class: "diag-label", "Built With" }
+                            span { style: "font-size: 0.86rem; font-weight: 500; color: var(--text-primary); line-height: 1.45;", "Rust & Dioxus UI, native Android core-rs, FastAPI desktop backend, and FFmpeg." }
                         }
                         div { class: "diag-item",
-                            span { class: "diag-label", "Converter Core" }
-                            span { style: "font-size: 0.88rem; font-weight: 600; color: var(--text-primary);", "Filee Batch Engine + FFmpeg 8.0" }
-                        }
-                        div { class: "diag-item",
-                            span { class: "diag-label", "Aspect Ratios" }
-                            span { style: "font-size: 0.88rem; font-weight: 600; color: var(--text-primary);", "1.43:1 IMAX, 16:9, 21:9, 4:3" }
-                        }
-                        div { class: "diag-item",
-                            span { class: "diag-label", "Privacy & Offline UX" }
-                            span { style: "font-size: 0.88rem; font-weight: 600; color: var(--accent-emerald);", "100% Local LAN • Interactive Lost-at-Sea Fallback" }
-                        }
-                        div { class: "diag-item",
-                            span { class: "diag-label", "License" }
-                            span { style: "font-size: 0.88rem; font-weight: 600; color: var(--text-primary);", "GNU AGPL-3.0-only" }
+                            span { class: "diag-label", "Privacy & Open Source" }
+                            span { style: "font-size: 0.86rem; font-weight: 500; color: var(--accent-emerald); line-height: 1.45;", "Local-only by design. Released under GNU AGPL-3.0." }
                         }
                     }
 

@@ -2,6 +2,13 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.20]
+- **Jobs Icon**: Replaced the duplicate `Layers` icon on File Manager **Jobs** with a distinct minimal calendar + clock stroke icon (`IconKind::Jobs`), keeping `Layers` for the Flux theme.
+- **Editorial About Section**: Rewrote the About card in plain English (BT-style) across Settings and Tutorial, removing buzzword copy while preserving the version badge, Check for Updates action, and AGPL-3.0 / GitHub links.
+- **Gallery Lightbox Swipe**: Restored standard mobile gallery swipe physics — drag right→left (`dx < -30`) opens Next (blocked on last), drag left→right (`dx > 30`) opens Previous (blocked on first).
+- **Mobile Black Band & Empty Space**: Switched mobile (`≤ 1100px`) scroll-container lock (`html, body, #main, .app-shell, .workspace-shell`) from `100dvh` to `height: 100%` to fix the Android 15 Chromium double-inset clipping band and phantom scroll below Quick File Convert.
+- **PDF Color Accuracy**: Switched Android PDF rendering from `PdfBitmapFormat::BGR` + manual swap loop to `PdfBitmapFormat::BGRA` + `bitmap.as_image().to_rgb8()`, fixing swapped underline/highlight colors.
+
 ## [v0.9.19]
 - **Home**: Moved the **All files access / Enable** bar cleanly below the clickable storage banner with `stop_propagation()` so tapping Enable never jumps into File Manager; tightened mobile Home bottom spacing (`main-content`, `home-bottom-grid`, `home-dashboard`).
 - **Audio Cover Art**: Enabled embedded album art extraction (`a_` IDs) via Android `MediaMetadataRetriever.embeddedPicture` + `loadThumbnail` fallback on `/api/media/local-thumb/{item_id}` and overlaid covers on audio tiles & rows.

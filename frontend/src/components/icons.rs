@@ -80,6 +80,7 @@ pub enum IconKind {
     ChevronDown,
     ChevronUp,
     Minus,
+    Jobs,
 }
 
 #[component]
@@ -443,6 +444,15 @@ pub fn Icon(
                 },
                 IconKind::Minus => rsx! {
                     path { d: "M5 12h14" }
+                },
+                // Calendar + clock silhouette for background Jobs queue
+                IconKind::Jobs => rsx! {
+                    path { d: "M21 12.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h7" }
+                    line { x1: "16", y1: "2", x2: "16", y2: "6" }
+                    line { x1: "8", y1: "2", x2: "8", y2: "6" }
+                    line { x1: "3", y1: "10", x2: "21", y2: "10" }
+                    circle { cx: "18", cy: "18", r: "4" }
+                    path { d: "M18 16.3v1.9l1.2.8" }
                 },
             }
         }

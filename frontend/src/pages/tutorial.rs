@@ -97,7 +97,7 @@ pub fn Tutorial() -> Element {
                             h2 { "Architecture" }
                             p { "Local playback, FFmpeg/PDF engines, and optional home-network sharing." }
                         }
-                        span { class: "blueprint-card-badge", "v0.9.19" }
+                        span { class: "blueprint-card-badge", "v0.9.20" }
                     }
                     BlueprintGraphic { kind: BlueprintKind::Architecture }
                 }
@@ -319,26 +319,25 @@ pub fn Tutorial() -> Element {
                         }
                         div { class: "tutorial-card-title",
                             span { "ABOUT" }
-                            h3 { "FastMojoApp v0.9.19 · AGPL-3.0" }
+                            h3 { "FastMojoApp v0.9.20 · AGPL-3.0" }
                         }
                     }
                     div { class: "tutorial-card-body",
+                        p { style: "margin: 0 0 12px; color: var(--text-secondary); line-height: 1.55;",
+                            "Fast, offline software for the files you already own. Built to browse storage, play media, view and convert documents, and keep notes locally — with no accounts or tracking."
+                        }
                         div { class: "tutorial-feature-list",
                             div { class: "tutorial-feature-item",
                                 span { class: "feature-bullet", "•" }
-                                span { strong { "UI: " } "Dioxus 0.7 (Rust / WebAssembly)" }
+                                span { strong { "What it covers: " } "File manager, Gallery, Video & Audio player, PDF & document viewer, converter, and notes vault." }
                             }
                             div { class: "tutorial-feature-item",
                                 span { class: "feature-bullet", "•" }
-                                span { strong { "Backend: " } "FastAPI (Python 3.12) and native Rust core-rs (Windows Beta & Android)" }
+                                span { strong { "How it runs: " } "Rust & Dioxus UI with native Android core-rs and FastAPI desktop backend." }
                             }
                             div { class: "tutorial-feature-item",
                                 span { class: "feature-bullet", "•" }
-                                span { strong { "Privacy: " } "Runs offline locally with no account or telemetry required." }
-                            }
-                            div { class: "tutorial-feature-item",
-                                span { class: "feature-bullet", "•" }
-                                span { strong { "Updates: " } "Downloaded directly inside the app from GitHub Releases with SHA-256 verification." }
+                                span { strong { "Updates: " } "Direct from GitHub Releases inside the app, verified before install." }
                             }
                         }
                     }
