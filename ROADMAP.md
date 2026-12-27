@@ -46,7 +46,7 @@ Lead with the 3 daily jobs FastMojoApp replaces:
 
 ### 2. CTO (Reliability, Speed, Maintainability)
 - [x] Paginate / virtualize Gallery grid for 10,000+ photos
-- [x] Switch Office/PDF preview images from inline base64 JSON to cached binary HTTP endpoints *(Office done in `v0.9.27`; PDF next)*
+- [x] Switch Office/PDF preview images from inline base64 JSON to cached binary HTTP endpoints *(Office in `v0.9.27`, PDF in `v0.9.30`)*
 - [ ] Split `frontend/src/pages/media.rs` into focused submodules (`gallery`, `player`, `local_browser`)
 - [ ] Split `frontend/assets/app.css` into scoped stylesheets (`base`, `home`, `files`, `media`, `reader`)
 - [x] Add local-only Diagnostics Log view in Settings (last 200 errors, scan counts, cache stats) *(session ring-buffer shipped in `v0.9.29`)*

@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
-use axum::extract::{Multipart, State};
-use axum::http::StatusCode;
+use axum::extract::{Multipart, Query, State};
+use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
@@ -731,6 +731,85 @@ pub(crate) fn render_page_bytes(pdf_bytes: Vec<u8>, page_num: i64, zoom: f64, pa
     match res {
         Ok(v) => v,
         Err(e) => json!({ "success": false, "error": e }),
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct FsPdfInfoQuery {
+    pub path: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct FsPdfPageQuery {
+    pub path: String,
+    pub page: Option<usize>,
+    pub scale: Option<f64>,
+}
+
+/// `GET /api/fs/pdf-info?path=...`: returns `{ page_count }` without uploading PDF bytes.
+pub async fn fs_pdf_info(Query(q): Query<FsPdfInfoQuery>) -> Response {
+    let path = match crate::fs_manager::validate_fs_path(&q.path) {
+        Ok(p) => p,
+        Err(st) => return crate::fs_manager::json_error(st, "Invalid path"),
+    };
+    let res = tokio::task::spawn_blocking(move || -> Result<usize, (StatusCode, String)> {
+        let bytes = fs::read(&path)
+            .map_err(|e| (StatusCode::NOT_FOUND, format!("Cannot read PDF: {e}")))?;
+        with_pdfium(move |pdfium| {
+            let doc = open_pdfium_doc(pdfium, &bytes, "")
+                .map_err(|e| format!("Invalid or corrupt PDF: {e}"))?;
+            Ok(doc.pages().len() as usize)
+        })
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))
+    })
+    .await;
+    match res {
+        Ok(Ok(count)) => Json(json!({ "page_count": count })).into_response(),
+        Ok(Err((st, msg))) => crate::fs_manager::json_error(st, &msg),
+        Err(_) => crate::fs_manager::json_error(StatusCode::INTERNAL_SERVER_ERROR, "PDF info worker failed"),
+    }
+}
+
+/// `GET /api/fs/pdf-page?path=...&page=1&scale=1.5`: streams one rendered PDF page as raw PNG bytes.
+pub async fn fs_pdf_page(Query(q): Query<FsPdfPageQuery>) -> Response {
+    let path = match crate::fs_manager::validate_fs_path(&q.path) {
+        Ok(p) => p,
+        Err(st) => return crate::fs_manager::json_error(st, "Invalid path"),
+    };
+    let page_num = q.page.unwrap_or(1).max(1);
+    let scale = q.scale.unwrap_or(1.5).clamp(0.4, 3.0) as f32;
+    let res = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, (StatusCode, String)> {
+        let bytes = fs::read(&path)
+            .map_err(|e| (StatusCode::NOT_FOUND, format!("Cannot read PDF: {e}")))?;
+        with_pdfium(move |pdfium| {
+            let doc = open_pdfium_doc(pdfium, &bytes, "")
+                .map_err(|e| format!("Invalid or corrupt PDF: {e}"))?;
+            let total = doc.pages().len() as usize;
+            if total == 0 {
+                return Err("PDF contains zero pages.".to_string());
+            }
+            let idx = (page_num - 1).min(total - 1);
+            let page = doc
+                .pages()
+                .get(idx as u16)
+                .map_err(|e| format!("Failed loading page {}: {e}", idx + 1))?;
+            let (w, h, rgb) = render_page_rgb(&page, scale, MAX_RENDER_SIDE_PX)?;
+            encode_rgb_png_bytes(w, h, &rgb)
+        })
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))
+    })
+    .await;
+    match res {
+        Ok(Ok(png)) => (
+            [
+                (header::CONTENT_TYPE, "image/png"),
+                (header::CACHE_CONTROL, "private, max-age=300"),
+            ],
+            png,
+        )
+            .into_response(),
+        Ok(Err((st, msg))) => crate::fs_manager::json_error(st, &msg),
+        Err(_) => crate::fs_manager::json_error(StatusCode::INTERNAL_SERVER_ERROR, "PDF render worker failed"),
     }
 }
 

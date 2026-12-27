@@ -366,6 +366,8 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/fs/text", get(fs_manager::fs_text))
         .route("/api/fs/office-preview", get(crate::fs_office::fs_office_preview))
         .route("/api/fs/office-media", get(crate::fs_office::fs_office_media))
+        .route("/api/fs/pdf-info", get(crate::pdf_core::fs_pdf_info))
+        .route("/api/fs/pdf-page", get(crate::pdf_core::fs_pdf_page))
         // Phase C File Manager routes (index/search + virtual archive browsing; local-only)
         .route("/api/fs/search", get(fs_index::fs_search))
         .route("/api/fs/index/status", get(fs_index::fs_index_status))

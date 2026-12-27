@@ -160,11 +160,8 @@ pub fn FsQuickLook(
     let mut text_res = use_signal(|| Option::<FsTextResponse>::None);
     let mut office_res = use_signal(|| Option::<OfficePreviewResponse>::None);
     let mut active_sheet = use_signal(|| 0usize);
-    let mut pdf_pages = use_signal(Vec::<(usize, String)>::new);
-    let mut pdf_gen = use_signal(|| 0u64);
-    let mut pdf_bytes = use_signal(Vec::<u8>::new);
     let mut pdf_page_count = use_signal(|| 0usize);
-    let mut pdf_more_loading = use_signal(|| false);
+    let mut pdf_show_limit = use_signal(|| 40usize);
     let mut zoom = use_signal(|| 1.0_f64);
     let mut menu_open = use_signal(|| false);
     let mut find_open = use_signal(|| false);
@@ -205,12 +202,8 @@ pub fn FsQuickLook(
         text_res.set(None);
         office_res.set(None);
         active_sheet.set(0);
-        pdf_pages.set(Vec::new());
-        let next_gen = pdf_gen.peek().wrapping_add(1);
-        pdf_gen.set(next_gen);
-        pdf_bytes.set(Vec::new());
         pdf_page_count.set(0);
-        pdf_more_loading.set(false);
+        pdf_show_limit.set(40);
         zoom.set(1.0);
         menu_open.set(false);
         find_open.set(false);
@@ -243,94 +236,17 @@ pub fn FsQuickLook(
             loading.set(true);
             let api = api_effect.clone();
             spawn(async move {
-                match api.fs_fetch_bytes(&path).await {
-                    Ok(bytes) => {
-                        if *pdf_gen.peek() != next_gen {
-                            return;
-                        }
-                        pdf_bytes.set(bytes.clone());
-                        match api.pdf_render_page(&name, bytes.clone(), 1, 1.5, "", &[]).await {
-                            Ok(res) if res.success && !res.image.is_empty() => {
-                                if *pdf_gen.peek() != next_gen {
-                                    return;
-                                }
-                                let total = res.page_count.max(1);
-                                pdf_page_count.set(total);
-                                pdf_pages.set(vec![(1, res.image)]);
-                                loading.set(false);
-                                let initial_cap = total.min(25);
-                                if initial_cap >= 2 {
-                                    pdf_more_loading.set(true);
-                                    for p in 2..=initial_cap {
-                                        if *pdf_gen.peek() != next_gen {
-                                            break;
-                                        }
-                                        if let Ok(pr) = api.pdf_render_page(&name, bytes.clone(), p, 1.5, "", &[]).await {
-                                            if pr.success && !pr.image.is_empty() && *pdf_gen.peek() == next_gen {
-                                                let mut list = pdf_pages.read().clone();
-                                                list.push((p, pr.image));
-                                                pdf_pages.set(list);
-                                            }
-                                        }
-                                    }
-                                    if *pdf_gen.peek() == next_gen {
-                                        pdf_more_loading.set(false);
-                                    }
-                                }
-                                return;
-                            }
-                            Ok(res) => error.set(Some(
-                                res.error
-                                    .unwrap_or_else(|| "Could not render the PDF preview".to_string()),
-                            )),
-                            Err(err) => error.set(Some(err)),
-                        }
+                match api.fs_pdf_info(&path).await {
+                    Ok(total) if total > 0 => {
+                        pdf_page_count.set(total);
                     }
+                    Ok(_) => error.set(Some("PDF contains zero pages.".to_string())),
                     Err(err) => error.set(Some(err)),
                 }
                 loading.set(false);
             });
         }
     });
-
-    let load_more_pdf_pages = {
-        let api = api.clone();
-        let name = entry.name.clone();
-        Callback::new(move |_: ()| {
-            if pdf_more_loading() {
-                return;
-            }
-            let bytes = pdf_bytes.read().clone();
-            let total = pdf_page_count();
-            let loaded = pdf_pages.read().len();
-            if bytes.is_empty() || loaded >= total {
-                return;
-            }
-            let start = loaded + 1;
-            let end = (loaded + 25).min(total);
-            let cur_gen = *pdf_gen.peek();
-            let api = api.clone();
-            let name = name.clone();
-            pdf_more_loading.set(true);
-            spawn(async move {
-                for p in start..=end {
-                    if *pdf_gen.peek() != cur_gen {
-                        break;
-                    }
-                    if let Ok(pr) = api.pdf_render_page(&name, bytes.clone(), p, 1.5, "", &[]).await {
-                        if pr.success && !pr.image.is_empty() && *pdf_gen.peek() == cur_gen {
-                            let mut list = pdf_pages.read().clone();
-                            list.push((p, pr.image));
-                            pdf_pages.set(list);
-                        }
-                    }
-                }
-                if *pdf_gen.peek() == cur_gen {
-                    pdf_more_loading.set(false);
-                }
-            });
-        })
-    };
 
     let size_label = if entry.is_dir {
         "Folder".to_string()
@@ -354,9 +270,8 @@ pub fn FsQuickLook(
     let is_docx = ext == "docx";
     let api_media = api.clone();
 
-    let pdf_pages_now = pdf_pages.read().clone();
-    let pdf_loaded_count = pdf_pages_now.len();
-    let total_pdf_pages = pdf_page_count().max(1);
+    let total_pdf_pages = pdf_page_count();
+    let pdf_shown_pages = total_pdf_pages.min(pdf_show_limit());
     let zoom_pct = (zoom() * 100.0).round() as i32;
     let find_q_lower = find_query.read().trim().to_lowercase();
 
@@ -746,7 +661,7 @@ pub fn FsQuickLook(
 
                 // ---- Main Content Stage ----
                 div { class: if use_google_shell { "gdoc-body" } else { "fs-quicklook-body" },
-                    if loading() && (!is_pdf || pdf_pages_now.is_empty()) {
+                    if loading() && (!is_pdf || total_pdf_pages == 0) {
                         div { class: "fs-quicklook-loading", "Opening {badge_label}…" }
                     } else if let Some(err) = error() {
                         div { class: "fs-quicklook-error",
@@ -769,26 +684,30 @@ pub fn FsQuickLook(
                         }
                     } else if is_pdf {
                         div { class: "gdoc-pdf-stage",
-                            for (pnum, pimg) in pdf_pages_now.iter() {
-                                div { id: "gdoc-pdfp-{pnum}", key: "pdfp-{pnum}", class: "gdoc-pdf-page-wrap",
-                                    img {
-                                        class: "gdoc-pdf-page",
-                                        src: "{pimg}",
-                                        alt: "{entry.name} - page {pnum}",
-                                        style: "{pdf_zoom_style}",
-                                        draggable: "false",
+                            for pnum in 1..=pdf_shown_pages {
+                                {
+                                    let page_url = api.fs_pdf_page_url(&entry.path, pnum, 1.5);
+                                    rsx! {
+                                        div { id: "gdoc-pdfp-{pnum}", key: "pdfp-{pnum}", class: "gdoc-pdf-page-wrap",
+                                            img {
+                                                class: "gdoc-pdf-page",
+                                                src: "{page_url}",
+                                                alt: "{entry.name} - page {pnum}",
+                                                style: "{pdf_zoom_style}",
+                                                loading: "lazy",
+                                                draggable: "false",
+                                            }
+                                            span { class: "gdoc-pdf-page-chip", "{pnum} / {total_pdf_pages}" }
+                                        }
                                     }
-                                    span { class: "gdoc-pdf-page-chip", "{pnum} / {total_pdf_pages}" }
                                 }
                             }
-                            if pdf_more_loading() {
-                                div { class: "gdoc-pdf-status", "Loading pages ({pdf_loaded_count} / {total_pdf_pages})…" }
-                            } else if pdf_loaded_count < total_pdf_pages {
+                            if pdf_shown_pages < total_pdf_pages {
                                 button {
                                     class: "btn-secondary",
                                     r#type: "button",
-                                    onclick: move |_| load_more_pdf_pages.call(()),
-                                    "Load more pages ({pdf_loaded_count} / {total_pdf_pages})"
+                                    onclick: move |_| pdf_show_limit.set(pdf_show_limit() + 40),
+                                    "Load more pages ({pdf_shown_pages} / {total_pdf_pages})"
                                 }
                             }
                         }

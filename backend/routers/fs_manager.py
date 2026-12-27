@@ -439,6 +439,54 @@ async def fs_office_media(request: Request, path: str, entry: str) -> Response:
     return FastResponse(content=data, media_type=mime, headers={"Cache-Control": "private, max-age=300"})
 
 
+@router.get("/api/fs/pdf-info")
+async def fs_pdf_info(request: Request, path: str) -> dict[str, Any]:
+    from pathlib import Path
+
+    _require_local(request)
+    p = Path(path).expanduser()
+    if not p.is_file():
+        raise HTTPException(status_code=404, detail="PDF not found")
+    try:
+        import fitz
+
+        with fitz.open(str(p)) as doc:
+            return {"page_count": len(doc)}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Cannot read PDF: {exc}")
+
+
+@router.get("/api/fs/pdf-page")
+async def fs_pdf_page(request: Request, path: str, page: int = 1, scale: float = 1.5) -> Response:
+    from pathlib import Path
+    from fastapi.responses import Response as FastResponse
+
+    _require_local(request)
+    p = Path(path).expanduser()
+    if not p.is_file():
+        raise HTTPException(status_code=404, detail="PDF not found")
+    clamped_scale = max(0.4, min(3.0, float(scale)))
+    try:
+        import fitz
+
+        with fitz.open(str(p)) as doc:
+            if len(doc) == 0:
+                raise HTTPException(status_code=400, detail="PDF contains zero pages")
+            idx = max(0, min(len(doc) - 1, int(page) - 1))
+            mat = fitz.Matrix(clamped_scale, clamped_scale)
+            pix = doc[idx].get_pixmap(matrix=mat, alpha=False)
+            png_bytes = pix.tobytes("png")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Failed rendering PDF page: {exc}")
+    return FastResponse(
+        content=png_bytes,
+        media_type="image/png",
+        headers={"Cache-Control": "private, max-age=300"},
+    )
+
+
 # ---------------------------------------------------------------------------
 # Phase B: background jobs, batch rename and File Shelf
 # ---------------------------------------------------------------------------

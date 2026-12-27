@@ -2585,6 +2585,29 @@ impl ApiClient {
         fs_parse_json(resp).await
     }
 
+    pub async fn fs_pdf_info(&self, path: &str) -> Result<usize, String> {
+        let url = format!("/api/fs/pdf-info?path={}", encode_uri_component(path));
+        let resp = self
+            .client
+            .get(self.url(&url))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        let val: serde_json::Value = fs_parse_json(resp).await?;
+        val.get("page_count")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as usize)
+            .ok_or_else(|| "Missing page_count in PDF info response".to_string())
+    }
+
+    pub fn fs_pdf_page_url(&self, path: &str, page: usize, scale: f64) -> String {
+        self.url(&format!(
+            "/api/fs/pdf-page?path={}&page={}&scale={scale:.2}",
+            encode_uri_component(path),
+            page
+        ))
+    }
+
     pub async fn fs_open_local_media(
         &self,
         path: &str,
