@@ -1409,6 +1409,34 @@ pub struct FsTextResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct OfficePreviewBlock {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct OfficePreviewSection {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub blocks: Vec<OfficePreviewBlock>,
+    #[serde(default)]
+    pub rows: Vec<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct OfficePreviewResponse {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub sections: Vec<OfficePreviewSection>,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct FsOpenLocalMediaResponse {
     #[serde(default)]
     pub success: bool,

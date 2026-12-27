@@ -40,7 +40,7 @@ const DOCUMENT_EXTENSIONS: &[&str] = &[
 ];
 const ARCHIVE_EXTENSIONS: &[&str] = &["zip", "7z", "rar", "tar", "gz", "bz2", "xz", "tgz", "iso"];
 
-fn json_error(status: StatusCode, detail: &str) -> Response {
+pub(crate) fn json_error(status: StatusCode, detail: &str) -> Response {
     (status, Json(json!({ "detail": detail }))).into_response()
 }
 

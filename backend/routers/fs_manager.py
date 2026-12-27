@@ -177,6 +177,167 @@ async def fs_text(request: Request, path: str, max_bytes: int = fs_manager.MAX_T
     return await _run_bounded(fs_manager.read_text_preview, path, max_bytes=max_bytes)
 
 
+def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
+    import re
+    import zipfile
+    import xml.etree.ElementTree as ET
+    from pathlib import Path
+
+    p = Path(raw_path).expanduser()
+    if not p.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    ext = p.suffix.lower().lstrip(".")
+
+    def local(tag: str) -> str:
+        return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+    def col_idx(cell_ref: str) -> int:
+        col = 0
+        for ch in cell_ref:
+            if ch.isalpha():
+                col = col * 26 + (ord(ch.upper()) - ord("A") + 1)
+            else:
+                break
+        return max(0, col - 1)
+
+    with zipfile.ZipFile(p, "r") as zf:
+        if ext == "docx":
+            data = zf.read("word/document.xml")
+            root = ET.fromstring(data)
+            blocks: list[dict[str, str]] = []
+            rows: list[list[str]] = []
+            truncated = False
+            body = next((el for el in root.iter() if local(el.tag) == "body"), root)
+            for child in body:
+                tag = local(child.tag)
+                if tag == "p":
+                    kind = "paragraph"
+                    for el in child.iter():
+                        lt = local(el.tag)
+                        if lt == "pStyle":
+                            val = next((v for k, v in el.attrib.items() if local(k) == "val"), "")
+                            if "heading" in val.lower() or "title" in val.lower():
+                                kind = "heading"
+                        elif lt == "numPr":
+                            kind = "list"
+                    txt = "".join(el.text or "" for el in child.iter() if local(el.tag) == "t").strip()
+                    if txt:
+                        if len(blocks) < 600:
+                            blocks.append({"kind": kind, "text": txt})
+                        else:
+                            truncated = True
+                elif tag == "tbl":
+                    for tr in child:
+                        if local(tr.tag) != "tr":
+                            continue
+                        row: list[str] = []
+                        for tc in tr:
+                            if local(tc.tag) != "tc":
+                                continue
+                            ct = "\n".join(
+                                "".join(t.text or "" for t in pp.iter() if local(t.tag) == "t").strip()
+                                for pp in tc.iter()
+                                if local(pp.tag) == "p"
+                            ).strip()
+                            row.append(ct)
+                        if row and len(rows) < 200:
+                            rows.append(row[:40])
+                        elif len(rows) >= 200:
+                            truncated = True
+            return {"kind": "docx", "sections": [{"title": "Document", "blocks": blocks, "rows": rows}], "truncated": truncated}
+
+        if ext == "xlsx":
+            shared: list[str] = []
+            if "xl/sharedStrings.xml" in zf.namelist():
+                sr = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+                for si in sr.iter():
+                    if local(si.tag) == "si":
+                        shared.append("".join(t.text or "" for t in si.iter() if local(t.tag) == "t"))
+            names: list[str] = []
+            if "xl/workbook.xml" in zf.namelist():
+                wb = ET.fromstring(zf.read("xl/workbook.xml"))
+                for sh in wb.iter():
+                    if local(sh.tag) == "sheet":
+                        nm = next((v for k, v in sh.attrib.items() if local(k) == "name"), "")
+                        if nm:
+                            names.append(nm)
+            sheets = sorted(
+                (
+                    (int(m.group(1)), n)
+                    for n in zf.namelist()
+                    if (m := re.fullmatch(r"xl/worksheets/sheet(\d+)\.xml", n))
+                ),
+                key=lambda x: x[0],
+            )
+            truncated = len(sheets) > 10
+            sections: list[dict[str, Any]] = []
+            for idx, (num, sname) in enumerate(sheets[:10]):
+                sh_root = ET.fromstring(zf.read(sname))
+                srows: list[list[str]] = []
+                for row_el in sh_root.iter():
+                    if local(row_el.tag) != "row":
+                        continue
+                    cur: list[str] = []
+                    for c_el in row_el:
+                        if local(c_el.tag) != "c":
+                            continue
+                        ctype = next((v for k, v in c_el.attrib.items() if local(k) == "t"), "")
+                        cref = next((v for k, v in c_el.attrib.items() if local(k) == "r"), "")
+                        pos = col_idx(cref) if cref else len(cur)
+                        val_txt = "".join(t.text or "" for t in c_el.iter() if local(t.tag) in ("v", "t")).strip()
+                        if ctype == "s":
+                            try:
+                                val_txt = shared[int(val_txt)]
+                            except Exception:
+                                val_txt = ""
+                        elif ctype == "b":
+                            val_txt = "TRUE" if val_txt == "1" else "FALSE"
+                        if pos < 40:
+                            while len(cur) <= pos:
+                                cur.append("")
+                            cur[pos] = val_txt
+                        else:
+                            truncated = True
+                    if any(cur):
+                        if len(srows) < 200:
+                            srows.append(cur)
+                        else:
+                            truncated = True
+                sections.append({"title": names[idx] if idx < len(names) else f"Sheet {num}", "blocks": [], "rows": srows})
+            return {"kind": "xlsx", "sections": sections, "truncated": truncated}
+
+        if ext == "pptx":
+            slides = sorted(
+                (
+                    (int(m.group(1)), n)
+                    for n in zf.namelist()
+                    if (m := re.fullmatch(r"ppt/slides/slide(\d+)\.xml", n))
+                ),
+                key=lambda x: x[0],
+            )
+            truncated = len(slides) > 60
+            sections = []
+            for num, sname in slides[:60]:
+                sl_root = ET.fromstring(zf.read(sname))
+                blocks = []
+                for p_el in sl_root.iter():
+                    if local(p_el.tag) != "p":
+                        continue
+                    txt = "".join(t.text or "" for t in p_el.iter() if local(t.tag) == "t").strip()
+                    if txt:
+                        blocks.append({"kind": "heading" if not blocks else "paragraph", "text": txt})
+                sections.append({"title": f"Slide {num}", "blocks": blocks, "rows": []})
+            return {"kind": "pptx", "sections": sections, "truncated": truncated}
+
+    raise HTTPException(status_code=400, detail="Only .docx, .xlsx, and .pptx are supported for inline preview")
+
+
+@router.get("/api/fs/office-preview")
+async def fs_office_preview(request: Request, path: str) -> dict[str, Any]:
+    _require_local(request)
+    return await _run_bounded(_extract_office_preview_sync, path)
+
+
 # ---------------------------------------------------------------------------
 # Phase B: background jobs, batch rename and File Shelf
 # ---------------------------------------------------------------------------

@@ -2,6 +2,13 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.23]
+- **In-App Google-Style Document Reader**: Added full-screen Google Docs/Sheets/Slides/Drive-style viewer for `.pdf`, `.docx`, `.xlsx`, `.pptx`, `.csv`, `.tsv`, `.md`, and `.txt` with color-coded header badge, inline Find bar, and frosted `⋮` 3-dots menu (Find in file, Zoom, Open with app, Download, File details, Fullscreen). Backed by zero-new-dependency `GET /api/fs/office-preview` in both Android Rust `core-rs` (`zip` + `quick-xml`) and desktop Python (`zipfile` + `ElementTree`).
+- **Mobile & Desktop Layout Fix**: Scoped the `v0.9.22` stacking-context rule strictly to `.app-shell > .workspace-shell` (fixing broken `position: fixed` on mobile `.sidebar` drawer, Setup Wizard, desktop `.toast-viewport`, and full-width PDF Workbench). Scoped mobile `.welcome-hero` breakout margins cleanly.
+- **Desktop File Manager**: Removed extra `- var(--footer-height) - 96px` height deduction from `.fs-explorer` so File Manager fills the desktop window cleanly down to the 22px bottom padding.
+- **Desktop Video Gallery**: Added missing `GET /api/media/local-thumb/{item_id}` (images directly + cached `ffmpeg` video frames), expanded `.lf-shell` to `min(1160px, 92vw)`, removed broken overflowing `alt` text, and added crisp 16:10 video cards with hover play button, duration pill, and title gradient bar.
+- **PDF Workbench & Cleanup**: Fixed literal `Pages ({card_len})`, `Markups`, and `2D Measures` strings (`format!(...)`), removed green/blue version pill badges from Tutorial/Roadmap/Settings, and added GitHub contribution welcome sentence to About sections.
+
 ## [v0.9.22]
 - **UI Experiment (single-block CSS in `app.css`)**: Added 8-point spacing grid (`--space-half`..`--space-8`), modular fluid type scale (`--text-xs`..`--text-display` + `--text-metric`), stronger visual hierarchy, edge-to-edge full-bleed Home hero, theme-aware layered glass surfaces (`backdrop-filter: blur(18px) saturate(160%)` + top rim highlights), and soft ambient light radial backdrop orbs.
 - **Android Release Signing**: First release signed with the permanent self-signed `fastmojo-release.jks` keystore stored in GitHub Secrets (one-time uninstall/reinstall from older ephemeral-signed APKs; all future updates install cleanly in place).

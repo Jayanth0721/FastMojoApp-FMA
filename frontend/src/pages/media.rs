@@ -2175,7 +2175,7 @@ pub fn Media() -> Element {
                                                                     span { "{bucket_label}" }
                                                                     span { class: "lf-gallery-count", "{bucket_items.len()}" }
                                                                 }
-                                                                div { class: "lf-gallery-grid",
+                                                                div { class: if lf_category_filter().as_deref() == Some("video") { "lf-gallery-grid is-video-grid" } else { "lf-gallery-grid" },
                                                                     for item in bucket_items {
                                                                         {
                                                                             let item_name = item.name.clone();
@@ -2204,7 +2204,7 @@ pub fn Media() -> Element {
                                                                             rsx! {
                                                                                 button {
                                                                                     key: "lfgi-{item.id}",
-                                                                                    class: "lf-gallery-tile",
+                                                                                    class: if is_vid { "lf-gallery-tile is-video-tile" } else { "lf-gallery-tile" },
                                                                                     r#type: "button",
                                                                                     title: "{display_name}",
                                                                                     onclick: move |_| {
@@ -2253,22 +2253,23 @@ pub fn Media() -> Element {
                                                                                         img {
                                                                                             class: "lf-gallery-media",
                                                                                             src: "{thumb_url}",
-                                                                                            alt: "{display_name}",
+                                                                                            alt: "",
                                                                                             loading: "lazy",
                                                                                         }
                                                                                     } else if is_vid {
                                                                                         img {
                                                                                             class: "lf-gallery-media",
                                                                                             src: "{thumb_url}",
-                                                                                            alt: "{display_name}",
+                                                                                            alt: "",
                                                                                             loading: "lazy",
                                                                                         }
                                                                                         span { class: "lf-gallery-play-badge",
-                                                                                            Icon { kind: IconKind::Play, size: 16 }
+                                                                                            Icon { kind: IconKind::Play, size: 18 }
                                                                                         }
                                                                                         if let Some(ref d) = dur_txt {
                                                                                             span { class: "lf-gallery-dur", "{d}" }
                                                                                         }
+                                                                                        span { class: "lf-gallery-tile-title", "{display_name}" }
                                                                                     } else {
                                                                                         div { class: "lf-gallery-audio-tile",
                                                                                             Icon { kind: IconKind::Music, size: 26 }

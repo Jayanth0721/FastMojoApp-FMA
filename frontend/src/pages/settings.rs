@@ -621,7 +621,7 @@ pub fn Settings() -> Element {
                             p { "Fast, offline software for the files you already own." }
                         }
                         div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap;",
-                            span { class: "badge badge-success", "v0.9.22 • AGPL-3.0 Open Source" }
+                            span { style: "font-size: 0.82rem; color: var(--text-muted); font-weight: 500;", "v0.9.23 • AGPL-3.0 Open Source" }
                             button {
                                 class: "button secondary sm",
                                 disabled: checking_update(),
@@ -679,14 +679,14 @@ pub fn Settings() -> Element {
                     div { style: "margin-top: 16px; padding: 14px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); font-size: 0.84rem; color: var(--text-secondary); line-height: 1.5;",
                         p { style: "margin: 0 0 6px 0;",
                             strong { style: "color: var(--text-primary);", "License & Source Code: " }
-                            "Licensed under GNU AGPL-3.0. "
+                            "Licensed under GNU AGPL-3.0. FastMojoApp is open source on "
                             a {
                                 href: "https://github.com/Jayanth0721/FastMojoApp-FMA",
                                 target: "_blank",
                                 rel: "noopener noreferrer",
-                                "Source Code"
+                                "GitHub"
                             }
-                            " • "
+                            " — we welcome your contributions, bug reports, and ideas. "
                             a {
                                 href: "https://github.com/Jayanth0721/FastMojoApp-FMA/blob/main/LICENSE",
                                 target: "_blank",

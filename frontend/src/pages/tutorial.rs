@@ -97,7 +97,6 @@ pub fn Tutorial() -> Element {
                             h2 { "Architecture" }
                             p { "Local playback, FFmpeg/PDF engines, and optional home-network sharing." }
                         }
-                        span { class: "blueprint-card-badge", "v0.9.22" }
                     }
                     BlueprintGraphic { kind: BlueprintKind::Architecture }
                 }
@@ -319,7 +318,7 @@ pub fn Tutorial() -> Element {
                         }
                         div { class: "tutorial-card-title",
                             span { "ABOUT" }
-                            h3 { "FastMojoApp v0.9.22 · AGPL-3.0" }
+                            h3 { "FastMojoApp v0.9.23 · AGPL-3.0" }
                         }
                     }
                     div { class: "tutorial-card-body",
@@ -338,6 +337,20 @@ pub fn Tutorial() -> Element {
                             div { class: "tutorial-feature-item",
                                 span { class: "feature-bullet", "•" }
                                 span { strong { "Updates: " } "Direct from GitHub Releases inside the app, verified before install." }
+                            }
+                            div { class: "tutorial-feature-item",
+                                span { class: "feature-bullet", "•" }
+                                span {
+                                    strong { "Open Source: " }
+                                    "Find the source code on "
+                                    a {
+                                        href: "https://github.com/Jayanth0721/FastMojoApp-FMA",
+                                        target: "_blank",
+                                        rel: "noopener noreferrer",
+                                        "GitHub"
+                                    }
+                                    " — we welcome your contributions, bug reports, and ideas."
+                                }
                             }
                         }
                     }

@@ -12900,7 +12900,7 @@ video.player-video::-webkit-media-text-track-container {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  height: calc(100dvh - var(--header-height) - var(--footer-height) - 96px);
+  height: calc(100dvh - var(--header-height) - 44px);
   min-height: 460px;
   outline: none;
 }
@@ -16076,8 +16076,83 @@ video.player-video::-webkit-media-text-track-container {
 @media (min-width: 768px) {
     .lf-gallery-grid {
         grid-template-columns: repeat(7, minmax(0, 1fr));
-        gap: 5px;
+        gap: 6px;
     }
+    .lf-gallery-grid.is-video-grid {
+        grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+        gap: 14px;
+    }
+}
+
+/* Desktop Local Media / Video Gallery modal expansion + polished 16:9 video cards */
+@media (min-width: 900px) {
+    .lf-shell {
+        width: min(1160px, 92vw);
+        max-height: min(88dvh, 860px);
+        background: rgba(14, 18, 26, 0.84);
+        backdrop-filter: blur(22px) saturate(160%);
+        -webkit-backdrop-filter: blur(22px) saturate(160%);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+    }
+}
+
+.lf-gallery-tile.is-video-tile {
+    aspect-ratio: 16 / 10;
+    border-radius: 10px;
+    background: linear-gradient(145deg, #161c28 0%, #0b0f17 100%);
+    transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.lf-gallery-tile.is-video-tile:hover {
+    transform: translateY(-2px);
+    border-color: rgba(255, 255, 255, 0.24);
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+}
+
+.lf-gallery-tile.is-video-tile .lf-gallery-play-badge {
+    width: 42px;
+    height: 42px;
+    background: rgba(15, 23, 42, 0.68);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    transition: transform 160ms ease, background 160ms ease;
+}
+
+.lf-gallery-tile.is-video-tile:hover .lf-gallery-play-badge {
+    transform: scale(1.08);
+    background: var(--primary);
+    border-color: transparent;
+}
+
+.lf-gallery-tile-title {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 20px 10px 8px;
+    background: linear-gradient(to top, rgba(6, 8, 12, 0.92) 0%, rgba(6, 8, 12, 0.45) 55%, transparent 100%);
+    color: #f1f5f9;
+    font-size: 0.78rem;
+    font-weight: 500;
+    line-height: 1.25;
+    text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
+}
+
+.lf-gallery-tile.is-video-tile .lf-gallery-dur {
+    right: 8px;
+    top: 8px;
+    bottom: auto;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: rgba(0, 0, 0, 0.74);
+    font-size: 0.7rem;
+    font-variant-numeric: tabular-nums;
 }
 
 .lf-gallery-tile {
@@ -16909,7 +16984,7 @@ video.player-video::-webkit-media-text-track-container {
         radial-gradient(720px 520px at 52% 96%, var(--exp-orb-3), transparent 72%);
 }
 
-.app-shell > * {
+.app-shell > .workspace-shell {
     position: relative;
     z-index: 1;
 }
@@ -17107,6 +17182,10 @@ video.player-video::-webkit-media-text-track-container {
 /* Mobile refinements keeping 8pt grid + full-bleed hero */
 @media (max-width: 1100px) {
     .welcome-hero {
+        width: auto;
+        margin-left: -14px;
+        margin-right: -14px;
+        margin-top: -16px;
         padding: var(--space-4) var(--space-2);
     }
     .home-dashboard {
@@ -17118,4 +17197,503 @@ video.player-video::-webkit-media-text-track-container {
     .home-storage-tiles {
         gap: var(--space-1);
     }
+}
+
+/* ============================================================================
+   Google Docs / Sheets / Slides / Drive Style In-App Document Reader
+   ============================================================================ */
+
+.gdoc-backdrop.is-fullscreen {
+    padding: 0 !important;
+}
+
+.gdoc-shell {
+    width: min(1040px, 94vw);
+    height: min(90dvh, 880px);
+    max-height: none;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    border-radius: 14px;
+}
+
+.gdoc-shell.is-fullscreen {
+    width: 100vw !important;
+    height: 100dvh !important;
+    max-width: 100vw !important;
+    max-height: 100dvh !important;
+    border-radius: 0 !important;
+    border: none !important;
+}
+
+.gdoc-topbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    background: var(--bg-surface);
+    border-bottom: 1px solid var(--border-subtle);
+    flex-shrink: 0;
+    z-index: 20;
+}
+
+.gdoc-icon-btn {
+    width: 38px;
+    height: 38px;
+    border-radius: 999px;
+    border: none;
+    background: transparent;
+    color: var(--text-primary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 140ms ease;
+}
+
+.gdoc-icon-btn.sm {
+    width: 32px;
+    height: 32px;
+}
+
+.gdoc-icon-btn:hover,
+.gdoc-icon-btn.active {
+    background: var(--bg-surface-hover);
+}
+
+.gdoc-icon-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+}
+
+.gdoc-dots {
+    font-size: 1.35rem;
+    font-weight: 700;
+    line-height: 1;
+}
+
+.gdoc-format-badge {
+    padding: 4px 7px;
+    border-radius: 6px;
+    font-size: 0.68rem;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    color: #fff;
+    flex-shrink: 0;
+}
+
+.gdoc-format-badge.lg {
+    padding: 8px 14px;
+    font-size: 0.9rem;
+    border-radius: 10px;
+}
+
+.gdoc-format-badge.is-pdf { background: #dc2626; }
+.gdoc-format-badge.is-doc { background: #2563eb; }
+.gdoc-format-badge.is-xls { background: #16a34a; }
+.gdoc-format-badge.is-ppt { background: #ea580c; }
+.gdoc-format-badge.is-txt { background: #475569; }
+.gdoc-format-badge.is-other { background: #64748b; }
+
+.gdoc-title-col {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+
+.gdoc-title {
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.gdoc-subtitle {
+    font-size: 0.74rem;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.gdoc-topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+}
+
+.gdoc-menu-anchor {
+    position: relative;
+}
+
+.gdoc-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    min-width: 224px;
+    padding: 6px;
+    border-radius: 12px;
+    background: rgba(20, 24, 34, 0.94);
+    backdrop-filter: blur(20px) saturate(160%);
+    -webkit-backdrop-filter: blur(20px) saturate(160%);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    z-index: 2700;
+}
+
+:root:not([data-theme="dark"]):not([data-theme="flux"]) .gdoc-menu {
+    background: rgba(255, 255, 255, 0.96);
+    border-color: rgba(15, 23, 42, 0.12);
+    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
+}
+
+.gdoc-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    padding: 10px 12px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text-primary);
+    font-size: 0.88rem;
+    font-weight: 500;
+    text-align: left;
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.gdoc-menu-item:hover {
+    background: var(--bg-surface-hover);
+}
+
+.gdoc-menu-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    border-top: 1px solid var(--border-subtle);
+    border-bottom: 1px solid var(--border-subtle);
+    margin: 2px 0;
+}
+
+.gdoc-menu-label {
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+}
+
+.gdoc-zoom-btns {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.gdoc-zoom-btn {
+    padding: 3px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-surface-elevated);
+    color: var(--text-primary);
+    font-size: 0.76rem;
+    cursor: pointer;
+}
+
+.gdoc-find-bar,
+.gdoc-info-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 14px;
+    background: var(--bg-surface-elevated);
+    border-bottom: 1px solid var(--border-subtle);
+    flex-shrink: 0;
+}
+
+.gdoc-find-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    border: none;
+    background: transparent;
+    color: var(--text-primary);
+    font-size: 0.9rem;
+    outline: none;
+}
+
+.gdoc-info-grid {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+}
+
+.gdoc-info-path {
+    word-break: break-all;
+}
+
+.gdoc-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    overflow: hidden;
+}
+
+.gdoc-pdf-stage {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 16px;
+    background: #1a1d24;
+}
+
+.gdoc-pdf-page {
+    background: #fff;
+    border-radius: 4px;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42);
+}
+
+.gdoc-pdf-pager {
+    position: absolute;
+    bottom: 16px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.86);
+    color: #fff;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
+}
+
+.gdoc-pager-count {
+    font-size: 0.82rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    min-width: 52px;
+    text-align: center;
+}
+
+.gdoc-paper-stage {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    padding: 16px;
+    background: var(--bg-canvas);
+}
+
+.gdoc-paper-sheet {
+    max-width: 780px;
+    margin: 0 auto;
+    padding: 28px 24px;
+    border-radius: 10px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--shadow-sm);
+    color: var(--text-primary);
+    line-height: 1.65;
+}
+
+.gdoc-heading {
+    margin: 18px 0 8px;
+    font-family: var(--font-display);
+    font-size: 1.25rem;
+    font-weight: 700;
+    line-height: 1.3;
+    color: var(--text-primary);
+}
+
+.gdoc-para {
+    margin: 0 0 10px;
+    font-size: 0.94rem;
+    color: var(--text-primary);
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.gdoc-list-item {
+    margin: 0 0 6px;
+    padding-left: 10px;
+    font-size: 0.94rem;
+    color: var(--text-primary);
+}
+
+.gdoc-plain-text {
+    margin: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+    line-height: 1.6;
+}
+
+.gdoc-empty-note {
+    color: var(--text-muted);
+    font-size: 0.88rem;
+}
+
+.gdoc-inline-table-wrap {
+    margin-top: 16px;
+    overflow-x: auto;
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+}
+
+.gdoc-sheet-stage {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.gdoc-sheet-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+}
+
+.gdoc-sheet-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.82rem;
+    background: var(--bg-surface);
+}
+
+.gdoc-sheet-table th,
+.gdoc-sheet-table td {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border-subtle);
+    border-right: 1px solid var(--border-subtle);
+    text-align: left;
+    white-space: nowrap;
+    max-width: 320px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.gdoc-sheet-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--bg-surface-elevated);
+    font-weight: 700;
+}
+
+.gdoc-sheet-table .gdoc-row-num {
+    width: 40px;
+    min-width: 40px;
+    text-align: center;
+    color: var(--text-muted);
+    background: var(--bg-surface-elevated);
+    font-variant-numeric: tabular-nums;
+}
+
+.gdoc-sheet-tabs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    overflow-x: auto;
+    background: var(--bg-surface);
+    border-top: 1px solid var(--border-subtle);
+    flex-shrink: 0;
+}
+
+.gdoc-sheet-tab {
+    padding: 6px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--border-subtle);
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.gdoc-sheet-tab.active {
+    background: rgba(22, 163, 74, 0.16);
+    border-color: rgba(22, 163, 74, 0.45);
+    color: #22c55e;
+}
+
+.gdoc-slides-stage {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
+    background: #14171f;
+}
+
+.gdoc-slide-card {
+    position: relative;
+    width: min(760px, 100%);
+    aspect-ratio: 16 / 9;
+    padding: 28px 32px;
+    border-radius: 12px;
+    background: #ffffff;
+    color: #111827;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 10px;
+    overflow: auto;
+}
+
+.gdoc-slide-num {
+    position: absolute;
+    top: 12px;
+    right: 14px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.08);
+    color: #475569;
+    font-size: 0.7rem;
+    font-weight: 700;
+}
+
+.gdoc-slide-title {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: clamp(1.15rem, 2.4vw, 1.65rem);
+    font-weight: 800;
+    line-height: 1.2;
+    color: #0f172a;
+}
+
+.gdoc-slide-text {
+    margin: 0;
+    font-size: clamp(0.85rem, 1.4vw, 1rem);
+    line-height: 1.45;
+    color: #334155;
 }

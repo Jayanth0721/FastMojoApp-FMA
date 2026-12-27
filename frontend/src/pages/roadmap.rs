@@ -63,7 +63,6 @@ pub fn Roadmap() -> Element {
                             "A simple white-paper checklist tracking upcoming improvements and features already shipped."
                         }
                     }
-                    span { class: "roadmap-version-pill", "v0.9.22" }
                 }
 
                 section { class: "roadmap-section",

@@ -2574,6 +2574,17 @@ impl ApiClient {
         fs_parse_json(resp).await
     }
 
+    pub async fn fs_office_preview(&self, path: &str) -> Result<OfficePreviewResponse, String> {
+        let url = format!("/api/fs/office-preview?path={}", encode_uri_component(path));
+        let resp = self
+            .client
+            .get(self.url(&url))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
     pub async fn fs_open_local_media(
         &self,
         path: &str,

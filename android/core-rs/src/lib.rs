@@ -9,6 +9,7 @@ pub mod fs_archives;
 pub mod fs_index;
 pub mod fs_jobs;
 pub mod fs_manager;
+pub mod fs_office;
 pub mod media;
 pub mod party;
 pub mod pdf_core;

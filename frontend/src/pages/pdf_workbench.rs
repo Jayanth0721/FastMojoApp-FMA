@@ -3007,11 +3007,11 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                             div { class: "acrobat-drawer-head",
                                 strong {
                                     match right_panel() {
-                                        RightPanel::Thumbnails => "Pages ({card_len})",
-                                        RightPanel::Bookmarks => "Bookmarks / ToC",
-                                        RightPanel::Layers => "Markups ({markup_items.read().len()})",
-                                        RightPanel::Measurements => "2D Measures ({measurements.read().len()})",
-                                        RightPanel::Inspector => "Inspector",
+                                        RightPanel::Thumbnails => format!("Pages ({card_len})"),
+                                        RightPanel::Bookmarks => "Bookmarks / ToC".to_string(),
+                                        RightPanel::Layers => format!("Markups ({})", markup_items.read().len()),
+                                        RightPanel::Measurements => format!("2D Measures ({})", measurements.read().len()),
+                                        RightPanel::Inspector => "Inspector".to_string(),
                                     }
                                 }
                                 button {

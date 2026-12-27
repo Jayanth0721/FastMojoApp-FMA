@@ -132,6 +132,54 @@ def api_get_local_media_item(item_id: str, request: Request) -> dict[str, Any]:
     return get_local_media_item(item_id)
 
 
+@router.get("/api/media/local-thumb/{item_id}")
+def api_get_local_media_thumb(item_id: str, request: Request) -> Response:
+    if _is_remote_locked(request):
+        raise HTTPException(status_code=403, detail="Local media is only accessible on this device.")
+    import re
+    import shutil
+    import subprocess
+    import tempfile
+    from pathlib import Path
+    from fastapi.responses import FileResponse
+    from backend.services.media import _LOCAL_INDEX_LOCK, _LOCAL_ITEM_MAP, _classify_local_media_category
+
+    if not re.match(r"^(?:[iva]_)?f_[0-9a-f]{16}$|^f_[0-9a-f]{16}$", item_id):
+        raise HTTPException(status_code=400, detail="Invalid media item id")
+    lookup_id = item_id[2:] if item_id[:2] in ("i_", "v_", "a_") else item_id
+    with _LOCAL_INDEX_LOCK:
+        entry = _LOCAL_ITEM_MAP.get(item_id) or _LOCAL_ITEM_MAP.get(lookup_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Local media item not indexed")
+    file_path, media_type = entry
+    if not file_path.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    category = _classify_local_media_category(file_path) or ""
+    if category == "image":
+        return FileResponse(file_path, media_type=media_type or "image/jpeg")
+    if category == "video":
+        cache_dir = Path(tempfile.gettempdir()) / "fma_thumbs"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        out_path = cache_dir / f"{lookup_id}.jpg"
+        if out_path.is_file() and out_path.stat().st_size > 0:
+            return FileResponse(out_path, media_type="image/jpeg")
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg:
+            for ss in ("1", "0"):
+                try:
+                    subprocess.run(
+                        [ffmpeg, "-y", "-ss", ss, "-i", str(file_path), "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "4", str(out_path)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=6,
+                    )
+                except Exception:
+                    continue
+                if out_path.is_file() and out_path.stat().st_size > 0:
+                    return FileResponse(out_path, media_type="image/jpeg")
+    raise HTTPException(status_code=404, detail="Thumbnail unavailable")
+
+
 @router.get("/api/media/local-tracks/{item_id}")
 def api_get_local_media_tracks(item_id: str, request: Request) -> dict[str, Any]:
     if _is_remote_locked(request):
