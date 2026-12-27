@@ -621,7 +621,7 @@ pub fn Settings() -> Element {
                             p { "Fast, offline software for the files you already own." }
                         }
                         div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap;",
-                            span { class: "badge badge-success", "v0.9.21 • AGPL-3.0 Open Source" }
+                            span { class: "badge badge-success", "v0.9.22 • AGPL-3.0 Open Source" }
                             button {
                                 class: "button secondary sm",
                                 disabled: checking_update(),

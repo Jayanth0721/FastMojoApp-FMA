@@ -2,6 +2,10 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.22]
+- **UI Experiment (single-block CSS in `app.css`)**: Added 8-point spacing grid (`--space-half`..`--space-8`), modular fluid type scale (`--text-xs`..`--text-display` + `--text-metric`), stronger visual hierarchy, edge-to-edge full-bleed Home hero, theme-aware layered glass surfaces (`backdrop-filter: blur(18px) saturate(160%)` + top rim highlights), and soft ambient light radial backdrop orbs.
+- **Android Release Signing**: First release signed with the permanent self-signed `fastmojo-release.jks` keystore stored in GitHub Secrets (one-time uninstall/reinstall from older ephemeral-signed APKs; all future updates install cleanly in place).
+
 ## [v0.9.21]
 - **Documents Cache**: Added global `DocsCacheState` context (like `HomeStatsCache`) so leaving **Documents** → Home preserves the scanned list in memory; reopening **Documents** displays cached items instantly with silent background refresh (spinner only on first load or manual Refresh).
 - **CSV / TSV Inline Preview**: Added pure-Rust delimited parser and sticky-header scrollable table preview in `FsQuickLook` (first 200 rows / 256 KB) instead of falling through to Download.
