@@ -112,6 +112,10 @@ fn copy_text_js(text: &str) -> String {
     format!("if (navigator.clipboard && navigator.clipboard.writeText) {{ navigator.clipboard.writeText({json}).catch(()=>{{}}); }}")
 }
 
+fn reset_viewport_zoom_js() -> &'static str {
+    "var m=document.querySelector('meta[name=viewport]'); if(m){var orig=m.getAttribute('content')||'width=device-width, initial-scale=1.0'; m.setAttribute('content','width=device-width, initial-scale=1.0, maximum-scale=1.0'); void document.body.offsetHeight; setTimeout(function(){m.setAttribute('content',orig);},120);}"
+}
+
 fn format_badge(ext: &str, kind: &str) -> (&'static str, &'static str) {
     match ext {
         "pdf" => ("PDF", "is-pdf"),
@@ -167,6 +171,7 @@ pub fn FsQuickLook(
     let mut find_query = use_signal(String::new);
     let mut info_open = use_signal(|| false);
     let mut dark_reader = use_signal(|| false);
+    let mut print_layout = use_signal(|| true);
     let mut jump_input = use_signal(String::new);
     let mut loading = use_signal(|| false);
     let mut error = use_signal(|| Option::<String>::None);
@@ -381,11 +386,19 @@ pub fn FsQuickLook(
     };
 
     let use_google_shell = is_doc_reader || kind == "text" || is_legacy_office;
+    let close_reader = Callback::new(move |_: ()| {
+        spawn(async move {
+            let _ = document::eval(reset_viewport_zoom_js()).await;
+        });
+        on_close.call(());
+    });
+
     let dialog_class = if use_google_shell {
-        if dark_reader() {
-            "fs-quicklook-dialog gdoc-shell is-fullscreen is-dark-reader"
-        } else {
-            "fs-quicklook-dialog gdoc-shell is-fullscreen"
+        match (dark_reader(), print_layout()) {
+            (true, true) => "fs-quicklook-dialog gdoc-shell is-fullscreen is-dark-reader is-print-layout",
+            (true, false) => "fs-quicklook-dialog gdoc-shell is-fullscreen is-dark-reader",
+            (false, true) => "fs-quicklook-dialog gdoc-shell is-fullscreen is-print-layout",
+            (false, false) => "fs-quicklook-dialog gdoc-shell is-fullscreen",
         }
     } else {
         "fs-quicklook-dialog"
@@ -403,7 +416,7 @@ pub fn FsQuickLook(
                 if menu_open() {
                     menu_open.set(false);
                 } else {
-                    on_close.call(());
+                    close_reader.call(());
                 }
             },
             div {
@@ -424,7 +437,7 @@ pub fn FsQuickLook(
                             find_open.set(false);
                             find_query.set(String::new());
                         } else {
-                            on_close.call(());
+                            close_reader.call(());
                         }
                     }
                 },
@@ -437,7 +450,7 @@ pub fn FsQuickLook(
                             r#type: "button",
                             title: "Back",
                             aria_label: "Back",
-                            onclick: move |_| on_close.call(()),
+                            onclick: move |_| close_reader.call(()),
                             Icon { kind: IconKind::ChevronLeft, size: 22 }
                         }
                         span { class: "gdoc-format-badge {badge_cls}", "{badge_label}" }
@@ -599,6 +612,18 @@ pub fn FsQuickLook(
                                                 },
                                                 Icon { kind: IconKind::Edit, size: 17 }
                                                 span { if dark_reader() { "Light reading mode" } else { "Dark reading mode" } }
+                                            }
+                                            if is_docx {
+                                                button {
+                                                    class: "gdoc-menu-item",
+                                                    r#type: "button",
+                                                    onclick: move |_| {
+                                                        print_layout.set(!print_layout());
+                                                        menu_open.set(false);
+                                                    },
+                                                    Icon { kind: IconKind::File, size: 17 }
+                                                    span { if print_layout() { "Web layout (continuous)" } else { "Print layout (page view)" } }
+                                                }
                                             }
                                         }
                                         button {
@@ -807,7 +832,35 @@ pub fn FsQuickLook(
                                                             }
                                                         }
                                                     }
-                                                    if s.blocks.is_empty() && s.rows.is_empty() {
+                                                    if !s.images.is_empty() {
+                                                        div { class: "gdoc-media-grid",
+                                                            for (ii, src) in s.images.iter().enumerate() {
+                                                                img {
+                                                                    key: "dimg-{ii}",
+                                                                    class: "gdoc-media-img",
+                                                                    src: "{src}",
+                                                                    alt: "",
+                                                                    loading: "lazy",
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    if !s.links.is_empty() {
+                                                        div { class: "gdoc-links-bar",
+                                                            span { class: "gdoc-links-title", "Links" }
+                                                            for (li, href) in s.links.iter().enumerate() {
+                                                                a {
+                                                                    key: "dlnk-{li}",
+                                                                    class: "gdoc-link-pill",
+                                                                    href: "{href}",
+                                                                    target: "_blank",
+                                                                    rel: "noopener noreferrer",
+                                                                    "{href}"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    if s.blocks.is_empty() && s.rows.is_empty() && s.images.is_empty() {
                                                         p { class: "gdoc-empty-note", "No readable text found in this document." }
                                                     }
                                                 }
@@ -898,7 +951,35 @@ pub fn FsQuickLook(
                                                             p { key: "sb-{si}-{bi}", class: "gdoc-slide-text", "{blk.text}" }
                                                         }
                                                     }
-                                                    if s.blocks.is_empty() {
+                                                    if !s.images.is_empty() {
+                                                        div { class: "gdoc-media-grid is-slide",
+                                                            for (ii, src) in s.images.iter().enumerate() {
+                                                                img {
+                                                                    key: "simg-{si}-{ii}",
+                                                                    class: "gdoc-media-img",
+                                                                    src: "{src}",
+                                                                    alt: "",
+                                                                    loading: "lazy",
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    if !s.links.is_empty() {
+                                                        div { class: "gdoc-links-bar",
+                                                            span { class: "gdoc-links-title", "Links" }
+                                                            for (li, href) in s.links.iter().enumerate() {
+                                                                a {
+                                                                    key: "slnk-{si}-{li}",
+                                                                    class: "gdoc-link-pill",
+                                                                    href: "{href}",
+                                                                    target: "_blank",
+                                                                    rel: "noopener noreferrer",
+                                                                    "{href}"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    if s.blocks.is_empty() && s.images.is_empty() {
                                                         p { class: "gdoc-empty-note", "Image / graphic slide" }
                                                     }
                                                 }

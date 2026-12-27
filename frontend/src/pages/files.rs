@@ -203,6 +203,7 @@ pub fn Files() -> Element {
     let mut docs_sort_mode = use_signal(|| "date_desc".to_string());
     let mut docs_view_menu_open = use_signal(|| false);
     let mut docs_more_menu_open = use_signal(|| false);
+    let mut mobile_tools_open = use_signal(|| false);
 
     // ---- cross-page category handoff (global search across all sources: WhatsApp, Chrome, DCIM, etc.) ----
     let api_handoff_fs = api.clone();
@@ -1794,7 +1795,7 @@ pub fn Files() -> Element {
     rsx! {
         section {
             id: "fs-explorer-root",
-            class: "workspace-page fs-explorer",
+            class: if mobile_tools_open() { "workspace-page fs-explorer is-mobile-tools-open" } else { "workspace-page fs-explorer" },
             tabindex: "0",
             onmounted: move |e| {
                 spawn(async move {
@@ -2032,6 +2033,18 @@ pub fn Files() -> Element {
                 div { class: "fs-title-left",
                     h1 { "File Manager" }
                     span { class: "fs-title-path", title: "{active_path_display}", "{active_path_display}" }
+                }
+                button {
+                    class: if mobile_tools_open() { "icon-button fs-mobile-tools-btn active" } else { "icon-button fs-mobile-tools-btn" },
+                    r#type: "button",
+                    title: if mobile_tools_open() { "Hide tools" } else { "Tools & options" },
+                    aria_label: if mobile_tools_open() { "Hide tools" } else { "Tools & options" },
+                    onclick: move |_| mobile_tools_open.set(!mobile_tools_open()),
+                    if mobile_tools_open() {
+                        Icon { kind: IconKind::Close, size: 18 }
+                    } else {
+                        span { class: "gdoc-dots", "⋮" }
+                    }
                 }
                 div { class: "fs-title-actions",
                     button {

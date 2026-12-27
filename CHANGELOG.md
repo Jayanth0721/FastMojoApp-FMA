@@ -2,6 +2,15 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.26]
+- **Mobile File Manager Cleanup**: Collapsed all 8 stacked toolbar rows behind a circular **`⋮` Tools** button on mobile (`≤ 768px`, desktop untouched) so the folder/file list fills ~85% of the screen with taller 52px rows.
+- **Home Storage Manage → Drives Modal**: Replaced the Settings redirect on **Manage >** with an in-place **Drives & Storage** modal showing Internal Storage, SD Card, PC drives, and CasaOS with used/total bars and free space.
+- **DOCX & PPTX Embedded Images & Links (Option A)**: Extracted `word/media/*` & `ppt/slides/_rels/*` images (logos/photos/diagrams) and clickable external hyperlinks in both Android Rust `core-rs` and desktop Python (`0` new deps).
+- **DOCX Print Layout Toggle**: Added Google Docs–style **Print layout (page view) / Web layout** toggle inside the `⋮` menu.
+- **Portrait Lock & Video Rotation**: Locked app to **portrait** (`AndroidManifest.xml`), allowing rotation only during ExoPlayer video playback and restoring portrait immediately on close.
+- **Zoom Leak Fix**: Reset WebView pinch-zoom back to `1.0` when closing any document preview so Homepage never stays zoomed.
+- **Mobile Overflow Fixes**: Fixed **Controls** (`grid-template-columns: 1fr`) and **Settings Appearance** (`Light | Dark | Flux | Glass` 2×2 grid) right-edge overflow on phones.
+
 ## [v0.9.25]
 - **Video Player UI Fix**: Fixed Gallery Grid and List tap handlers in `media.rs` so tapping any **video** opens the full custom **`MediaPlayerModal`** (ExoPlayer, tracks, subtitles, gestures, lock, aspect ratio, speed, night mode) instead of the bare photo Lightbox `<video controls>`. Photos and GIFs remain in the swipeable Gallery Lightbox.
 

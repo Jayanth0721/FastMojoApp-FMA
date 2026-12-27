@@ -1493,7 +1493,12 @@ pub fn Media() -> Element {
                             }
                         }
                     },
-                    on_close: move |_| active_player_item.set(None),
+                    on_close: move |_| {
+                        active_player_item.set(None);
+                        spawn(async move {
+                            let _ = document::eval("if (window.FastMojoNative && typeof window.FastMojoNative.postMessage === 'function') { window.FastMojoNative.postMessage(JSON.stringify({ type: 'set_orientation', mode: 'portrait' })); }").await;
+                        });
+                    },
                 }
             }
 

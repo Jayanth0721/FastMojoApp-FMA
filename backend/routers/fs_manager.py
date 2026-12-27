@@ -178,6 +178,8 @@ async def fs_text(request: Request, path: str, max_bytes: int = fs_manager.MAX_T
 
 
 def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
+    import base64
+    import posixpath
     import re
     import zipfile
     import xml.etree.ElementTree as ET
@@ -190,6 +192,51 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
 
     def local(tag: str) -> str:
         return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+    def img_mime(name: str) -> str | None:
+        e = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+        return {
+            "png": "image/png",
+            "jpg": "image/jpeg",
+            "jpeg": "image/jpeg",
+            "gif": "image/gif",
+            "webp": "image/webp",
+            "bmp": "image/bmp",
+            "svg": "image/svg+xml",
+        }.get(e)
+
+    def read_rels(zf: zipfile.ZipFile, rels_name: str, base_dir: str, max_imgs: int) -> tuple[list[str], list[str]]:
+        imgs: list[str] = []
+        links: list[str] = []
+        if rels_name not in zf.namelist():
+            return imgs, links
+        try:
+            rr = ET.fromstring(zf.read(rels_name))
+        except Exception:
+            return imgs, links
+        for el in rr.iter():
+            if local(el.tag) != "Relationship":
+                continue
+            rtype = (el.attrib.get("Type") or "").lower()
+            target = (el.attrib.get("Target") or "").strip()
+            tmode = (el.attrib.get("TargetMode") or "").lower()
+            if tmode == "external" and ("hyperlink" in rtype or target.startswith(("http://", "https://"))):
+                if target.startswith(("http://", "https://", "mailto:")) and target not in links and len(links) < 24:
+                    links.append(target)
+            elif "/image" in rtype and len(imgs) < max_imgs:
+                resolved = posixpath.normpath(posixpath.join(base_dir, target.replace("\\", "/"))).lstrip("/")
+                mime = img_mime(resolved)
+                if mime and resolved in zf.namelist():
+                    try:
+                        info = zf.getinfo(resolved)
+                        if 0 < info.file_size <= 2 * 1024 * 1024:
+                            b64 = base64.b64encode(zf.read(resolved)).decode("ascii")
+                            url = f"data:{mime};base64,{b64}"
+                            if url not in imgs:
+                                imgs.append(url)
+                    except Exception:
+                        pass
+        return imgs, links
 
     def col_idx(cell_ref: str) -> int:
         col = 0
@@ -244,7 +291,19 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                             rows.append(row[:40])
                         elif len(rows) >= 200:
                             truncated = True
-            return {"kind": "docx", "sections": [{"title": "Document", "blocks": blocks, "rows": rows}], "truncated": truncated}
+            imgs, links = read_rels(zf, "word/_rels/document.xml.rels", "word", 20)
+            if not imgs:
+                for n in zf.namelist():
+                    if len(imgs) >= 20:
+                        break
+                    if n.startswith("word/media/") and (mime := img_mime(n)):
+                        try:
+                            info = zf.getinfo(n)
+                            if 0 < info.file_size <= 2 * 1024 * 1024:
+                                imgs.append(f"data:{mime};base64,{base64.b64encode(zf.read(n)).decode('ascii')}")
+                        except Exception:
+                            pass
+            return {"kind": "docx", "sections": [{"title": "Document", "blocks": blocks, "rows": rows, "images": imgs, "links": links}], "truncated": truncated}
 
         if ext == "xlsx":
             shared: list[str] = []
@@ -303,7 +362,7 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                             srows.append(cur)
                         else:
                             truncated = True
-                sections.append({"title": names[idx] if idx < len(names) else f"Sheet {num}", "blocks": [], "rows": srows})
+                sections.append({"title": names[idx] if idx < len(names) else f"Sheet {num}", "blocks": [], "rows": srows, "images": [], "links": []})
             return {"kind": "xlsx", "sections": sections, "truncated": truncated}
 
         if ext == "pptx":
@@ -326,7 +385,8 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                     txt = "".join(t.text or "" for t in p_el.iter() if local(t.tag) == "t").strip()
                     if txt:
                         blocks.append({"kind": "heading" if not blocks else "paragraph", "text": txt})
-                sections.append({"title": f"Slide {num}", "blocks": blocks, "rows": []})
+                simgs, slinks = read_rels(zf, f"ppt/slides/_rels/slide{num}.xml.rels", "ppt/slides", 8)
+                sections.append({"title": f"Slide {num}", "blocks": blocks, "rows": [], "images": simgs, "links": slinks})
             return {"kind": "pptx", "sections": sections, "truncated": truncated}
 
     raise HTTPException(status_code=400, detail="Only .docx, .xlsx, and .pptx are supported for inline preview")

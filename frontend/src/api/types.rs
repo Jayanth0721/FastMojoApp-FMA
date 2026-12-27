@@ -1424,6 +1424,10 @@ pub struct OfficePreviewSection {
     pub blocks: Vec<OfficePreviewBlock>,
     #[serde(default)]
     pub rows: Vec<Vec<String>>,
+    #[serde(default)]
+    pub images: Vec<String>,
+    #[serde(default)]
+    pub links: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

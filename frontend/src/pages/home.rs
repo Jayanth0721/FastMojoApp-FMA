@@ -298,6 +298,10 @@ pub fn Home() -> Element {
     let mut converted_bytes = use_signal(move || cached.converted_bytes);
     let mut local_media_status = use_signal(|| None::<String>);
     let mut all_files_needed = use_signal(|| false);
+    let mut drives_modal_open = use_signal(|| false);
+    let mut drives_list = use_signal(Vec::<crate::api::types::FsRoot>::new);
+    let mut drives_loading = use_signal(|| false);
+    let api_drives = api.clone();
 
     // Quick File Convert state
     let mut quick_file = use_signal(|| None::<FileData>);
@@ -518,7 +522,29 @@ pub fn Home() -> Element {
             section { class: "home-section home-storage-section",
                 div { class: "home-section-head",
                     h2 { "Storage" }
-                    Link { class: "view-all-link", to: Route::Settings {},
+                    button {
+                        class: "view-all-link",
+                        r#type: "button",
+                        style: "background: none; border: none; padding: 0; cursor: pointer;",
+                        onclick: move |_| {
+                            drives_modal_open.set(true);
+                            drives_loading.set(true);
+                            let api_c = api_drives.clone();
+                            spawn(async move {
+                                match api_c.fs_roots().await {
+                                    Ok(r) => {
+                                        let filtered: Vec<crate::api::types::FsRoot> = r
+                                            .roots
+                                            .into_iter()
+                                            .filter(|rt| rt.kind == "drive" || rt.kind == "nas" || rt.total_bytes.unwrap_or(0) > 0)
+                                            .collect();
+                                        drives_list.set(filtered);
+                                    }
+                                    Err(_) => drives_list.set(Vec::new()),
+                                }
+                                drives_loading.set(false);
+                            });
+                        },
                         span { "Manage" }
                         Icon { kind: IconKind::ChevronRight, size: 14 }
                     }
@@ -961,6 +987,85 @@ pub fn Home() -> Element {
                                                 download: "{filename}",
                                                 Icon { kind: IconKind::Download, size: 14 }
                                                 span { "Download" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if drives_modal_open() {
+                div {
+                    class: "modal-backdrop",
+                    style: "z-index: 2400;",
+                    onclick: move |_| drives_modal_open.set(false),
+                    div {
+                        class: "drives-modal-card",
+                        onclick: move |e| e.stop_propagation(),
+                        div { class: "drives-modal-head",
+                            h3 { "Drives & Storage" }
+                            button {
+                                class: "icon-button sm",
+                                r#type: "button",
+                                aria_label: "Close",
+                                onclick: move |_| drives_modal_open.set(false),
+                                Icon { kind: IconKind::Close, size: 16 }
+                            }
+                        }
+                        if drives_loading() {
+                            p { class: "drives-modal-empty", "Scanning storage…" }
+                        } else if drives_list.read().is_empty() {
+                            p { class: "drives-modal-empty", "No drives detected." }
+                        } else {
+                            div { class: "drives-modal-list",
+                                for drv in drives_list.read().iter() {
+                                    {
+                                        let total = drv.total_bytes.unwrap_or(0);
+                                        let free = drv.free_bytes.unwrap_or(0);
+                                        let used = total.saturating_sub(free);
+                                        let pct = if total > 0 {
+                                            ((used as f64 / total as f64) * 100.0).clamp(0.0, 100.0)
+                                        } else {
+                                            0.0
+                                        };
+                                        let icon = if drv.kind == "nas" {
+                                            IconKind::Server
+                                        } else {
+                                            IconKind::Folder
+                                        };
+                                        rsx! {
+                                            button {
+                                                key: "hdrv-{drv.id}",
+                                                class: "drives-modal-item",
+                                                r#type: "button",
+                                                onclick: move |_| {
+                                                    drives_modal_open.set(false);
+                                                    nav.push(Route::Files {});
+                                                },
+                                                div { class: "drives-modal-row-top",
+                                                    span { class: "drives-modal-icon",
+                                                        Icon { kind: icon, size: 18 }
+                                                    }
+                                                    div { class: "drives-modal-meta",
+                                                        strong { "{drv.name}" }
+                                                        span { "{drv.path}" }
+                                                    }
+                                                    if total > 0 {
+                                                        span { class: "drives-modal-pct", "{pct:.0}%" }
+                                                    }
+                                                }
+                                                if total > 0 {
+                                                    div { class: "home-storage-bar",
+                                                        div { class: "home-storage-bar-fill", style: "width: {pct:.1}%;" }
+                                                    }
+                                                    div { class: "drives-modal-sub",
+                                                        span { "{format_disk_bytes(used)} used of {format_disk_bytes(total)}" }
+                                                        span { "{format_disk_bytes(free)} free" }
+                                                    }
+                                                }
                                             }
                                         }
                                     }

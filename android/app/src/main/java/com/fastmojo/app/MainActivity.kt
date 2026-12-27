@@ -554,6 +554,16 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread { shareFileInExternalApp(rawPath, mime) }
                 }
             }
+            "set_orientation" -> {
+                val mode = msg.optString("mode", "portrait").trim().lowercase()
+                runOnUiThread {
+                    requestedOrientation = when (mode) {
+                        "landscape" -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                        "sensor" -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR
+                        else -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    }
+                }
+            }
             "native_player_open" -> {
                 val url = msg.optString("url", "").trim()
                 val posMs = (msg.optDouble("positionSec", 0.0) * 1000.0).toLong().coerceAtLeast(0L)
@@ -1245,6 +1255,7 @@ class MainActivity : AppCompatActivity() {
             exoPlayerView.player = p
         }
         exoPlayerView.visibility = View.VISIBLE
+        requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR
         player.setMediaItem(MediaItem.fromUri(url))
         if (positionMs > 0L) {
             player.seekTo(positionMs)
@@ -1276,6 +1287,7 @@ class MainActivity : AppCompatActivity() {
                 player.stop()
                 player.clearMediaItems()
                 exoPlayerView.visibility = View.GONE
+                requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             }
         }
     }
