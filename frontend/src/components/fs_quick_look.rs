@@ -233,17 +233,14 @@ pub fn FsQuickLook(
                 loading.set(false);
             });
         } else if effect_is_pdf {
-            loading.set(true);
-            let api = api_effect.clone();
+            loading.set(false);
+            let raw_pdf_url = api_effect.fs_raw_url(&path);
+            let url_json = serde_json::to_string(&raw_pdf_url).unwrap_or_else(|_| "\"\"".to_string());
+            let js = format!(
+                "setTimeout(function(){{ if (window.FastMojoPdfViewer) window.FastMojoPdfViewer.mount('gdoc-pdfjs-stage', {url_json}, 1.0); }}, 40);"
+            );
             spawn(async move {
-                match api.fs_pdf_info(&path).await {
-                    Ok(total) if total > 0 => {
-                        pdf_page_count.set(total);
-                    }
-                    Ok(_) => error.set(Some("PDF contains zero pages.".to_string())),
-                    Err(err) => error.set(Some(err)),
-                }
-                loading.set(false);
+                let _ = document::eval(&js).await;
             });
         }
     });
@@ -271,7 +268,7 @@ pub fn FsQuickLook(
     let api_media = api.clone();
 
     let total_pdf_pages = pdf_page_count();
-    let pdf_shown_pages = total_pdf_pages.min(pdf_show_limit());
+    let _pdf_shown_pages = total_pdf_pages.min(pdf_show_limit());
     let zoom_pct = (zoom() * 100.0).round() as i32;
     let find_q_lower = find_query.read().trim().to_lowercase();
 
@@ -291,7 +288,7 @@ pub fn FsQuickLook(
         size_label.clone()
     };
 
-    let pdf_zoom_style = if (zoom() - 1.0).abs() < 0.01 {
+    let _pdf_zoom_style = if (zoom() - 1.0).abs() < 0.01 {
         "max-width: 100%; max-height: 100%; width: auto; height: auto;".to_string()
     } else {
         format!(
@@ -303,9 +300,21 @@ pub fn FsQuickLook(
     let use_google_shell = is_doc_reader || kind == "text" || is_legacy_office;
     let close_reader = Callback::new(move |_: ()| {
         spawn(async move {
+            let _ = document::eval("if (window.FastMojoPdfViewer) window.FastMojoPdfViewer.destroy();").await;
             let _ = document::eval(reset_viewport_zoom_js()).await;
         });
         on_close.call(());
+    });
+
+    let is_pdf_zoom = is_pdf;
+    use_effect(move || {
+        let z = zoom();
+        if is_pdf_zoom {
+            let js = format!("if (window.FastMojoPdfViewer) window.FastMojoPdfViewer.setZoom({z:.2});");
+            spawn(async move {
+                let _ = document::eval(&js).await;
+            });
+        }
     });
 
     let dialog_class = if use_google_shell {
@@ -661,7 +670,7 @@ pub fn FsQuickLook(
 
                 // ---- Main Content Stage ----
                 div { class: if use_google_shell { "gdoc-body" } else { "fs-quicklook-body" },
-                    if loading() && (!is_pdf || total_pdf_pages == 0) {
+                    if loading() && !is_pdf {
                         div { class: "fs-quicklook-loading", "Opening {badge_label}…" }
                     } else if let Some(err) = error() {
                         div { class: "fs-quicklook-error",
@@ -683,33 +692,9 @@ pub fn FsQuickLook(
                             }
                         }
                     } else if is_pdf {
-                        div { class: "gdoc-pdf-stage",
-                            for pnum in 1..=pdf_shown_pages {
-                                {
-                                    let page_url = api.fs_pdf_page_url(&entry.path, pnum, 1.5);
-                                    rsx! {
-                                        div { id: "gdoc-pdfp-{pnum}", key: "pdfp-{pnum}", class: "gdoc-pdf-page-wrap",
-                                            img {
-                                                class: "gdoc-pdf-page",
-                                                src: "{page_url}",
-                                                alt: "{entry.name} - page {pnum}",
-                                                style: "{pdf_zoom_style}",
-                                                loading: "lazy",
-                                                draggable: "false",
-                                            }
-                                            span { class: "gdoc-pdf-page-chip", "{pnum} / {total_pdf_pages}" }
-                                        }
-                                    }
-                                }
-                            }
-                            if pdf_shown_pages < total_pdf_pages {
-                                button {
-                                    class: "btn-secondary",
-                                    r#type: "button",
-                                    onclick: move |_| pdf_show_limit.set(pdf_show_limit() + 40),
-                                    "Load more pages ({pdf_shown_pages} / {total_pdf_pages})"
-                                }
-                            }
+                        div {
+                            id: "gdoc-pdfjs-stage",
+                            class: "gdoc-pdf-stage",
                         }
                     } else if is_ooxml {
                         if let Some(doc) = office_res() {

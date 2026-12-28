@@ -2,6 +2,9 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.33]
+- **Offline Vector PDF Viewer (`PDF.js` 3.11.174, Apache-2.0)**: Bundled Mozilla `pdf.min.js` + `pdf.worker.min.js` locally (~1.4 MB, 100% offline) and added `frontend/assets/pdf_viewer.js`. `FsQuickLook` now renders crisp `devicePixelRatio × zoom` vector canvases directly from `/api/fs/raw` with lazy `IntersectionObserver` scrolling — **zero zoom blur** on both Android WebView and Windows Desktop, and clean memory disposal on close.
+
 ## [v0.9.32]
 - **Thumbnail Disk Cache LRU Cap**: Added `prune_thumb_cache_lru` (`64 MB` / `400` files max, oldest-modified eviction) in `android/core-rs/src/fs_manager.rs` so heavy usage never bloats device storage.
 - **Zero Rust Core Warnings**: Fixed `unused_mut` in `fs_index.rs` (Linux/Android) and removed unused `StdMutex` import & redundant `mut` in `fs_jobs.rs`.

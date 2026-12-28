@@ -17,6 +17,9 @@ use crate::pages::{
 const APP_CSS: Asset = asset!("/assets/app.css");
 const ANIME_JS: Asset = asset!("/assets/anime.min.js");
 const MOTION_JS: Asset = asset!("/assets/motion.js");
+const PDFJS_JS: Asset = asset!("/assets/pdfjs/pdf.min.js");
+const PDFJS_WORKER_JS: Asset = asset!("/assets/pdfjs/pdf.worker.min.js");
+const PDF_VIEWER_JS: Asset = asset!("/assets/pdf_viewer.js");
 const INTER_WOFF2: Asset = asset!("/assets/fonts/inter-latin.woff2");
 const JAKARTA_WOFF2: Asset = asset!("/assets/fonts/plus-jakarta-sans-latin.woff2");
 const ROBOTO_MEDIUM_WOFF2: Asset = asset!("/assets/fonts/roboto-medium-latin.woff2");
@@ -338,14 +341,19 @@ pub fn App() -> Element {
          @font-face {{ font-family: 'Roboto Medium'; src: url('{ROBOTO_MEDIUM_WOFF2}') format('woff2'); font-weight: 400 800; font-style: normal; font-display: swap; }}"
     );
 
+    let pdf_worker_boot_js = format!("window.__fmaPdfWorkerUrl = '{PDFJS_WORKER_JS}';");
+
     rsx! {
         document::Link { rel: "preload", r#as: "font", r#type: "font/woff2", crossorigin: "anonymous", href: INTER_WOFF2 }
         document::Link { rel: "preload", r#as: "font", r#type: "font/woff2", crossorigin: "anonymous", href: JAKARTA_WOFF2 }
         document::Link { rel: "preload", r#as: "font", r#type: "font/woff2", crossorigin: "anonymous", href: ROBOTO_MEDIUM_WOFF2 }
         document::Link { rel: "stylesheet", href: APP_CSS }
         style { "{font_face_css}" }
+        script { "{pdf_worker_boot_js}" }
         document::Script { src: ANIME_JS }
         document::Script { src: MOTION_JS }
+        document::Script { src: PDFJS_JS }
+        document::Script { src: PDF_VIEWER_JS }
         ErrorBoundary {
             handle_error: move |errors: ErrorContext| {
                 rsx! {
