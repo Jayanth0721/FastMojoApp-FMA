@@ -286,6 +286,7 @@ fn entry_from_meta(path: &Path, meta: Option<&fs::Metadata>, is_dir: bool) -> In
         })
         .unwrap_or(0);
     let readonly = meta.map(|m| m.permissions().readonly()).unwrap_or(false);
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut hidden = name.starts_with('.');
     #[cfg(windows)]
     if let Some(m) = meta {

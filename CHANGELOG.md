@@ -2,6 +2,11 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.32]
+- **Thumbnail Disk Cache LRU Cap**: Added `prune_thumb_cache_lru` (`64 MB` / `400` files max, oldest-modified eviction) in `android/core-rs/src/fs_manager.rs` so heavy usage never bloats device storage.
+- **Zero Rust Core Warnings**: Fixed `unused_mut` in `fs_index.rs` (Linux/Android) and removed unused `StdMutex` import & redundant `mut` in `fs_jobs.rs`.
+- **Mobile PDF Workbench Polish**: Added full-width non-blocking `.toast-viewport`, horizontal-scrollable `.acrobat-top-bar`, and touch-scrollable `.acrobat-canvas` on phones.
+
 ## [v0.9.31]
 - **Unified Global Search (`Ctrl+K` / Search Bar)**: Extended the Command Palette in `shell.rs` to search **device files & documents** (`fs_search`, 12 hits) in parallel with **Vault notes** and **Commands**, opening matched files straight inside File Manager.
 

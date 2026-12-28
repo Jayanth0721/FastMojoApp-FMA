@@ -1768,6 +1768,46 @@ struct ThumbnailBytes {
     cache_hit: bool,
 }
 
+const THUMB_CACHE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+const THUMB_CACHE_MAX_FILES: usize = 400;
+
+fn prune_thumb_cache_lru(cache_dir: &Path, max_bytes: u64, max_files: usize) {
+    let Ok(rd) = fs::read_dir(cache_dir) else {
+        return;
+    };
+    let mut entries: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+    for item in rd.flatten() {
+        let p = item.path();
+        if p.extension().and_then(|e| e.to_str()) != Some("jpg") {
+            continue;
+        }
+        if let Ok(meta) = item.metadata() {
+            if meta.is_file() {
+                let len = meta.len();
+                let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
+                total_bytes = total_bytes.saturating_add(len);
+                entries.push((p, len, mtime));
+            }
+        }
+    }
+    if entries.len() <= max_files && total_bytes <= max_bytes {
+        return;
+    }
+    // Evict oldest-modified thumbnails first until within both count and size budgets.
+    entries.sort_by_key(|(_, _, t)| *t);
+    let mut remaining_files = entries.len();
+    for (p, len, _) in entries {
+        if remaining_files <= max_files && total_bytes <= max_bytes {
+            break;
+        }
+        if fs::remove_file(&p).is_ok() {
+            remaining_files = remaining_files.saturating_sub(1);
+            total_bytes = total_bytes.saturating_sub(len);
+        }
+    }
+}
+
 fn thumb_cache_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("FASTMOJO_THUMB_CACHE_DIR") {
         if !dir.trim().is_empty() {
@@ -1900,6 +1940,7 @@ fn build_thumbnail_sync(raw_path: &str, size: usize) -> Result<ThumbnailBytes, (
         let _ = fs::remove_file(&cache_path);
         let _ = fs::rename(&tmp, &cache_path);
         let _ = fs::remove_file(&tmp);
+        prune_thumb_cache_lru(&cache_dir, THUMB_CACHE_MAX_BYTES, THUMB_CACHE_MAX_FILES);
     }
     Ok(ThumbnailBytes { bytes, cache_hit: false })
 }

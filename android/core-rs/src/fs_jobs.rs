@@ -2437,7 +2437,6 @@ pub async fn fs_shelf_transfer(State(state): State<AppState>, headers: HeaderMap
 mod tests {
     use super::*;
     use crate::fs_manager::{redo_last_sync, reset_journal, undo_last_sync};
-    use std::sync::Mutex as StdMutex;
 
     fn lock() -> std::sync::MutexGuard<'static, ()> {
         let guard = crate::fs_manager::test_journal_lock();
@@ -2991,7 +2990,7 @@ mod tests {
         assert!(!zip_path.exists());
         assert!(redo_last_sync(&state).is_ok());
         assert!(zip_path.exists());
-        let mut archive2 = zip::ZipArchive::new(File::open(&zip_path).unwrap()).unwrap();
+        let archive2 = zip::ZipArchive::new(File::open(&zip_path).unwrap()).unwrap();
         assert_eq!(archive2.len(), 2);
         assert!(undo_last_sync(&state).is_ok());
         assert!(!zip_path.exists());
