@@ -1417,6 +1417,36 @@ pub struct OfficePreviewBlock {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct OfficeSlideElement {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub x: f64,
+    #[serde(default)]
+    pub y: f64,
+    #[serde(default)]
+    pub w: f64,
+    #[serde(default)]
+    pub h: f64,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub fill: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub font_size: f64,
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default)]
+    pub align: String,
+    #[serde(default)]
+    pub src: String,
+    #[serde(default)]
+    pub shape: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct OfficePreviewSection {
     #[serde(default)]
     pub title: String,
@@ -1428,6 +1458,10 @@ pub struct OfficePreviewSection {
     pub images: Vec<String>,
     #[serde(default)]
     pub links: Vec<String>,
+    #[serde(default)]
+    pub bg_color: String,
+    #[serde(default)]
+    pub elements: Vec<OfficeSlideElement>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -1438,6 +1472,10 @@ pub struct OfficePreviewResponse {
     pub sections: Vec<OfficePreviewSection>,
     #[serde(default)]
     pub truncated: bool,
+    #[serde(default)]
+    pub slide_w: f64,
+    #[serde(default)]
+    pub slide_h: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

@@ -2,6 +2,12 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.34]
+- **Custom PPTX Slide Engine (Phases 1–3, Android Rust + Windows Python Parity)**:
+  - **Phase 1 — Slide Canvas**: Exact `(x, y, w, h)` positioned `text`, `rect`, and `image` elements (`ppt/presentation.xml` `<p:sldSz>` EMU → px) with proportional `container-type: inline-size` & `cqw` scaling.
+  - **Phase 2 — Theme Colors, Shapes & Tables**: Resolved `ppt/theme/theme1.xml` `<a:schemeClr>` palette, preset shapes (`roundRect`, `ellipse`, `rect`), and inline `<a:tbl>` slide tables.
+  - **Phase 3 — Master & Layout Inheritance**: Inherited `bg_color` and cached static branding logos/headers/bars from `slideLayout` → `slideMaster` behind every slide (`0` new deps, `0 MB` APK bloat).
+
 ## [v0.9.33]
 - **Offline Vector PDF Viewer (`PDF.js` 3.11.174, Apache-2.0)**: Bundled Mozilla `pdf.min.js` + `pdf.worker.min.js` locally (~1.4 MB, 100% offline) and added `frontend/assets/pdf_viewer.js`. `FsQuickLook` now renders crisp `devicePixelRatio × zoom` vector canvases directly from `/api/fs/raw` with lazy `IntersectionObserver` scrolling — **zero zoom blur** on both Android WebView and Windows Desktop, and clean memory disposal on close.
 

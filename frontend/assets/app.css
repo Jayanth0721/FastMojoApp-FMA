@@ -17744,6 +17744,59 @@ video.player-video::-webkit-media-text-track-container {
     word-break: break-word;
 }
 
+/* Phase 1: Exact positioned (x, y, w, h) PPTX slide canvas */
+.gdoc-slide-canvas {
+    container-type: inline-size;
+    flex: 0 0 auto;
+    position: relative;
+    width: min(860px, 100%);
+    background: #ffffff;
+    border-radius: 10px;
+    overflow: hidden;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+}
+
+.gdoc-slide-el {
+    position: absolute;
+    box-sizing: border-box;
+    overflow: hidden;
+}
+
+.gdoc-slide-el.is-text {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    white-space: pre-wrap;
+    word-break: break-word;
+    line-height: 1.24;
+    padding: 2px 4px;
+    color: #111827;
+}
+
+.gdoc-slide-el.is-img {
+    object-fit: contain;
+    display: block;
+}
+
+.gdoc-slide-canvas-badge {
+    position: absolute;
+    top: 8px;
+    right: 10px;
+    z-index: 4;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.56);
+    color: #fff;
+    font-size: 0.66rem;
+    font-weight: 700;
+    pointer-events: none;
+}
+
+.gdoc-slide-canvas-links {
+    width: min(860px, 100%);
+    margin-top: -10px;
+}
+
 /* Controls section: keep keycaps single-line + show Touch/Gesture controls on mobile */
 .shortcuts-table td:first-child {
     white-space: nowrap;

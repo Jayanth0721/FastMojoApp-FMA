@@ -1,7 +1,9 @@
 //! Bounded, read-only Office document preview extractor for DOCX, XLSX, and PPTX.
-//! Extracts text, tables, embedded raster images (logos/photos), and external hyperlinks.
-//! Reuses existing `zip` + `quick-xml` + `base64` crates with zero new dependencies.
+//! Phase 1 PPTX canvas: extracts slide size, backgrounds, and exact (x, y, w, h)
+//! positioned text boxes, solid fills, and embedded images (inspired by deckcraft).
+//! Reuses existing `zip` + `quick-xml` crates with zero new dependencies.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -21,12 +23,14 @@ const MAX_OFFICE_XML_BYTES: u64 = 12 * 1024 * 1024;
 const MAX_IMAGE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_DOCX_BLOCKS: usize = 600;
 const MAX_DOCX_IMAGES: usize = 20;
-const MAX_SLIDE_IMAGES: usize = 8;
+const MAX_SLIDE_IMAGES: usize = 16;
+const MAX_SLIDE_ELEMENTS: usize = 120;
 const MAX_LINKS_PER_SECTION: usize = 24;
 const MAX_XLSX_SHEETS: usize = 10;
 const MAX_XLSX_ROWS: usize = 200;
 const MAX_XLSX_COLS: usize = 40;
 const MAX_PPTX_SLIDES: usize = 120;
+const EMU_PER_PX: f64 = 9525.0;
 
 #[derive(Debug, Deserialize)]
 pub struct FsOfficeQuery {
@@ -37,6 +41,53 @@ pub struct FsOfficeQuery {
 pub struct FsOfficeMediaQuery {
     pub path: String,
     pub entry: String,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct OfficeSlideElement {
+    pub kind: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub text: String,
+    pub fill: String,
+    pub color: String,
+    pub font_size: f64,
+    pub bold: bool,
+    pub align: String,
+    pub src: String,
+    pub shape: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OfficePreviewBlock {
+    pub kind: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct OfficePreviewSection {
+    pub title: String,
+    pub blocks: Vec<OfficePreviewBlock>,
+    pub rows: Vec<Vec<String>>,
+    pub images: Vec<String>,
+    pub links: Vec<String>,
+    pub bg_color: String,
+    pub elements: Vec<OfficeSlideElement>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct OfficePreviewResponse {
+    pub kind: String,
+    pub sections: Vec<OfficePreviewSection>,
+    pub truncated: bool,
+    pub slide_w: f64,
+    pub slide_h: f64,
+}
+
+fn local_name(raw: &[u8]) -> &[u8] {
+    raw.rsplit(|b| *b == b':').next().unwrap_or(raw)
 }
 
 fn pct_encode(input: &str) -> String {
@@ -60,36 +111,23 @@ fn office_media_url(raw_path: &str, entry_name: &str) -> String {
     )
 }
 
+fn image_mime_for_path(path: &str) -> Option<&'static str> {
+    let ext = path.rsplit('.').next()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        "svg" => Some("image/svg+xml"),
+        _ => None,
+    }
+}
+
 fn is_safe_office_media_entry(entry: &str) -> bool {
     !entry.contains("..")
         && (entry.starts_with("word/media/") || entry.starts_with("ppt/media/"))
         && image_mime_for_path(entry).is_some()
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct OfficePreviewBlock {
-    pub kind: String,
-    pub text: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct OfficePreviewSection {
-    pub title: String,
-    pub blocks: Vec<OfficePreviewBlock>,
-    pub rows: Vec<Vec<String>>,
-    pub images: Vec<String>,
-    pub links: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct OfficePreviewResponse {
-    pub kind: String,
-    pub sections: Vec<OfficePreviewSection>,
-    pub truncated: bool,
-}
-
-fn local_name(raw: &[u8]) -> &[u8] {
-    raw.rsplit(|b| *b == b':').next().unwrap_or(raw)
 }
 
 fn read_zip_text(archive: &mut ZipArchive<File>, name: &str) -> Result<String, String> {
@@ -104,28 +142,12 @@ fn read_zip_text(archive: &mut ZipArchive<File>, name: &str) -> Result<String, S
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-fn image_mime_for_path(path: &str) -> Option<&'static str> {
-    let ext = path.rsplit('.').next()?.to_ascii_lowercase();
-    match ext.as_str() {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "gif" => Some("image/gif"),
-        "webp" => Some("image/webp"),
-        "bmp" => Some("image/bmp"),
-        "svg" => Some("image/svg+xml"),
-        _ => None,
-    }
-}
-
 fn resolve_zip_rel_path(base_dir: &str, target: &str) -> String {
     let clean = target.replace('\\', "/");
     if let Some(stripped) = clean.strip_prefix('/') {
         return stripped.to_string();
     }
-    let mut parts: Vec<&str> = base_dir
-        .split('/')
-        .filter(|s| !s.is_empty())
-        .collect();
+    let mut parts: Vec<&str> = base_dir.split('/').filter(|s| !s.is_empty()).collect();
     for seg in clean.split('/') {
         match seg {
             "" | "." => {}
@@ -148,31 +170,38 @@ fn has_valid_zip_image(archive: &mut ZipArchive<File>, entry_name: &str) -> bool
         .unwrap_or(false)
 }
 
-/// Parses an OOXML `.rels` file and returns `(media_paths, external_links)`.
+/// Parses an OOXML `.rels` file and returns `(media_paths, external_links, rid_to_media)`.
 fn parse_rels(
     archive: &mut ZipArchive<File>,
     rels_path: &str,
     base_dir: &str,
     max_images: usize,
-) -> (Vec<String>, Vec<String>) {
+) -> (Vec<String>, Vec<String>, HashMap<String, String>) {
     let Ok(xml) = read_zip_text(archive, rels_path) else {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), HashMap::new());
     };
     let mut reader = Reader::from_str(&xml);
     let mut buf = Vec::new();
     let mut media_paths = Vec::new();
     let mut links = Vec::new();
+    let mut rid_map = HashMap::new();
 
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e))
                 if local_name(e.name().as_ref()) == b"Relationship" =>
             {
+                let mut rid = String::new();
                 let mut rel_type = String::new();
                 let mut target = String::new();
                 let mut target_mode = String::new();
                 for attr in e.attributes().flatten() {
                     match local_name(attr.key.as_ref()) {
+                        b"Id" => {
+                            if let Ok(v) = attr.unescape_value() {
+                                rid = v.into_owned();
+                            }
+                        }
                         b"Type" => {
                             if let Ok(v) = attr.unescape_value() {
                                 rel_type = v.into_owned();
@@ -193,18 +222,25 @@ fn parse_rels(
                 }
                 let rt_low = rel_type.to_ascii_lowercase();
                 if target_mode.eq_ignore_ascii_case("external")
-                    && (rt_low.contains("hyperlink") || target.starts_with("http://") || target.starts_with("https://"))
+                    && (rt_low.contains("hyperlink")
+                        || target.starts_with("http://")
+                        || target.starts_with("https://"))
                 {
                     let trimmed = target.trim();
-                    if (trimmed.starts_with("http://") || trimmed.starts_with("https://") || trimmed.starts_with("mailto:"))
+                    if (trimmed.starts_with("http://")
+                        || trimmed.starts_with("https://")
+                        || trimmed.starts_with("mailto:"))
                         && !links.contains(&trimmed.to_string())
                         && links.len() < MAX_LINKS_PER_SECTION
                     {
                         links.push(trimmed.to_string());
                     }
-                } else if rt_low.contains("/image") && media_paths.len() < max_images {
+                } else if rt_low.contains("/image") {
                     let resolved = resolve_zip_rel_path(base_dir, &target);
-                    if !media_paths.contains(&resolved) {
+                    if !rid.is_empty() {
+                        rid_map.insert(rid, resolved.clone());
+                    }
+                    if media_paths.len() < max_images && !media_paths.contains(&resolved) {
                         media_paths.push(resolved);
                     }
                 }
@@ -216,7 +252,84 @@ fn parse_rels(
         buf.clear();
     }
 
-    (media_paths, links)
+    (media_paths, links, rid_map)
+}
+
+fn parse_slide_size(archive: &mut ZipArchive<File>) -> (f64, f64) {
+    let Ok(xml) = read_zip_text(archive, "ppt/presentation.xml") else {
+        return (960.0, 540.0);
+    };
+    let mut reader = Reader::from_str(&xml);
+    let mut buf = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e))
+                if local_name(e.name().as_ref()) == b"sldSz" =>
+            {
+                let mut cx = 0.0_f64;
+                let mut cy = 0.0_f64;
+                for attr in e.attributes().flatten() {
+                    match local_name(attr.key.as_ref()) {
+                        b"cx" => {
+                            if let Ok(v) = attr.unescape_value() {
+                                cx = v.parse::<f64>().unwrap_or(0.0);
+                            }
+                        }
+                        b"cy" => {
+                            if let Ok(v) = attr.unescape_value() {
+                                cy = v.parse::<f64>().unwrap_or(0.0);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if cx > 0.0 && cy > 0.0 {
+                    return (cx / EMU_PER_PX, cy / EMU_PER_PX);
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    (960.0, 540.0)
+}
+
+fn hex_from_srgb_attr(e: &quick_xml::events::BytesStart<'_>) -> Option<String> {
+    for attr in e.attributes().flatten() {
+        if local_name(attr.key.as_ref()) == b"val" {
+            if let Ok(v) = attr.unescape_value() {
+                let t = v.trim().trim_start_matches('#');
+                if t.len() == 6 && t.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Some(format!("#{t}"));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn attr_f64(e: &quick_xml::events::BytesStart<'_>, key: &[u8]) -> Option<f64> {
+    for attr in e.attributes().flatten() {
+        if local_name(attr.key.as_ref()) == key {
+            if let Ok(v) = attr.unescape_value() {
+                return v.parse::<f64>().ok();
+            }
+        }
+    }
+    None
+}
+
+fn attr_str(e: &quick_xml::events::BytesStart<'_>, key: &[u8]) -> Option<String> {
+    for attr in e.attributes().flatten() {
+        if local_name(attr.key.as_ref()) == key {
+            if let Ok(v) = attr.unescape_value() {
+                return Some(v.into_owned());
+            }
+        }
+    }
+    None
 }
 
 fn parse_docx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (StatusCode, String)> {
@@ -264,14 +377,10 @@ fn parse_docx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
             },
             Ok(Event::Empty(ref e)) => match local_name(e.name().as_ref()) {
                 b"pStyle" if in_p && !in_table => {
-                    for attr in e.attributes().flatten() {
-                        if local_name(attr.key.as_ref()) == b"val" {
-                            if let Ok(v) = attr.unescape_value() {
-                                let vl = v.to_ascii_lowercase();
-                                if vl.contains("heading") || vl.contains("title") {
-                                    p_kind = "heading";
-                                }
-                            }
+                    if let Some(v) = attr_str(e, b"val") {
+                        let vl = v.to_ascii_lowercase();
+                        if vl.contains("heading") || vl.contains("title") {
+                            p_kind = "heading";
                         }
                     }
                 }
@@ -333,7 +442,7 @@ fn parse_docx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
         buf.clear();
     }
 
-    let (mut media_paths, links) = parse_rels(
+    let (mut media_paths, links, _) = parse_rels(
         &mut archive,
         "word/_rels/document.xml.rels",
         "word",
@@ -366,8 +475,10 @@ fn parse_docx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
             rows: table_rows,
             images,
             links,
+            ..Default::default()
         }],
         truncated,
+        ..Default::default()
     })
 }
 
@@ -434,12 +545,8 @@ fn parse_xlsx_sheet_names(xml: &str) -> Vec<String> {
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e))
                 if local_name(e.name().as_ref()) == b"sheet" =>
             {
-                for attr in e.attributes().flatten() {
-                    if local_name(attr.key.as_ref()) == b"name" {
-                        if let Ok(v) = attr.unescape_value() {
-                            names.push(v.into_owned());
-                        }
-                    }
+                if let Some(v) = attr_str(e, b"name") {
+                    names.push(v);
                 }
             }
             Ok(Event::Eof) => break,
@@ -511,24 +618,9 @@ fn parse_xlsx(path: &Path) -> Result<OfficePreviewResponse, (StatusCode, String)
                     }
                     b"c" if in_row => {
                         in_c = true;
-                        c_type.clear();
-                        c_col = None;
+                        c_type = attr_str(e, b"t").unwrap_or_default();
+                        c_col = attr_str(e, b"r").and_then(|r| col_letters_to_index(&r));
                         c_val.clear();
-                        for attr in e.attributes().flatten() {
-                            match local_name(attr.key.as_ref()) {
-                                b"t" => {
-                                    if let Ok(v) = attr.unescape_value() {
-                                        c_type = v.into_owned();
-                                    }
-                                }
-                                b"r" => {
-                                    if let Ok(v) = attr.unescape_value() {
-                                        c_col = col_letters_to_index(&v);
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
                     }
                     b"v" if in_c => in_v = true,
                     b"t" if in_c => in_t = true,
@@ -595,10 +687,8 @@ fn parse_xlsx(path: &Path) -> Result<OfficePreviewResponse, (StatusCode, String)
             .unwrap_or_else(|| format!("Sheet {num}"));
         sections.push(OfficePreviewSection {
             title,
-            blocks: Vec::new(),
             rows,
-            images: Vec::new(),
-            links: Vec::new(),
+            ..Default::default()
         });
     }
 
@@ -606,13 +696,463 @@ fn parse_xlsx(path: &Path) -> Result<OfficePreviewResponse, (StatusCode, String)
         kind: "xlsx".to_string(),
         sections,
         truncated,
+        ..Default::default()
     })
+}
+
+fn parse_theme_colors(archive: &mut ZipArchive<File>) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Ok(xml) = read_zip_text(archive, "ppt/theme/theme1.xml") else {
+        return map;
+    };
+    let mut reader = Reader::from_str(&xml);
+    let mut buf = Vec::new();
+    let mut in_scheme = false;
+    let mut cur_key = String::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) => {
+                let ln = local_name(e.name().as_ref());
+                if ln == b"clrScheme" {
+                    in_scheme = true;
+                } else if in_scheme && cur_key.is_empty() {
+                    cur_key = String::from_utf8_lossy(ln).to_ascii_lowercase();
+                } else if in_scheme && !cur_key.is_empty() {
+                    if ln == b"srgbClr" {
+                        if let Some(hex) = hex_from_srgb_attr(e) {
+                            map.insert(cur_key.clone(), hex);
+                        }
+                    } else if ln == b"sysClr" {
+                        if let Some(last) = attr_str(e, b"lastClr") {
+                            let t = last.trim().trim_start_matches('#');
+                            if t.len() == 6 && t.bytes().all(|b| b.is_ascii_hexdigit()) {
+                                map.insert(cur_key.clone(), format!("#{t}"));
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(Event::Empty(ref e)) if in_scheme && !cur_key.is_empty() => {
+                let ln = local_name(e.name().as_ref());
+                if ln == b"srgbClr" {
+                    if let Some(hex) = hex_from_srgb_attr(e) {
+                        map.insert(cur_key.clone(), hex);
+                    }
+                } else if ln == b"sysClr" {
+                    if let Some(last) = attr_str(e, b"lastClr") {
+                        let t = last.trim().trim_start_matches('#');
+                        if t.len() == 6 && t.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            map.insert(cur_key.clone(), format!("#{t}"));
+                        }
+                    }
+                }
+            }
+            Ok(Event::End(ref e)) => {
+                let ln = local_name(e.name().as_ref());
+                if ln == b"clrScheme" {
+                    in_scheme = false;
+                    cur_key.clear();
+                } else if in_scheme && String::from_utf8_lossy(ln).to_ascii_lowercase() == cur_key {
+                    cur_key.clear();
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    for (alias, target) in [("tx1", "dk1"), ("bg1", "lt1"), ("tx2", "dk2"), ("bg2", "lt2")] {
+        if !map.contains_key(alias) {
+            if let Some(v) = map.get(target).cloned() {
+                map.insert(alias.to_string(), v);
+            }
+        }
+    }
+    map
+}
+
+fn parse_slide_canvas(
+    xml: &str,
+    rid_to_url: &HashMap<String, String>,
+    theme_colors: &HashMap<String, String>,
+) -> (String, Vec<OfficeSlideElement>, Vec<OfficePreviewBlock>, Vec<Vec<String>>) {
+    let mut reader = Reader::from_str(xml);
+    let mut buf = Vec::new();
+    let mut bg_color = String::new();
+    let mut elements = Vec::new();
+    let mut blocks = Vec::new();
+    let mut table_rows: Vec<Vec<String>> = Vec::new();
+
+    let mut in_bg = false;
+    let mut in_sp = false;
+    let mut in_pic = false;
+    let mut in_tbl = false;
+    let mut in_tc = false;
+    let mut in_sppr = false;
+    let mut in_solid = false;
+    let mut in_p = false;
+    let mut in_rpr = false;
+    let mut in_t = false;
+
+    let mut cur_x = 0.0_f64;
+    let mut cur_y = 0.0_f64;
+    let mut cur_w = 0.0_f64;
+    let mut cur_h = 0.0_f64;
+    let mut cur_fill = String::new();
+    let mut cur_color = String::new();
+    let mut cur_font = 0.0_f64;
+    let mut cur_bold = false;
+    let mut cur_align = "left".to_string();
+    let mut cur_shape = "rect".to_string();
+    let mut cur_lines: Vec<String> = Vec::new();
+    let mut p_text = String::new();
+    let mut cur_rid = String::new();
+    let mut cur_trow: Vec<String> = Vec::new();
+    let mut cur_cell = String::new();
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) => match local_name(e.name().as_ref()) {
+                b"bg" => in_bg = true,
+                b"tbl" => in_tbl = true,
+                b"tr" if in_tbl => cur_trow.clear(),
+                b"tc" if in_tbl => {
+                    in_tc = true;
+                    cur_cell.clear();
+                }
+                b"sp" => {
+                    in_sp = true;
+                    cur_x = 0.0; cur_y = 0.0; cur_w = 0.0; cur_h = 0.0;
+                    cur_fill.clear(); cur_color.clear();
+                    cur_font = 0.0; cur_bold = false;
+                    cur_align = "left".to_string();
+                    cur_shape = "rect".to_string();
+                    cur_lines.clear(); p_text.clear();
+                }
+                b"pic" => {
+                    in_pic = true;
+                    cur_x = 0.0; cur_y = 0.0; cur_w = 0.0; cur_h = 0.0;
+                    cur_rid.clear();
+                }
+                b"spPr" => in_sppr = true,
+                b"solidFill" => in_solid = true,
+                b"p" if in_sp || in_tc => {
+                    in_p = true;
+                    p_text.clear();
+                }
+                b"pPr" if in_p => {
+                    if let Some(a) = attr_str(e, b"algn") {
+                        cur_align = match a.as_str() {
+                            "ctr" => "center",
+                            "r" => "right",
+                            _ => "left",
+                        }
+                        .to_string();
+                    }
+                }
+                b"rPr" if in_p => {
+                    in_rpr = true;
+                    if cur_font == 0.0 {
+                        if let Some(sz) = attr_f64(e, b"sz") {
+                            cur_font = (sz / 100.0) * (96.0 / 72.0);
+                        }
+                    }
+                    if attr_str(e, b"b").as_deref() == Some("1") {
+                        cur_bold = true;
+                    }
+                }
+                b"t" if in_p => in_t = true,
+                b"off" if in_sppr => {
+                    cur_x = attr_f64(e, b"x").unwrap_or(0.0) / EMU_PER_PX;
+                    cur_y = attr_f64(e, b"y").unwrap_or(0.0) / EMU_PER_PX;
+                }
+                b"ext" if in_sppr => {
+                    cur_w = attr_f64(e, b"cx").unwrap_or(0.0) / EMU_PER_PX;
+                    cur_h = attr_f64(e, b"cy").unwrap_or(0.0) / EMU_PER_PX;
+                }
+                b"prstGeom" if in_sppr => {
+                    if let Some(prst) = attr_str(e, b"prst") {
+                        cur_shape = prst;
+                    }
+                }
+                b"srgbClr" if in_solid => {
+                    if let Some(hex) = hex_from_srgb_attr(e) {
+                        if in_bg && bg_color.is_empty() {
+                            bg_color = hex;
+                        } else if in_rpr && cur_color.is_empty() {
+                            cur_color = hex;
+                        } else if in_sppr && cur_fill.is_empty() {
+                            cur_fill = hex;
+                        }
+                    }
+                }
+                b"schemeClr" if in_solid => {
+                    if let Some(name) = attr_str(e, b"val") {
+                        if let Some(hex) = theme_colors.get(&name.to_ascii_lowercase()).cloned() {
+                            if in_bg && bg_color.is_empty() {
+                                bg_color = hex;
+                            } else if in_rpr && cur_color.is_empty() {
+                                cur_color = hex;
+                            } else if in_sppr && cur_fill.is_empty() {
+                                cur_fill = hex;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::Empty(ref e)) => match local_name(e.name().as_ref()) {
+                b"off" if in_sppr => {
+                    cur_x = attr_f64(e, b"x").unwrap_or(0.0) / EMU_PER_PX;
+                    cur_y = attr_f64(e, b"y").unwrap_or(0.0) / EMU_PER_PX;
+                }
+                b"ext" if in_sppr => {
+                    cur_w = attr_f64(e, b"cx").unwrap_or(0.0) / EMU_PER_PX;
+                    cur_h = attr_f64(e, b"cy").unwrap_or(0.0) / EMU_PER_PX;
+                }
+                b"prstGeom" if in_sppr => {
+                    if let Some(prst) = attr_str(e, b"prst") {
+                        cur_shape = prst;
+                    }
+                }
+                b"srgbClr" if in_solid => {
+                    if let Some(hex) = hex_from_srgb_attr(e) {
+                        if in_bg && bg_color.is_empty() {
+                            bg_color = hex;
+                        } else if in_rpr && cur_color.is_empty() {
+                            cur_color = hex;
+                        } else if in_sppr && cur_fill.is_empty() {
+                            cur_fill = hex;
+                        }
+                    }
+                }
+                b"schemeClr" if in_solid => {
+                    if let Some(name) = attr_str(e, b"val") {
+                        if let Some(hex) = theme_colors.get(&name.to_ascii_lowercase()).cloned() {
+                            if in_bg && bg_color.is_empty() {
+                                bg_color = hex;
+                            } else if in_rpr && cur_color.is_empty() {
+                                cur_color = hex;
+                            } else if in_sppr && cur_fill.is_empty() {
+                                cur_fill = hex;
+                            }
+                        }
+                    }
+                }
+                b"pPr" if in_p => {
+                    if let Some(a) = attr_str(e, b"algn") {
+                        cur_align = match a.as_str() {
+                            "ctr" => "center",
+                            "r" => "right",
+                            _ => "left",
+                        }
+                        .to_string();
+                    }
+                }
+                b"rPr" if in_p => {
+                    if cur_font == 0.0 {
+                        if let Some(sz) = attr_f64(e, b"sz") {
+                            cur_font = (sz / 100.0) * (96.0 / 72.0);
+                        }
+                    }
+                    if attr_str(e, b"b").as_deref() == Some("1") {
+                        cur_bold = true;
+                    }
+                }
+                b"blip" if in_pic => {
+                    if let Some(id) = attr_str(e, b"embed") {
+                        cur_rid = id;
+                    }
+                }
+                b"br" if in_p => p_text.push('\n'),
+                _ => {}
+            },
+            Ok(Event::Text(ref e)) if in_t => {
+                if let Ok(txt) = e.unescape() {
+                    p_text.push_str(&txt);
+                }
+            }
+            Ok(Event::End(ref e)) => match local_name(e.name().as_ref()) {
+                b"bg" => in_bg = false,
+                b"tbl" => in_tbl = false,
+                b"tc" if in_tc => {
+                    in_tc = false;
+                    if cur_trow.len() < MAX_XLSX_COLS {
+                        cur_trow.push(cur_cell.trim().to_string());
+                    }
+                    cur_cell.clear();
+                }
+                b"tr" if in_tbl => {
+                    if cur_trow.iter().any(|c| !c.is_empty()) && table_rows.len() < 40 {
+                        table_rows.push(cur_trow.clone());
+                    }
+                    cur_trow.clear();
+                }
+                b"spPr" => in_sppr = false,
+                b"solidFill" => in_solid = false,
+                b"rPr" => in_rpr = false,
+                b"t" => in_t = false,
+                b"p" if in_p => {
+                    in_p = false;
+                    in_t = false;
+                    let trimmed = p_text.trim();
+                    if !trimmed.is_empty() {
+                        if in_tc {
+                            if !cur_cell.is_empty() {
+                                cur_cell.push('\n');
+                            }
+                            cur_cell.push_str(trimmed);
+                        } else {
+                            cur_lines.push(trimmed.to_string());
+                            let kind = if blocks.is_empty() { "heading" } else { "paragraph" };
+                            blocks.push(OfficePreviewBlock {
+                                kind: kind.to_string(),
+                                text: trimmed.to_string(),
+                            });
+                        }
+                    }
+                    p_text.clear();
+                }
+                b"sp" if in_sp => {
+                    in_sp = false;
+                    let text = cur_lines.join("\n");
+                    if elements.len() < MAX_SLIDE_ELEMENTS && cur_w > 1.0 && cur_h > 1.0 {
+                        if !text.is_empty() {
+                            elements.push(OfficeSlideElement {
+                                kind: "text".to_string(),
+                                x: cur_x,
+                                y: cur_y,
+                                w: cur_w,
+                                h: cur_h,
+                                text,
+                                fill: cur_fill.clone(),
+                                color: cur_color.clone(),
+                                font_size: cur_font,
+                                bold: cur_bold,
+                                align: cur_align.clone(),
+                                src: String::new(),
+                                shape: cur_shape.clone(),
+                            });
+                        } else if !cur_fill.is_empty() {
+                            elements.push(OfficeSlideElement {
+                                kind: "rect".to_string(),
+                                x: cur_x,
+                                y: cur_y,
+                                w: cur_w,
+                                h: cur_h,
+                                fill: cur_fill.clone(),
+                                shape: cur_shape.clone(),
+                                ..Default::default()
+                            });
+                        }
+                    }
+                }
+                b"pic" if in_pic => {
+                    in_pic = false;
+                    if elements.len() < MAX_SLIDE_ELEMENTS && cur_w > 1.0 && cur_h > 1.0 {
+                        if let Some(src) = rid_to_url.get(&cur_rid) {
+                            elements.push(OfficeSlideElement {
+                                kind: "image".to_string(),
+                                x: cur_x,
+                                y: cur_y,
+                                w: cur_w,
+                                h: cur_h,
+                                src: src.clone(),
+                                ..Default::default()
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) => break,
+            Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+
+    (bg_color, elements, blocks, table_rows)
+}
+
+fn find_rel_target(
+    archive: &mut ZipArchive<File>,
+    rels_path: &str,
+    base_dir: &str,
+    type_substr: &str,
+) -> Option<String> {
+    let xml = read_zip_text(archive, rels_path).ok()?;
+    let mut reader = Reader::from_str(&xml);
+    let mut buf = Vec::new();
+    let needle = type_substr.to_ascii_lowercase();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e))
+                if local_name(e.name().as_ref()) == b"Relationship" =>
+            {
+                let rel_type = attr_str(e, b"Type").unwrap_or_default().to_ascii_lowercase();
+                if rel_type.contains(&needle) {
+                    if let Some(target) = attr_str(e, b"Target") {
+                        return Some(resolve_zip_rel_path(base_dir, &target));
+                    }
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    None
+}
+
+fn rels_path_for(xml_path: &str) -> String {
+    match xml_path.rsplit_once('/') {
+        Some((dir, file)) => format!("{dir}/_rels/{file}.rels"),
+        None => format!("_rels/{xml_path}.rels"),
+    }
+}
+
+fn dir_of(xml_path: &str) -> &str {
+    xml_path.rsplit_once('/').map(|(d, _)| d).unwrap_or("")
+}
+
+fn load_layer_backdrop(
+    archive: &mut ZipArchive<File>,
+    xml_path: &str,
+    raw_path: &str,
+    theme_colors: &HashMap<String, String>,
+) -> (String, Vec<OfficeSlideElement>) {
+    let Ok(xml) = read_zip_text(archive, xml_path) else {
+        return (String::new(), Vec::new());
+    };
+    let rels_path = rels_path_for(xml_path);
+    let base_dir = dir_of(xml_path);
+    let (_, _, rid_map) = parse_rels(archive, &rels_path, base_dir, MAX_SLIDE_IMAGES);
+    let mut rid_to_url = HashMap::new();
+    for (rid, mpath) in rid_map {
+        if has_valid_zip_image(archive, &mpath) {
+            rid_to_url.insert(rid, office_media_url(raw_path, &mpath));
+        }
+    }
+    let (bg, all_els, _, _) = parse_slide_canvas(&xml, &rid_to_url, theme_colors);
+    // Keep only non-text decorative background shapes/logos (skip master placeholder text).
+    let static_els = all_els
+        .into_iter()
+        .filter(|el| el.kind == "rect" || el.kind == "image")
+        .collect();
+    (bg, static_els)
 }
 
 fn parse_pptx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (StatusCode, String)> {
     let file = File::open(path).map_err(|e| (StatusCode::NOT_FOUND, format!("Cannot open file: {e}")))?;
     let mut archive = ZipArchive::new(file)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("Not a valid PPTX archive: {e}")))?;
+
+    let (slide_w, slide_h) = parse_slide_size(&mut archive);
+    let theme_colors = parse_theme_colors(&mut archive);
+    let mut layer_cache: HashMap<String, (String, Vec<OfficeSlideElement>)> = HashMap::new();
 
     let mut slide_paths: Vec<(usize, String)> = Vec::new();
     for i in 0..archive.len() {
@@ -640,69 +1180,75 @@ fn parse_pptx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
         let Ok(xml) = read_zip_text(&mut archive, &entry_name) else {
             continue;
         };
-        let mut reader = Reader::from_str(&xml);
-        let mut buf = Vec::new();
-        let mut blocks: Vec<OfficePreviewBlock> = Vec::new();
-        let mut in_p = false;
-        let mut in_t = false;
-        let mut p_text = String::new();
-        loop {
-            match reader.read_event_into(&mut buf) {
-                Ok(Event::Start(ref e)) => match local_name(e.name().as_ref()) {
-                    b"p" => {
-                        in_p = true;
-                        p_text.clear();
-                    }
-                    b"t" if in_p => in_t = true,
-                    _ => {}
-                },
-                Ok(Event::Text(ref e)) if in_t => {
-                    if let Ok(txt) = e.unescape() {
-                        p_text.push_str(&txt);
-                    }
-                }
-                Ok(Event::End(ref e)) => match local_name(e.name().as_ref()) {
-                    b"t" => in_t = false,
-                    b"p" => {
-                        in_p = false;
-                        in_t = false;
-                        let trimmed = p_text.trim();
-                        if !trimmed.is_empty() {
-                            let kind = if blocks.is_empty() { "heading" } else { "paragraph" };
-                            blocks.push(OfficePreviewBlock {
-                                kind: kind.to_string(),
-                                text: trimmed.to_string(),
-                            });
-                        }
-                        p_text.clear();
-                    }
-                    _ => {}
-                },
-                Ok(Event::Eof) => break,
-                Err(_) => break,
-                _ => {}
-            }
-            buf.clear();
-        }
         let rels_path = format!("ppt/slides/_rels/slide{num}.xml.rels");
-        let (media_paths, links) = parse_rels(
+        let (media_paths, links, rid_map) = parse_rels(
             &mut archive,
             &rels_path,
             "ppt/slides",
             MAX_SLIDE_IMAGES,
         );
+        let mut rid_to_url = HashMap::new();
+        for (rid, mpath) in rid_map {
+            if has_valid_zip_image(&mut archive, &mpath) {
+                rid_to_url.insert(rid, office_media_url(raw_path, &mpath));
+            }
+        }
         let images: Vec<String> = media_paths
             .iter()
             .filter(|p| has_valid_zip_image(&mut archive, p))
             .map(|p| office_media_url(raw_path, p))
             .collect();
 
+        // Inherit background + static logos/bars from slideLayout -> slideMaster.
+        let mut inherited_bg = String::new();
+        let mut inherited_els: Vec<OfficeSlideElement> = Vec::new();
+        if let Some(layout_path) = find_rel_target(&mut archive, &rels_path, "ppt/slides", "slidelayout") {
+            let layout_rels = rels_path_for(&layout_path);
+            let layout_dir = dir_of(&layout_path).to_string();
+            if let Some(master_path) = find_rel_target(&mut archive, &layout_rels, &layout_dir, "slidemaster") {
+                if !layer_cache.contains_key(&master_path) {
+                    let loaded = load_layer_backdrop(&mut archive, &master_path, raw_path, &theme_colors);
+                    layer_cache.insert(master_path.clone(), loaded);
+                }
+                if let Some((mbg, mels)) = layer_cache.get(&master_path) {
+                    if inherited_bg.is_empty() && !mbg.is_empty() {
+                        inherited_bg = mbg.clone();
+                    }
+                    inherited_els.extend(mels.iter().cloned());
+                }
+            }
+            if !layer_cache.contains_key(&layout_path) {
+                let loaded = load_layer_backdrop(&mut archive, &layout_path, raw_path, &theme_colors);
+                layer_cache.insert(layout_path.clone(), loaded);
+            }
+            if let Some((lbg, lels)) = layer_cache.get(&layout_path) {
+                if !lbg.is_empty() {
+                    inherited_bg = lbg.clone();
+                }
+                inherited_els.extend(lels.iter().cloned());
+            }
+        }
+
+        let (mut bg_color, mut elements, blocks, rows) = parse_slide_canvas(&xml, &rid_to_url, &theme_colors);
+        if bg_color.is_empty() {
+            bg_color = inherited_bg;
+        }
+        if !inherited_els.is_empty() {
+            let mut merged = inherited_els;
+            merged.append(&mut elements);
+            if merged.len() > MAX_SLIDE_ELEMENTS {
+                merged.truncate(MAX_SLIDE_ELEMENTS);
+            }
+            elements = merged;
+        }
         sections.push(OfficePreviewSection {
             title: format!("Slide {num}"),
             blocks,
-            rows: Vec::new(),
+            rows,
             images,
             links,
+            bg_color,
+            elements,
         });
     }
 
@@ -710,6 +1256,8 @@ fn parse_pptx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
         kind: "pptx".to_string(),
         sections,
         truncated,
+        slide_w,
+        slide_h,
     })
 }
 

@@ -839,52 +839,143 @@ pub fn FsQuickLook(
                                         }
                                     }
                                 }
-                                "pptx" => rsx! {
-                                    div { class: "gdoc-slides-stage",
-                                        if doc.truncated {
-                                            div { class: "fs-quicklook-truncated", "Preview capped at 120 slides. Use ⋮ → Open with app for full deck." }
-                                        }
-                                        for (si, s) in doc.sections.iter().enumerate() {
-                                            if find_q_lower.is_empty() || s.blocks.iter().any(|b| b.text.to_lowercase().contains(&find_q_lower)) {
-                                                div { id: "gdoc-sl-{si + 1}", key: "sl-{si}", class: "gdoc-slide-card",
-                                                    span { class: "gdoc-slide-num", "{s.title}" }
-                                                    for (bi, blk) in s.blocks.iter().enumerate() {
-                                                        if blk.kind == "heading" {
-                                                            h3 { key: "sb-{si}-{bi}", class: "gdoc-slide-title", "{blk.text}" }
-                                                        } else {
-                                                            p { key: "sb-{si}-{bi}", class: "gdoc-slide-text", "{blk.text}" }
-                                                        }
-                                                    }
-                                                    if !s.images.is_empty() {
-                                                        div { class: "gdoc-media-grid is-slide",
-                                                            for (ii, src) in s.images.iter().enumerate() {
-                                                                img {
-                                                                    key: "simg-{si}-{ii}",
-                                                                    class: "gdoc-media-img",
-                                                                    src: "{src}",
-                                                                    alt: "",
-                                                                    loading: "lazy",
+                                "pptx" => {
+                                    let sw = if doc.slide_w > 10.0 { doc.slide_w } else { 960.0 };
+                                    let sh = if doc.slide_h > 10.0 { doc.slide_h } else { 540.0 };
+                                    rsx! {
+                                        div { class: "gdoc-slides-stage",
+                                            if doc.truncated {
+                                                div { class: "fs-quicklook-truncated", "Preview capped at 120 slides. Use ⋮ → Open with app for full deck." }
+                                            }
+                                            for (si, s) in doc.sections.iter().enumerate() {
+                                                if find_q_lower.is_empty() || s.blocks.iter().any(|b| b.text.to_lowercase().contains(&find_q_lower)) {
+                                                    if !s.elements.is_empty() {
+                                                        {
+                                                            let bg_style = if !s.bg_color.is_empty() && !dark_reader() {
+                                                                format!("aspect-ratio: {sw:.0} / {sh:.0}; background: {};", s.bg_color)
+                                                            } else {
+                                                                format!("aspect-ratio: {sw:.0} / {sh:.0};")
+                                                            };
+                                                            rsx! {
+                                                                div {
+                                                                    id: "gdoc-sl-{si + 1}",
+                                                                    key: "sl-{si}",
+                                                                    class: "gdoc-slide-canvas",
+                                                                    style: "{bg_style}",
+                                                                    span { class: "gdoc-slide-canvas-badge", "{si + 1}" }
+                                                                    for (ei, el) in s.elements.iter().enumerate() {
+                                                                        {
+                                                                            let lp = (el.x / sw) * 100.0;
+                                                                            let tp = (el.y / sh) * 100.0;
+                                                                            let wp = (el.w / sw) * 100.0;
+                                                                            let hp = (el.h / sh) * 100.0;
+                                                                            match el.kind.as_str() {
+                                                                                "image" => {
+                                                                                    let st = format!("left:{lp:.2}%;top:{tp:.2}%;width:{wp:.2}%;height:{hp:.2}%;");
+                                                                                    rsx! {
+                                                                                        img {
+                                                                                            key: "sel-{si}-{ei}",
+                                                                                            class: "gdoc-slide-el is-img",
+                                                                                            style: "{st}",
+                                                                                            src: "{el.src}",
+                                                                                            alt: "",
+                                                                                            loading: "lazy",
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                                "rect" => {
+                                                                                    let rad = match el.shape.as_str() {
+                                                                                        "ellipse" => "border-radius:50%;",
+                                                                                        "roundRect" => "border-radius:12px;",
+                                                                                        _ => "",
+                                                                                    };
+                                                                                    let st = format!("left:{lp:.2}%;top:{tp:.2}%;width:{wp:.2}%;height:{hp:.2}%;background:{};{rad}", el.fill);
+                                                                                    rsx! {
+                                                                                        div { key: "sel-{si}-{ei}", class: "gdoc-slide-el", style: "{st}" }
+                                                                                    }
+                                                                                }
+                                                                                _ => {
+                                                                                    let fs_cqw = if el.font_size > 1.0 {
+                                                                                        (el.font_size / sw) * 100.0
+                                                                                    } else {
+                                                                                        1.85
+                                                                                    };
+                                                                                    let fw = if el.bold { "700" } else { "400" };
+                                                                                    let col = if !el.color.is_empty() && !dark_reader() {
+                                                                                        el.color.as_str()
+                                                                                    } else if dark_reader() {
+                                                                                        "#f1f5f9"
+                                                                                    } else {
+                                                                                        "#111827"
+                                                                                    };
+                                                                                    let bg = if !el.fill.is_empty() && !dark_reader() {
+                                                                                        format!("background:{};", el.fill)
+                                                                                    } else {
+                                                                                        String::new()
+                                                                                    };
+                                                                                    let rad = match el.shape.as_str() {
+                                                                                        "ellipse" => "border-radius:50%;",
+                                                                                        "roundRect" => "border-radius:12px;",
+                                                                                        _ => "",
+                                                                                    };
+                                                                                    let st = format!(
+                                                                                        "left:{lp:.2}%;top:{tp:.2}%;width:{wp:.2}%;height:{hp:.2}%;font-size:{fs_cqw:.2}cqw;font-weight:{fw};color:{col};text-align:{};{bg}{rad}",
+                                                                                        el.align
+                                                                                    );
+                                                                                    rsx! {
+                                                                                        div { key: "sel-{si}-{ei}", class: "gdoc-slide-el is-text", style: "{st}", "{el.text}" }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                                if !s.rows.is_empty() {
+                                                                    div { class: "gdoc-inline-table-wrap gdoc-slide-canvas-links",
+                                                                        table { class: "gdoc-sheet-table",
+                                                                            tbody {
+                                                                                for (ri, row) in s.rows.iter().enumerate() {
+                                                                                    tr { key: "sltr-{si}-{ri}",
+                                                                                        for (ci, cell) in row.iter().enumerate() {
+                                                                                            td { key: "sltd-{si}-{ri}-{ci}", "{cell}" }
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                                if !s.links.is_empty() {
+                                                                    div { class: "gdoc-links-bar gdoc-slide-canvas-links",
+                                                                        span { class: "gdoc-links-title", "Links" }
+                                                                        for (li, href) in s.links.iter().enumerate() {
+                                                                            a {
+                                                                                key: "slnk-{si}-{li}",
+                                                                                class: "gdoc-link-pill",
+                                                                                href: "{href}",
+                                                                                target: "_blank",
+                                                                                rel: "noopener noreferrer",
+                                                                                "{href}"
+                                                                            }
+                                                                        }
+                                                                    }
                                                                 }
                                                             }
                                                         }
-                                                    }
-                                                    if !s.links.is_empty() {
-                                                        div { class: "gdoc-links-bar",
-                                                            span { class: "gdoc-links-title", "Links" }
-                                                            for (li, href) in s.links.iter().enumerate() {
-                                                                a {
-                                                                    key: "slnk-{si}-{li}",
-                                                                    class: "gdoc-link-pill",
-                                                                    href: "{href}",
-                                                                    target: "_blank",
-                                                                    rel: "noopener noreferrer",
-                                                                    "{href}"
+                                                    } else {
+                                                        div { id: "gdoc-sl-{si + 1}", key: "sl-{si}", class: "gdoc-slide-card",
+                                                            span { class: "gdoc-slide-num", "{s.title}" }
+                                                            for (bi, blk) in s.blocks.iter().enumerate() {
+                                                                if blk.kind == "heading" {
+                                                                    h3 { key: "sb-{si}-{bi}", class: "gdoc-slide-title", "{blk.text}" }
+                                                                } else {
+                                                                    p { key: "sb-{si}-{bi}", class: "gdoc-slide-text", "{blk.text}" }
                                                                 }
                                                             }
+                                                            if s.blocks.is_empty() && s.images.is_empty() {
+                                                                p { class: "gdoc-empty-note", "Image / graphic slide" }
+                                                            }
                                                         }
-                                                    }
-                                                    if s.blocks.is_empty() && s.images.is_empty() {
-                                                        p { class: "gdoc-empty-note", "Image / graphic slide" }
                                                     }
                                                 }
                                             }

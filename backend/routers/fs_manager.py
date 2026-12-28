@@ -373,6 +373,193 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
             return {"kind": "xlsx", "sections": sections, "truncated": truncated}
 
         if ext == "pptx":
+            EMU_PER_PX = 9525.0
+            slide_w, slide_h = 960.0, 540.0
+            if "ppt/presentation.xml" in zf.namelist():
+                try:
+                    pr = ET.fromstring(zf.read("ppt/presentation.xml"))
+                    for el in pr.iter():
+                        if local(el.tag) == "sldSz":
+                            cx = float(el.attrib.get("cx") or 0)
+                            cy = float(el.attrib.get("cy") or 0)
+                            if cx > 0 and cy > 0:
+                                slide_w, slide_h = cx / EMU_PER_PX, cy / EMU_PER_PX
+                            break
+                except Exception:
+                    pass
+
+            def parse_slide_rid_map(rels_name: str) -> dict[str, str]:
+                rmap: dict[str, str] = {}
+                if rels_name not in zf.namelist():
+                    return rmap
+                try:
+                    rr = ET.fromstring(zf.read(rels_name))
+                    for el in rr.iter():
+                        if local(el.tag) != "Relationship":
+                            continue
+                        rtype = (el.attrib.get("Type") or "").lower()
+                        rid = el.attrib.get("Id") or ""
+                        target = (el.attrib.get("Target") or "").strip()
+                        if rid and "/image" in rtype:
+                            resolved = posixpath.normpath(posixpath.join("ppt/slides", target.replace("\\", "/"))).lstrip("/")
+                            if resolved.startswith("ppt/media/") and img_mime(resolved) and resolved in zf.namelist():
+                                try:
+                                    info = zf.getinfo(resolved)
+                                    if 0 < info.file_size <= 2 * 1024 * 1024:
+                                        rmap[rid] = media_url(resolved)
+                                except Exception:
+                                    pass
+                except Exception:
+                    pass
+                return rmap
+
+            def srgb_hex(el: ET.Element) -> str:
+                val = (el.attrib.get("val") or "").strip().lstrip("#")
+                if len(val) == 6 and all(ch in "0123456789abcdefABCDEF" for ch in val):
+                    return f"#{val}"
+                return ""
+
+            theme_colors: dict[str, str] = {}
+            if "ppt/theme/theme1.xml" in zf.namelist():
+                try:
+                    tr = ET.fromstring(zf.read("ppt/theme/theme1.xml"))
+                    cs = next((el for el in tr.iter() if local(el.tag) == "clrScheme"), None)
+                    if cs is not None:
+                        for child in cs:
+                            k = local(child.tag).lower()
+                            for sub in child.iter():
+                                lt = local(sub.tag)
+                                if lt == "srgbClr":
+                                    h = srgb_hex(sub)
+                                    if h:
+                                        theme_colors[k] = h
+                                        break
+                                elif lt == "sysClr":
+                                    lv = (sub.attrib.get("lastClr") or "").strip().lstrip("#")
+                                    if len(lv) == 6:
+                                        theme_colors[k] = f"#{lv}"
+                                        break
+                    for alias, target in (("tx1", "dk1"), ("bg1", "lt1"), ("tx2", "dk2"), ("bg2", "lt2")):
+                        if alias not in theme_colors and target in theme_colors:
+                            theme_colors[alias] = theme_colors[target]
+                except Exception:
+                    pass
+
+            def resolve_clr(el: ET.Element) -> str:
+                lt = local(el.tag)
+                if lt == "srgbClr":
+                    return srgb_hex(el)
+                if lt == "schemeClr":
+                    return theme_colors.get((el.attrib.get("val") or "").lower(), "")
+                return ""
+
+            def find_rel(rels_name: str, base_dir: str, type_substr: str) -> str:
+                if rels_name not in zf.namelist():
+                    return ""
+                try:
+                    rr = ET.fromstring(zf.read(rels_name))
+                    needle = type_substr.lower()
+                    for el in rr.iter():
+                        if local(el.tag) != "Relationship":
+                            continue
+                        if needle in (el.attrib.get("Type") or "").lower():
+                            tgt = (el.attrib.get("Target") or "").strip()
+                            if tgt:
+                                return posixpath.normpath(posixpath.join(base_dir, tgt.replace("\\", "/"))).lstrip("/")
+                except Exception:
+                    pass
+                return ""
+
+            def rels_for(xml_path: str) -> str:
+                d, f = posixpath.split(xml_path)
+                return f"{d}/_rels/{f}.rels" if d else f"_rels/{f}.rels"
+
+            layer_cache: dict[str, tuple[str, list[dict[str, Any]]]] = {}
+
+            def load_backdrop(xml_path: str) -> tuple[str, list[dict[str, Any]]]:
+                if xml_path in layer_cache:
+                    return layer_cache[xml_path]
+                bg = ""
+                static_els: list[dict[str, Any]] = []
+                if xml_path not in zf.namelist():
+                    layer_cache[xml_path] = (bg, static_els)
+                    return bg, static_els
+                try:
+                    lroot = ET.fromstring(zf.read(xml_path))
+                    ldir = posixpath.dirname(xml_path)
+                    lrels = rels_for(xml_path)
+                    lrmap: dict[str, str] = {}
+                    if lrels in zf.namelist():
+                        rr = ET.fromstring(zf.read(lrels))
+                        for el in rr.iter():
+                            if local(el.tag) == "Relationship" and "/image" in (el.attrib.get("Type") or "").lower():
+                                rid = el.attrib.get("Id") or ""
+                                tgt = (el.attrib.get("Target") or "").strip()
+                                resolved = posixpath.normpath(posixpath.join(ldir, tgt.replace("\\", "/"))).lstrip("/")
+                                if rid and resolved.startswith("ppt/media/") and img_mime(resolved) and resolved in zf.namelist():
+                                    info = zf.getinfo(resolved)
+                                    if 0 < info.file_size <= 2 * 1024 * 1024:
+                                        lrmap[rid] = media_url(resolved)
+                    for el in lroot.iter():
+                        if local(el.tag) == "bg":
+                            for sub in el.iter():
+                                hh = resolve_clr(sub)
+                                if hh:
+                                    bg = hh
+                                    break
+                            break
+                    spt = next((el for el in lroot.iter() if local(el.tag) == "spTree"), None)
+                    if spt is not None:
+                        for ch in spt:
+                            tg = local(ch.tag)
+                            if tg == "sp":
+                                x = y = w = h = 0.0
+                                fill = ""
+                                shape = "rect"
+                                sp_pr = next((el for el in ch if local(el.tag) == "spPr"), None)
+                                if sp_pr is not None:
+                                    for sub in sp_pr.iter():
+                                        lt = local(sub.tag)
+                                        if lt == "off":
+                                            x = float(sub.attrib.get("x") or 0) / EMU_PER_PX
+                                            y = float(sub.attrib.get("y") or 0) / EMU_PER_PX
+                                        elif lt == "ext":
+                                            w = float(sub.attrib.get("cx") or 0) / EMU_PER_PX
+                                            h = float(sub.attrib.get("cy") or 0) / EMU_PER_PX
+                                        elif lt == "prstGeom" and sub.attrib.get("prst"):
+                                            shape = sub.attrib["prst"]
+                                        elif lt in ("srgbClr", "schemeClr") and not fill:
+                                            fill = resolve_clr(sub)
+                                if w > 1.0 and h > 1.0 and fill:
+                                    static_els.append({
+                                        "kind": "rect", "x": x, "y": y, "w": w, "h": h,
+                                        "text": "", "fill": fill, "color": "",
+                                        "font_size": 0.0, "bold": False, "align": "left", "src": "", "shape": shape,
+                                    })
+                            elif tg == "pic":
+                                x = y = w = h = 0.0
+                                rid = ""
+                                for sub in ch.iter():
+                                    lt = local(sub.tag)
+                                    if lt == "off":
+                                        x = float(sub.attrib.get("x") or 0) / EMU_PER_PX
+                                        y = float(sub.attrib.get("y") or 0) / EMU_PER_PX
+                                    elif lt == "ext":
+                                        w = float(sub.attrib.get("cx") or 0) / EMU_PER_PX
+                                        h = float(sub.attrib.get("cy") or 0) / EMU_PER_PX
+                                    elif lt == "blip":
+                                        rid = next((v for k, v in sub.attrib.items() if local(k) == "embed"), "")
+                                if w > 1.0 and h > 1.0 and rid in lrmap:
+                                    static_els.append({
+                                        "kind": "image", "x": x, "y": y, "w": w, "h": h,
+                                        "text": "", "fill": "", "color": "",
+                                        "font_size": 0.0, "bold": False, "align": "left", "src": lrmap[rid], "shape": "",
+                                    })
+                except Exception:
+                    pass
+                layer_cache[xml_path] = (bg, static_els)
+                return bg, static_els
+
             slides = sorted(
                 (
                     (int(m.group(1)), n)
@@ -385,16 +572,156 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
             sections = []
             for num, sname in slides[:120]:
                 sl_root = ET.fromstring(zf.read(sname))
+                rels_name = f"ppt/slides/_rels/slide{num}.xml.rels"
+                simgs, slinks = read_rels(zf, rels_name, "ppt/slides", 16)
+                rid_map = parse_slide_rid_map(rels_name)
                 blocks = []
-                for p_el in sl_root.iter():
-                    if local(p_el.tag) != "p":
-                        continue
-                    txt = "".join(t.text or "" for t in p_el.iter() if local(t.tag) == "t").strip()
-                    if txt:
-                        blocks.append({"kind": "heading" if not blocks else "paragraph", "text": txt})
-                simgs, slinks = read_rels(zf, f"ppt/slides/_rels/slide{num}.xml.rels", "ppt/slides", 8)
-                sections.append({"title": f"Slide {num}", "blocks": blocks, "rows": [], "images": simgs, "links": slinks})
-            return {"kind": "pptx", "sections": sections, "truncated": truncated}
+                elements: list[dict[str, Any]] = []
+                trows: list[list[str]] = []
+                bg_color = ""
+
+                inherited_bg = ""
+                inherited_els: list[dict[str, Any]] = []
+                layout_path = find_rel(rels_name, "ppt/slides", "slidelayout")
+                if layout_path:
+                    master_path = find_rel(rels_for(layout_path), posixpath.dirname(layout_path), "slidemaster")
+                    if master_path:
+                        mbg, mels = load_backdrop(master_path)
+                        if mbg:
+                            inherited_bg = mbg
+                        inherited_els.extend(mels)
+                    lbg, lels = load_backdrop(layout_path)
+                    if lbg:
+                        inherited_bg = lbg
+                    inherited_els.extend(lels)
+
+                for el in sl_root.iter():
+                    if local(el.tag) == "bg":
+                        for sub in el.iter():
+                            h = resolve_clr(sub)
+                            if h:
+                                bg_color = h
+                                break
+                        break
+
+                sp_tree = next((el for el in sl_root.iter() if local(el.tag) == "spTree"), None)
+                if sp_tree is not None:
+                    for child in sp_tree:
+                        if len(elements) >= 120:
+                            break
+                        tag = local(child.tag)
+                        if tag == "sp":
+                            x = y = w = h = 0.0
+                            fill = color = ""
+                            font_size = 0.0
+                            bold = False
+                            align = "left"
+                            shape = "rect"
+                            lines: list[str] = []
+                            sp_pr = next((el for el in child if local(el.tag) == "spPr"), None)
+                            if sp_pr is not None:
+                                for sub in sp_pr.iter():
+                                    lt = local(sub.tag)
+                                    if lt == "off":
+                                        x = float(sub.attrib.get("x") or 0) / EMU_PER_PX
+                                        y = float(sub.attrib.get("y") or 0) / EMU_PER_PX
+                                    elif lt == "ext":
+                                        w = float(sub.attrib.get("cx") or 0) / EMU_PER_PX
+                                        h = float(sub.attrib.get("cy") or 0) / EMU_PER_PX
+                                    elif lt == "prstGeom" and sub.attrib.get("prst"):
+                                        shape = sub.attrib["prst"]
+                                    elif lt in ("srgbClr", "schemeClr") and not fill:
+                                        fill = resolve_clr(sub)
+                            for p_el in child.iter():
+                                if local(p_el.tag) != "p":
+                                    continue
+                                for psub in p_el.iter():
+                                    plt = local(psub.tag)
+                                    if plt == "pPr":
+                                        al = psub.attrib.get("algn") or ""
+                                        if al == "ctr":
+                                            align = "center"
+                                        elif al == "r":
+                                            align = "right"
+                                    elif plt == "rPr":
+                                        if font_size == 0.0 and psub.attrib.get("sz"):
+                                            try:
+                                                font_size = (float(psub.attrib["sz"]) / 100.0) * (96.0 / 72.0)
+                                            except Exception:
+                                                pass
+                                        if psub.attrib.get("b") == "1":
+                                            bold = True
+                                        if not color:
+                                            for csub in psub.iter():
+                                                c_hex = resolve_clr(csub)
+                                                if c_hex:
+                                                    color = c_hex
+                                                    break
+                                txt = "".join(t.text or "" for t in p_el.iter() if local(t.tag) == "t").strip()
+                                if txt:
+                                    lines.append(txt)
+                                    blocks.append({"kind": "heading" if not blocks else "paragraph", "text": txt})
+                            if w > 1.0 and h > 1.0:
+                                joined = "\n".join(lines)
+                                if joined:
+                                    elements.append({
+                                        "kind": "text", "x": x, "y": y, "w": w, "h": h,
+                                        "text": joined, "fill": fill, "color": color,
+                                        "font_size": font_size, "bold": bold, "align": align, "src": "", "shape": shape,
+                                    })
+                                elif fill:
+                                    elements.append({
+                                        "kind": "rect", "x": x, "y": y, "w": w, "h": h,
+                                        "text": "", "fill": fill, "color": "",
+                                        "font_size": 0.0, "bold": False, "align": "left", "src": "", "shape": shape,
+                                    })
+                        elif tag == "pic":
+                            x = y = w = h = 0.0
+                            rid = ""
+                            for sub in child.iter():
+                                lt = local(sub.tag)
+                                if lt == "off":
+                                    x = float(sub.attrib.get("x") or 0) / EMU_PER_PX
+                                    y = float(sub.attrib.get("y") or 0) / EMU_PER_PX
+                                elif lt == "ext":
+                                    w = float(sub.attrib.get("cx") or 0) / EMU_PER_PX
+                                    h = float(sub.attrib.get("cy") or 0) / EMU_PER_PX
+                                elif lt == "blip":
+                                    rid = next((v for k, v in sub.attrib.items() if local(k) == "embed"), "")
+                            if w > 1.0 and h > 1.0 and rid in rid_map:
+                                elements.append({
+                                    "kind": "image", "x": x, "y": y, "w": w, "h": h,
+                                    "text": "", "fill": "", "color": "",
+                                    "font_size": 0.0, "bold": False, "align": "left", "src": rid_map[rid], "shape": "",
+                                })
+                        elif tag == "graphicFrame":
+                            for tbl in child.iter():
+                                if local(tbl.tag) != "tbl":
+                                    continue
+                                for tr in tbl:
+                                    if local(tr.tag) != "tr":
+                                        continue
+                                    r_cells: list[str] = []
+                                    for tc in tr:
+                                        if local(tc.tag) != "tc":
+                                            continue
+                                        ct = "\n".join(
+                                            "".join(t.text or "" for t in pp.iter() if local(t.tag) == "t").strip()
+                                            for pp in tc.iter()
+                                            if local(pp.tag) == "p"
+                                        ).strip()
+                                        r_cells.append(ct)
+                                    if any(r_cells) and len(trows) < 40:
+                                        trows.append(r_cells[:40])
+                if not bg_color and inherited_bg:
+                    bg_color = inherited_bg
+                if inherited_els:
+                    elements = (inherited_els + elements)[:120]
+                sections.append({
+                    "title": f"Slide {num}", "blocks": blocks, "rows": trows,
+                    "images": simgs, "links": slinks, "bg_color": bg_color, "elements": elements,
+                })
+            return {"kind": "pptx", "sections": sections, "truncated": truncated, "slide_w": slide_w, "slide_h": slide_h}
 
     raise HTTPException(status_code=400, detail="Only .docx, .xlsx, and .pptx are supported for inline preview")
 
