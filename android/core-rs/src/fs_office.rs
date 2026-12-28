@@ -712,7 +712,8 @@ fn parse_theme_colors(archive: &mut ZipArchive<File>) -> HashMap<String, String>
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) => {
-                let ln = local_name(e.name().as_ref());
+                let name = e.name();
+                let ln = local_name(name.as_ref());
                 if ln == b"clrScheme" {
                     in_scheme = true;
                 } else if in_scheme && cur_key.is_empty() {
@@ -733,7 +734,8 @@ fn parse_theme_colors(archive: &mut ZipArchive<File>) -> HashMap<String, String>
                 }
             }
             Ok(Event::Empty(ref e)) if in_scheme && !cur_key.is_empty() => {
-                let ln = local_name(e.name().as_ref());
+                let name = e.name();
+                let ln = local_name(name.as_ref());
                 if ln == b"srgbClr" {
                     if let Some(hex) = hex_from_srgb_attr(e) {
                         map.insert(cur_key.clone(), hex);
@@ -748,7 +750,8 @@ fn parse_theme_colors(archive: &mut ZipArchive<File>) -> HashMap<String, String>
                 }
             }
             Ok(Event::End(ref e)) => {
-                let ln = local_name(e.name().as_ref());
+                let name = e.name();
+                let ln = local_name(name.as_ref());
                 if ln == b"clrScheme" {
                     in_scheme = false;
                     cur_key.clear();

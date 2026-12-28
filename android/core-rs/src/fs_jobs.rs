@@ -2436,7 +2436,7 @@ pub async fn fs_shelf_transfer(State(state): State<AppState>, headers: HeaderMap
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fs_manager::{redo_last_sync, reset_journal, undo_last_sync};
+    use crate::fs_manager::{redo_last_sync, undo_last_sync};
 
     fn lock() -> std::sync::MutexGuard<'static, ()> {
         let guard = crate::fs_manager::test_journal_lock();
