@@ -301,6 +301,8 @@ pub fn Home() -> Element {
     let mut drives_modal_open = use_signal(|| false);
     let mut drives_list = use_signal(Vec::<crate::api::types::FsRoot>::new);
     let mut drives_loading = use_signal(|| false);
+    let mut largest_files = use_signal(Vec::<crate::api::types::FsEntry>::new);
+    let mut largest_loading = use_signal(|| false);
     let api_drives = api.clone();
 
     // Quick File Convert state
@@ -529,20 +531,45 @@ pub fn Home() -> Element {
                         onclick: move |_| {
                             drives_modal_open.set(true);
                             drives_loading.set(true);
+                            largest_loading.set(true);
                             let api_c = api_drives.clone();
                             spawn(async move {
-                                match api_c.fs_roots().await {
+                                let scan_root = match api_c.fs_roots().await {
                                     Ok(r) => {
+                                        let root_pick = r
+                                            .roots
+                                            .iter()
+                                            .find(|rt| rt.id == "drive:internal" || rt.path == "/storage/emulated/0" || rt.path == "/sdcard")
+                                            .or_else(|| r.roots.iter().find(|rt| rt.kind == "drive" && !rt.path.trim().is_empty()))
+                                            .map(|rt| rt.path.clone());
                                         let filtered: Vec<crate::api::types::FsRoot> = r
                                             .roots
                                             .into_iter()
                                             .filter(|rt| rt.kind == "drive" || rt.kind == "nas" || rt.total_bytes.unwrap_or(0) > 0)
                                             .collect();
                                         drives_list.set(filtered);
+                                        root_pick
                                     }
-                                    Err(_) => drives_list.set(Vec::new()),
-                                }
+                                    Err(_) => {
+                                        drives_list.set(Vec::new());
+                                        None
+                                    }
+                                };
                                 drives_loading.set(false);
+                                match api_c.fs_search("size:>10mb", scan_root.as_deref(), 50, false).await {
+                                    Ok(res) => {
+                                        let mut big: Vec<crate::api::types::FsEntry> = res
+                                            .entries
+                                            .into_iter()
+                                            .filter(|e| !e.is_dir)
+                                            .collect();
+                                        big.sort_by(|a, b| b.size.cmp(&a.size));
+                                        big.truncate(15);
+                                        largest_files.set(big);
+                                    }
+                                    Err(_) => largest_files.set(Vec::new()),
+                                }
+                                largest_loading.set(false);
                             });
                         },
                         span { "Manage" }
@@ -1071,6 +1098,45 @@ pub fn Home() -> Element {
                                     }
                                 }
                             }
+                        }
+                        if !largest_loading() && !largest_files.read().is_empty() {
+                            div { style: "margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--border-subtle); display: flex; flex-direction: column; gap: 8px;",
+                                div { style: "display: flex; align-items: center; justify-content: space-between;",
+                                    strong { style: "font-size: 0.86rem; color: var(--text-primary);", "Largest Files (Storage Analyzer)" }
+                                    span { style: "font-size: 0.72rem; color: var(--text-muted);", "Top {largest_files.read().len()}" }
+                                }
+                                div { style: "display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto;",
+                                    for lf in largest_files.read().iter() {
+                                        {
+                                            let lf_name = lf.name.clone();
+                                            let lf_path = lf.path.clone();
+                                            let lf_size = format_storage_bytes(lf.size);
+                                            rsx! {
+                                                button {
+                                                    key: "lhog-{lf.path}",
+                                                    class: "drives-modal-item",
+                                                    r#type: "button",
+                                                    style: "padding: 8px 10px;",
+                                                    onclick: move |_| {
+                                                        handoff.pending.write().fs_search_query = Some(lf_name.clone());
+                                                        drives_modal_open.set(false);
+                                                        nav.push(Route::Files {});
+                                                    },
+                                                    div { style: "display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;",
+                                                        div { style: "min-width: 0; text-align: left;",
+                                                            strong { style: "display: block; font-size: 0.82rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;", "{lf.name}" }
+                                                            span { style: "display: block; font-size: 0.7rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;", "{lf_path}" }
+                                                        }
+                                                        span { style: "flex-shrink: 0; font-size: 0.76rem; font-weight: 700; color: var(--primary); font-variant-numeric: tabular-nums;", "{lf_size}" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if largest_loading() {
+                            p { class: "drives-modal-empty", "Analyzing largest files…" }
                         }
                     }
                 }

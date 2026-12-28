@@ -240,6 +240,56 @@ fn entry_from_meta(path: &Path, meta: Option<&fs::Metadata>, is_dir: bool, is_sy
 // Listing / stat
 // ---------------------------------------------------------------------------
 
+fn natural_cmp(a: &str, b: &str) -> CmpOrdering {
+    let mut ia = a.chars().peekable();
+    let mut ib = b.chars().peekable();
+    loop {
+        match (ia.peek(), ib.peek()) {
+            (None, None) => return CmpOrdering::Equal,
+            (None, Some(_)) => return CmpOrdering::Less,
+            (Some(_), None) => return CmpOrdering::Greater,
+            (Some(ca), Some(cb)) if ca.is_ascii_digit() && cb.is_ascii_digit() => {
+                let mut na = String::new();
+                while let Some(&c) = ia.peek() {
+                    if c.is_ascii_digit() {
+                        na.push(c);
+                        ia.next();
+                    } else {
+                        break;
+                    }
+                }
+                let mut nb = String::new();
+                while let Some(&c) = ib.peek() {
+                    if c.is_ascii_digit() {
+                        nb.push(c);
+                        ib.next();
+                    } else {
+                        break;
+                    }
+                }
+                let ta = na.trim_start_matches('0');
+                let tb = nb.trim_start_matches('0');
+                let ord = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
+                if ord != CmpOrdering::Equal {
+                    return ord;
+                }
+                let len_ord = na.len().cmp(&nb.len());
+                if len_ord != CmpOrdering::Equal {
+                    return len_ord;
+                }
+            }
+            (Some(ca), Some(cb)) => {
+                let ord = ca.to_ascii_lowercase().cmp(&cb.to_ascii_lowercase());
+                if ord != CmpOrdering::Equal {
+                    return ord;
+                }
+                ia.next();
+                ib.next();
+            }
+        }
+    }
+}
+
 fn cmp_entries(a: &FsEntry, b: &FsEntry, sort: &str) -> CmpOrdering {
     match sort {
         "size" => a.size.cmp(&b.size),
@@ -247,8 +297,8 @@ fn cmp_entries(a: &FsEntry, b: &FsEntry, sort: &str) -> CmpOrdering {
         "type" | "kind" => a
             .ext
             .cmp(&b.ext)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
-        _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            .then_with(|| natural_cmp(&a.name, &b.name)),
+        _ => natural_cmp(&a.name, &b.name),
     }
 }
 
@@ -1154,6 +1204,42 @@ pub async fn fs_roots(State(state): State<AppState>) -> Response {
                         }));
                         added_android_internal = true;
                         break;
+                    }
+                }
+            }
+            // Auto-detect removable SD cards and USB OTG drives under /storage/<volume-id>.
+            if let Ok(rd) = fs::read_dir("/storage") {
+                let mut vols: Vec<PathBuf> = rd
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .collect();
+                vols.sort();
+                for vol in vols {
+                    let vname = vol
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    let vlow = vname.to_ascii_lowercase();
+                    if vname.is_empty()
+                        || vlow == "emulated"
+                        || vlow == "self"
+                        || vlow == "obb"
+                        || vlow.contains("emulated")
+                    {
+                        continue;
+                    }
+                    let vpath = vol.to_string_lossy().to_string();
+                    let (total, free) = disk_usage(&vpath);
+                    if total.unwrap_or(0) > 0 {
+                        add(json!({
+                            "id": format!("drive:ext:{vname}"),
+                            "name": format!("SD / USB ({vname})"),
+                            "path": vpath,
+                            "kind": "drive",
+                            "total_bytes": total,
+                            "free_bytes": free,
+                        }));
                     }
                 }
             }

@@ -2,6 +2,11 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.35]
+- **Natural Sorting**: Added `natural_cmp` (`ep1, ep2, ep10`) across Media folders/items (`media_helpers.rs`), File Manager backend (`fs_manager.rs`), and Documents name sort (`files.rs`).
+- **Storage Analyzer ("Largest Files")**: Added **Top 15 Largest Files (`> 10 MB`)** inside the Home **Storage → Manage >** modal (`home.rs`) with size pill, path, and one-tap jump to File Manager.
+- **Android SD Card / USB OTG Auto-Detection**: Automatically scans `/storage/<volume-id>` (skipping `emulated`, `self`, `obb`) in `fs_manager.rs` so removable SD cards & USB OTG drives appear in both Home Drives modal and File Manager Drives.
+
 ## [v0.9.34]
 - **Custom PPTX Slide Engine (Phases 1–3, Android Rust + Windows Python Parity)**:
   - **Phase 1 — Slide Canvas**: Exact `(x, y, w, h)` positioned `text`, `rect`, and `image` elements (`ppt/presentation.xml` `<p:sldSz>` EMU → px) with proportional `container-type: inline-size` & `cqw` scaling.

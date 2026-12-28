@@ -3301,7 +3301,7 @@ pub fn Files() -> Element {
                         .collect();
                     match sort_mode.as_str() {
                         "date_asc" => filtered_docs.sort_by(|a, b| a.modified_ms.cmp(&b.modified_ms)),
-                        "name_asc" => filtered_docs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+                        "name_asc" => filtered_docs.sort_by(|a, b| crate::pages::media_helpers::natural_cmp(&a.name, &b.name)),
                         "size_desc" => filtered_docs.sort_by(|a, b| b.size.cmp(&a.size)),
                         _ => filtered_docs.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms)),
                     }

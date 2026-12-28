@@ -192,6 +192,56 @@ pub(super) fn format_epoch_date(epoch_sec: f64) -> String {
     format!("{year:04}-{m:02}-{d:02}")
 }
 
+pub(crate) fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut ia = a.chars().peekable();
+    let mut ib = b.chars().peekable();
+    loop {
+        match (ia.peek(), ib.peek()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(ca), Some(cb)) if ca.is_ascii_digit() && cb.is_ascii_digit() => {
+                let mut na = String::new();
+                while let Some(&c) = ia.peek() {
+                    if c.is_ascii_digit() {
+                        na.push(c);
+                        ia.next();
+                    } else {
+                        break;
+                    }
+                }
+                let mut nb = String::new();
+                while let Some(&c) = ib.peek() {
+                    if c.is_ascii_digit() {
+                        nb.push(c);
+                        ib.next();
+                    } else {
+                        break;
+                    }
+                }
+                let ta = na.trim_start_matches('0');
+                let tb = nb.trim_start_matches('0');
+                let ord = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+                let len_ord = na.len().cmp(&nb.len());
+                if len_ord != std::cmp::Ordering::Equal {
+                    return len_ord;
+                }
+            }
+            (Some(ca), Some(cb)) => {
+                let ord = ca.to_ascii_lowercase().cmp(&cb.to_ascii_lowercase());
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+                ia.next();
+                ib.next();
+            }
+        }
+    }
+}
+
 pub(super) fn sort_local_folders(folders: &mut [LocalMediaFolder], key: &str, asc: bool) {
     folders.sort_by(|a, b| {
         let ord = match key {
@@ -199,8 +249,8 @@ pub(super) fn sort_local_folders(folders: &mut [LocalMediaFolder], key: &str, as
             "type" => a
                 .kind
                 .cmp(&b.kind)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
-            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                .then_with(|| natural_cmp(&a.name, &b.name)),
+            _ => natural_cmp(&a.name, &b.name),
         };
         if asc {
             ord
@@ -234,7 +284,7 @@ pub(super) fn sort_local_items(items: &mut [LocalFolderItem], key: &str, asc: bo
                 let eb = b.name.rsplit('.').next().unwrap_or("").to_lowercase();
                 a.category.cmp(&b.category).then_with(|| ea.cmp(&eb))
             }
-            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            _ => natural_cmp(&a.name, &b.name),
         };
         if asc {
             ord
