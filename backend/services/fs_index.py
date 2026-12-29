@@ -901,7 +901,7 @@ def _live_scan(
         return matched, len(matched) >= limit or truncated
     out = matched[:limit]
     over = len(matched) > limit or truncated
-    if filters["terms"] and len(out) < limit and _load_config().get("content_search", True):
+    if filters["terms"] and len(out) < limit and load_config().get("content_search", True):
         seen = {e["path"].lower() for e in out}
         no_term = dict(filters)
         no_term["terms"] = []
