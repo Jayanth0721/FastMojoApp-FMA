@@ -2,6 +2,20 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.42]
+### Added
+- **File Manager selection checkboxes** — Every row in Details and List views now displays a right-side checkbox when selection mode is active so you can easily tick or untick multiple files.
+- **Trash `⋮` menu & Properties sheet** — Single clean `⋮` button with **Select** (multi-select checkboxes), **Properties** (item count & total size breakdown for Photos, Videos, Audio, Folders, and Other files), and **Refresh**.
+- **Animated sticky-note Future Work** — Open roadmap items now appear as pinned yellow sticky notes with a subtle pushpin sway animation.
+
+### Improved
+- **Full-width mobile File Manager** — Removed the outer card border and margins so File Manager spans edge-to-edge and full height with larger, easier-to-read fonts and icons.
+- **Single full-screen Trash header** — Removed the duplicate search bar header on Trash so **Recently deleted** sits cleanly at the top on one line.
+
+### Fixed
+- **PPTX text clipping** — Wrapped slide text boxes no longer clip lines at the bottom (`overflow: visible`) and negative-offset titles no longer cut off on the left edge.
+- **Quieter Trash deletion** — Removed the redundant green `Moved ... to Trash` toast after confirming deletion (error toasts still show if a delete fails).
+
 ## [v0.9.41]
 ### Added
 - **Redesigned Recently Deleted / Trash** — Clean 4-column thumbnail grid with days-remaining pills, long-press multi-select (`Cancel` | `N selected` | `Select all`), floating frosted **Restore / Delete all** bar, and confirmation sheet.

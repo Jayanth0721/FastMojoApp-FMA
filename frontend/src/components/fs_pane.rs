@@ -2466,6 +2466,7 @@ pub fn render_pane(
         }
         c
     };
+    let sel_mode = !selected_snapshot.is_empty();
 
     let pane_tag = if pane_idx == 0 { "Left" } else { "Right" };
     let api_scroll = api.clone();
@@ -2910,6 +2911,7 @@ pub fn render_pane(
                                     let size_txt = entry_size_label(&entry, &folder_sizes_snap, "—");
                                     let type_txt = type_label(&entry);
                                     let modified_txt = format_modified(entry.modified_ms);
+                                    let is_checked = selected_snapshot.contains(&entry.path);
                                     rsx! {
                                         div {
                                             key: "{entry.path}",
@@ -2928,6 +2930,20 @@ pub fn render_pane(
                                             div { class: "fs-col fs-col-size", "{size_txt}" }
                                             div { class: "fs-col fs-col-type", "{type_txt}" }
                                             div { class: "fs-col fs-col-modified", "{modified_txt}" }
+                                            if sel_mode {
+                                                button {
+                                                    class: if is_checked { "fs-row-check is-checked" } else { "fs-row-check" },
+                                                    r#type: "button",
+                                                    aria_label: if is_checked { "Deselect item" } else { "Select item" },
+                                                    onclick: move |e: MouseEvent| {
+                                                        e.stop_propagation();
+                                                        entry_click.call((idx, true, false));
+                                                    },
+                                                    if is_checked {
+                                                        Icon { kind: IconKind::Check, size: 13 }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -2946,6 +2962,7 @@ pub fn render_pane(
                                     );
                                     let size_txt = entry_size_label(&entry, &folder_sizes_snap, "—");
                                     let modified_txt = format_modified(entry.modified_ms);
+                                    let is_checked = selected_snapshot.contains(&entry.path);
                                     rsx! {
                                         div {
                                             key: "{entry.path}",
@@ -2963,6 +2980,20 @@ pub fn render_pane(
                                             }
                                             div { class: "fs-list-size", "{size_txt}" }
                                             div { class: "fs-list-modified", "{modified_txt}" }
+                                            if sel_mode {
+                                                button {
+                                                    class: if is_checked { "fs-row-check is-checked" } else { "fs-row-check" },
+                                                    r#type: "button",
+                                                    aria_label: if is_checked { "Deselect item" } else { "Select item" },
+                                                    onclick: move |e: MouseEvent| {
+                                                        e.stop_propagation();
+                                                        entry_click.call((idx, true, false));
+                                                    },
+                                                    if is_checked {
+                                                        Icon { kind: IconKind::Check, size: 13 }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }

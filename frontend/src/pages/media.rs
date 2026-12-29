@@ -1445,7 +1445,6 @@ pub fn Media() -> Element {
                                                 local_library.write().retain(|it| it.name != target_name);
                                                 lf_all_files.write().retain(|it| it.name != target_name);
                                                 local_folder_items.write().retain(|it| it.name != target_name);
-                                                toast.success(format!("Moved {target_name} to Trash"));
                                                 if let Some(next_name) = next_candidate {
                                                     if let Some(target) = entries_snap.iter().find(|e| e.name == next_name) {
                                                         active_player_item.set(Some(play_item_from_display(target)));
@@ -1680,7 +1679,6 @@ pub fn Media() -> Element {
                                                         }
                                                         lf_all_files.write().retain(|x| x.id != del_id);
                                                         local_folder_items.write().retain(|x| x.id != del_id);
-                                                        toast.success(format!("Moved {del_name} to Trash"));
                                                     }
                                                     Err(e) => toast.error(format!("Could not move to Trash: {e}")),
                                                 }
@@ -1745,7 +1743,6 @@ pub fn Media() -> Element {
                                                             local_library.write().retain(|it| it.name != t);
                                                             lf_all_files.write().retain(|it| it.name != t);
                                                             local_folder_items.write().retain(|it| it.name != t);
-                                                            toast.success(format!("Moved {t} to Trash"));
                                                             delete_target.set(None);
                                                         }
                                                         Err(err) => toast.error(format!("Could not move to Trash: {err}")),

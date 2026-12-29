@@ -75,6 +75,8 @@ pub fn Trash() -> Element {
     let mut select_mode = use_signal(|| false);
     let mut selected = use_signal(HashSet::<String>::new);
     let mut confirm_empty = use_signal(|| false);
+    let mut more_menu_open = use_signal(|| false);
+    let mut props_open = use_signal(|| false);
 
     // One-time delegated long-press handler on Trash tiles to enter multi-select mode.
     use_effect(move || {
@@ -134,7 +136,9 @@ pub fn Trash() -> Element {
     let all_selected = count > 0 && sel_count == count;
 
     rsx! {
-        section { class: "trash-page",
+        section {
+            class: "trash-page",
+            onclick: move |_| more_menu_open.set(false),
             // Top bar: switches smoothly between Normal and Selection mode
             if is_selecting {
                 header { class: "trash-topbar is-selecting",
@@ -197,35 +201,68 @@ pub fn Trash() -> Element {
                             }
                         }
                     }
-                    div { class: "trash-topbar-right",
-                        if count > 0 {
-                            button {
-                                class: "trash-pill-btn",
-                                r#type: "button",
-                                onclick: move |_| select_mode.set(true),
-                                "Select"
-                            }
-                        }
+                    div { class: "trash-topbar-right", style: "position: relative;",
                         button {
-                            class: "docs-circle-btn",
+                            class: if more_menu_open() { "docs-circle-btn active" } else { "docs-circle-btn" },
                             r#type: "button",
-                            aria_label: "Refresh",
-                            disabled: busy(),
-                            onclick: {
-                                let api = api.clone();
-                                move |_| {
-                                    let api = api.clone();
-                                    spawn(async move {
-                                        loading.set(true);
-                                        if let Ok(resp) = api.fs_trash_list().await {
-                                            total_bytes.set(resp.total_bytes);
-                                            items.set(resp.items);
-                                        }
-                                        loading.set(false);
-                                    });
-                                }
+                            aria_label: "More options",
+                            onclick: move |e| {
+                                e.stop_propagation();
+                                more_menu_open.set(!more_menu_open());
                             },
-                            Icon { kind: IconKind::Refresh, size: 18 }
+                            Icon { kind: IconKind::MoreVertical, size: 19 }
+                        }
+                        if more_menu_open() {
+                            div {
+                                class: "lf-popover-menu",
+                                role: "menu",
+                                onclick: move |e| e.stop_propagation(),
+                                if count > 0 {
+                                    button {
+                                        class: "lf-popover-item",
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            more_menu_open.set(false);
+                                            select_mode.set(true);
+                                        },
+                                        span { "Select" }
+                                        Icon { kind: IconKind::Check, size: 16 }
+                                    }
+                                }
+                                button {
+                                    class: "lf-popover-item",
+                                    r#type: "button",
+                                    onclick: move |_| {
+                                        more_menu_open.set(false);
+                                        props_open.set(true);
+                                    },
+                                    span { "Properties" }
+                                    Icon { kind: IconKind::InfoCircle, size: 16 }
+                                }
+                                div { class: "lf-popover-divider" }
+                                button {
+                                    class: "lf-popover-item",
+                                    r#type: "button",
+                                    disabled: busy(),
+                                    onclick: {
+                                        let api = api.clone();
+                                        move |_| {
+                                            more_menu_open.set(false);
+                                            let api = api.clone();
+                                            spawn(async move {
+                                                loading.set(true);
+                                                if let Ok(resp) = api.fs_trash_list().await {
+                                                    total_bytes.set(resp.total_bytes);
+                                                    items.set(resp.items);
+                                                }
+                                                loading.set(false);
+                                            });
+                                        }
+                                    },
+                                    span { "Refresh" }
+                                    Icon { kind: IconKind::Refresh, size: 15 }
+                                }
+                            }
                         }
                     }
                 }
@@ -374,6 +411,74 @@ pub fn Trash() -> Element {
                                 onclick: move |_| confirm_empty.set(true),
                                 Icon { kind: IconKind::Trash, size: 20 }
                                 span { "Delete all" }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Properties bottom sheet (category breakdown: count & size)
+            if props_open() {
+                {
+                    let (mut img_c, mut img_b) = (0usize, 0u64);
+                    let (mut vid_c, mut vid_b) = (0usize, 0u64);
+                    let (mut aud_c, mut aud_b) = (0usize, 0u64);
+                    let (mut dir_c, mut dir_b) = (0usize, 0u64);
+                    let (mut oth_c, mut oth_b) = (0usize, 0u64);
+                    for it in &list {
+                        match item_kind(it) {
+                            "image" => { img_c += 1; img_b = img_b.saturating_add(it.size); }
+                            "video" => { vid_c += 1; vid_b = vid_b.saturating_add(it.size); }
+                            "audio" => { aud_c += 1; aud_b = aud_b.saturating_add(it.size); }
+                            "dir" => { dir_c += 1; dir_b = dir_b.saturating_add(it.size); }
+                            _ => { oth_c += 1; oth_b = oth_b.saturating_add(it.size); }
+                        }
+                    }
+                    rsx! {
+                        div {
+                            class: "fma-del-backdrop",
+                            role: "dialog",
+                            aria_modal: "true",
+                            onclick: move |_| props_open.set(false),
+                            div {
+                                class: "fma-del-sheet",
+                                onclick: move |e| e.stop_propagation(),
+                                h3 { class: "fma-del-title", "Trash Properties" }
+                                div { style: "display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; text-align: left;",
+                                    div { class: "gv-info-row",
+                                        span { "Photos" }
+                                        span { "{img_c} · {fmt_bytes(img_b)}" }
+                                    }
+                                    div { class: "gv-info-row",
+                                        span { "Videos" }
+                                        span { "{vid_c} · {fmt_bytes(vid_b)}" }
+                                    }
+                                    div { class: "gv-info-row",
+                                        span { "Audio" }
+                                        span { "{aud_c} · {fmt_bytes(aud_b)}" }
+                                    }
+                                    div { class: "gv-info-row",
+                                        span { "Folders" }
+                                        span { "{dir_c} · {fmt_bytes(dir_b)}" }
+                                    }
+                                    div { class: "gv-info-row",
+                                        span { "Other files" }
+                                        span { "{oth_c} · {fmt_bytes(oth_b)}" }
+                                    }
+                                    div { style: "height: 1px; background: rgba(255,255,255,0.12); margin: 2px 0;" }
+                                    div { class: "gv-info-row", style: "font-weight: 700; color: #fff;",
+                                        span { "Total" }
+                                        span { "{count} items · {fmt_bytes(bytes)}" }
+                                    }
+                                }
+                                div { class: "fma-del-actions",
+                                    button {
+                                        class: "fma-del-btn is-cancel",
+                                        r#type: "button",
+                                        onclick: move |_| props_open.set(false),
+                                        "Close"
+                                    }
+                                }
                             }
                         }
                     }

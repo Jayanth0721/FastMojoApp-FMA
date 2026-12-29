@@ -971,8 +971,8 @@ pub fn FsQuickLook(
                                                                     span { class: "gdoc-slide-canvas-badge", "{si + 1}" }
                                                                     for (ei, el) in s.elements.iter().enumerate() {
                                                                         {
-                                                                            let lp = (el.x / sw) * 100.0;
-                                                                            let tp = (el.y / sh) * 100.0;
+                                                                            let lp = ((el.x / sw) * 100.0).max(0.0);
+                                                                            let tp = ((el.y / sh) * 100.0).max(0.0);
                                                                             let wp = (el.w / sw) * 100.0;
                                                                             let hp = (el.h / sh) * 100.0;
                                                                             match el.kind.as_str() {
