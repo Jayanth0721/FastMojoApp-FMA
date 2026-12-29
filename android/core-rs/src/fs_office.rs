@@ -941,6 +941,8 @@ fn parse_slide_canvas(
     let mut r_underline = false;
     let mut r_text = String::new();
     let mut cur_rid = String::new();
+    let mut in_grpsppr = false;
+    let mut grp_stack: Vec<[f64; 8]> = Vec::new();
     let mut cur_trow: Vec<String> = Vec::new();
     let mut cur_cell = String::new();
 
@@ -973,6 +975,32 @@ fn parse_slide_canvas(
                     cur_rid.clear();
                 }
                 b"spPr" => in_sppr = true,
+                b"grpSp" => grp_stack.push([0.0; 8]),
+                b"grpSpPr" => in_grpsppr = true,
+                b"chOff" if in_grpsppr => {
+                    if let Some(g) = grp_stack.last_mut() {
+                        g[4] = attr_f64(e, b"x").unwrap_or(0.0) / EMU_PER_PX;
+                        g[5] = attr_f64(e, b"y").unwrap_or(0.0) / EMU_PER_PX;
+                    }
+                }
+                b"chExt" if in_grpsppr => {
+                    if let Some(g) = grp_stack.last_mut() {
+                        g[6] = attr_f64(e, b"cx").unwrap_or(0.0) / EMU_PER_PX;
+                        g[7] = attr_f64(e, b"cy").unwrap_or(0.0) / EMU_PER_PX;
+                    }
+                }
+                b"off" if in_grpsppr => {
+                    if let Some(g) = grp_stack.last_mut() {
+                        g[0] = attr_f64(e, b"x").unwrap_or(0.0) / EMU_PER_PX;
+                        g[1] = attr_f64(e, b"y").unwrap_or(0.0) / EMU_PER_PX;
+                    }
+                }
+                b"ext" if in_grpsppr => {
+                    if let Some(g) = grp_stack.last_mut() {
+                        g[2] = attr_f64(e, b"cx").unwrap_or(0.0) / EMU_PER_PX;
+                        g[3] = attr_f64(e, b"cy").unwrap_or(0.0) / EMU_PER_PX;
+                    }
+                }
                 b"solidFill" => in_solid = true,
                 b"p" if in_sp || in_tc => {
                     in_p = true;
@@ -1064,6 +1092,30 @@ fn parse_slide_canvas(
                     cur_w = attr_f64(e, b"cx").unwrap_or(0.0) / EMU_PER_PX;
                     cur_h = attr_f64(e, b"cy").unwrap_or(0.0) / EMU_PER_PX;
                 }
+                b"chOff" if in_grpsppr => {
+                    if let Some(g) = grp_stack.last_mut() {
+                        g[4] = attr_f64(e, b"x").unwrap_or(0.0) / EMU_PER_PX;
+                        g[5] = attr_f64(e, b"y").unwrap_or(0.0) / EMU_PER_PX;
+                    }
+                }
+                b"chExt" if in_grpsppr => {
+                    if let Some(g) = grp_stack.last_mut() {
+                        g[6] = attr_f64(e, b"cx").unwrap_or(0.0) / EMU_PER_PX;
+                        g[7] = attr_f64(e, b"cy").unwrap_or(0.0) / EMU_PER_PX;
+                    }
+                }
+                b"off" if in_grpsppr => {
+                    if let Some(g) = grp_stack.last_mut() {
+                        g[0] = attr_f64(e, b"x").unwrap_or(0.0) / EMU_PER_PX;
+                        g[1] = attr_f64(e, b"y").unwrap_or(0.0) / EMU_PER_PX;
+                    }
+                }
+                b"ext" if in_grpsppr => {
+                    if let Some(g) = grp_stack.last_mut() {
+                        g[2] = attr_f64(e, b"cx").unwrap_or(0.0) / EMU_PER_PX;
+                        g[3] = attr_f64(e, b"cy").unwrap_or(0.0) / EMU_PER_PX;
+                    }
+                }
                 b"prstGeom" if in_sppr => {
                     if let Some(prst) = attr_str(e, b"prst") {
                         cur_shape = prst;
@@ -1113,6 +1165,30 @@ fn parse_slide_canvas(
                 b"ext" if in_sppr => {
                     cur_w = attr_f64(e, b"cx").unwrap_or(0.0) / EMU_PER_PX;
                     cur_h = attr_f64(e, b"cy").unwrap_or(0.0) / EMU_PER_PX;
+                }
+                b"chOff" if in_grpsppr => {
+                    if let Some(g) = grp_stack.last_mut() {
+                        g[4] = attr_f64(e, b"x").unwrap_or(0.0) / EMU_PER_PX;
+                        g[5] = attr_f64(e, b"y").unwrap_or(0.0) / EMU_PER_PX;
+                    }
+                }
+                b"chExt" if in_grpsppr => {
+                    if let Some(g) = grp_stack.last_mut() {
+                        g[6] = attr_f64(e, b"cx").unwrap_or(0.0) / EMU_PER_PX;
+                        g[7] = attr_f64(e, b"cy").unwrap_or(0.0) / EMU_PER_PX;
+                    }
+                }
+                b"off" if in_grpsppr => {
+                    if let Some(g) = grp_stack.last_mut() {
+                        g[0] = attr_f64(e, b"x").unwrap_or(0.0) / EMU_PER_PX;
+                        g[1] = attr_f64(e, b"y").unwrap_or(0.0) / EMU_PER_PX;
+                    }
+                }
+                b"ext" if in_grpsppr => {
+                    if let Some(g) = grp_stack.last_mut() {
+                        g[2] = attr_f64(e, b"cx").unwrap_or(0.0) / EMU_PER_PX;
+                        g[3] = attr_f64(e, b"cy").unwrap_or(0.0) / EMU_PER_PX;
+                    }
                 }
                 b"prstGeom" if in_sppr => {
                     if let Some(prst) = attr_str(e, b"prst") {
@@ -1223,6 +1299,8 @@ fn parse_slide_canvas(
                     cur_trow.clear();
                 }
                 b"spPr" => in_sppr = false,
+                b"grpSpPr" => in_grpsppr = false,
+                b"grpSp" => { grp_stack.pop(); }
                 b"solidFill" => in_solid = false,
                 b"rPr" => in_rpr = false,
                 b"t" => in_t = false,
@@ -1265,12 +1343,13 @@ fn parse_slide_canvas(
                                 });
                             }
                             if !p_prefix.is_empty() {
+                                let first_r = p_runs.first();
                                 cur_runs.push(OfficeTextRun {
                                     text: p_prefix.clone(),
-                                    font_family: cur_font_family.clone(),
-                                    font_size: cur_font,
-                                    color: cur_color.clone(),
-                                    bold: cur_bold,
+                                    font_family: first_r.map(|r| r.font_family.clone()).unwrap_or_else(|| cur_font_family.clone()),
+                                    font_size: first_r.map(|r| r.font_size).filter(|&s| s > 1.0).unwrap_or(cur_font),
+                                    color: first_r.map(|r| r.color.clone()).filter(|c| !c.is_empty()).unwrap_or_else(|| cur_color.clone()),
+                                    bold: first_r.map(|r| r.bold).unwrap_or(false),
                                     ..Default::default()
                                 });
                             }
@@ -1290,15 +1369,26 @@ fn parse_slide_canvas(
                 }
                 b"sp" if in_sp => {
                     in_sp = false;
+                    let (mut tx, mut ty, mut tw, mut th) = (cur_x, cur_y, cur_w, cur_h);
+                    for g in grp_stack.iter().rev() {
+                        if g[6] > 0.0 && g[7] > 0.0 && g[2] > 0.0 && g[3] > 0.0 {
+                            let sx = g[2] / g[6];
+                            let sy = g[3] / g[7];
+                            tx = g[0] + (tx - g[4]) * sx;
+                            ty = g[1] + (ty - g[5]) * sy;
+                            tw *= sx;
+                            th *= sy;
+                        }
+                    }
                     let text = cur_lines.join("\n");
-                    if elements.len() < MAX_SLIDE_ELEMENTS && cur_w > 1.0 && cur_h > 1.0 {
+                    if elements.len() < MAX_SLIDE_ELEMENTS && tw > 1.0 && th > 1.0 {
                         if !text.is_empty() {
                             elements.push(OfficeSlideElement {
                                 kind: "text".to_string(),
-                                x: cur_x,
-                                y: cur_y,
-                                w: cur_w,
-                                h: cur_h,
+                                x: tx,
+                                y: ty,
+                                w: tw,
+                                h: th,
                                 text,
                                 fill: cur_fill.clone(),
                                 color: cur_color.clone(),

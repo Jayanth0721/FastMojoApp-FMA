@@ -1735,6 +1735,10 @@ pub fn Files() -> Element {
         .map(|p| p.path.clone())
         .unwrap_or_default();
     let active_path_display = friendly_storage_path(&active_path);
+    let active_total_items = active_tab
+        .and_then(|t| t.panes.get(t.active_pane))
+        .map(|p| if p.total > 0 { p.total } else { p.entries.len() })
+        .unwrap_or(0);
     let active_selected_count = active_tab
         .and_then(|t| t.panes.get(t.active_pane))
         .map(|p| p.selected.len())
@@ -1805,10 +1809,21 @@ pub fn Files() -> Element {
     let api_ms_refresh = api.clone();
     let api_ms_hidden = api.clone();
     let api_ms_tab = api.clone();
+    let api_back_btn = api.clone();
+    let can_hist_back = active_tab
+        .and_then(|t| t.panes.get(t.active_pane))
+        .is_some_and(|p| p.history_idx > 0);
+    let can_handle_back = mobile_tools_open()
+        || quick_look_now.is_some()
+        || docs_view_open()
+        || shelf_open_now
+        || jobs_drawer_open_now
+        || can_hist_back;
 
     rsx! {
         section {
             id: "fs-explorer-root",
+            "data-can-handle-back": if can_handle_back { "1" } else { "0" },
             class: match (mobile_tools_open(), address_bar_open()) {
                 (true, true) => "workspace-page fs-explorer is-mobile-tools-open is-address-open",
                 (true, false) => "workspace-page fs-explorer is-mobile-tools-open",
@@ -2050,7 +2065,14 @@ pub fn Files() -> Element {
             // ---- Title row ----
             div { class: "fs-title-row",
                 div { class: "fs-title-left",
-                    h1 { "File Manager" }
+                    div { class: "fs-title-inline",
+                        h1 { "File Manager" }
+                        if active_total_items > 0 {
+                            span { class: "fs-title-count",
+                                if active_total_items == 1 { "1 item" } else { "{active_total_items} items" }
+                            }
+                        }
+                    }
                     span { class: "fs-title-path", title: "{active_path_display}", "{active_path_display}" }
                 }
                 button {
@@ -2795,6 +2817,33 @@ pub fn Files() -> Element {
                         }
                     }
                 }
+            }
+
+            // Hidden back-navigation intercept button (triggered by Android <| or top-left <)
+            button {
+                id: "fs-back-intercept-btn",
+                r#type: "button",
+                style: "display:none;",
+                aria_hidden: "true",
+                onclick: move |_| {
+                    if mobile_tools_open() {
+                        mobile_tools_open.set(false);
+                    } else if state.read().quick_look.is_some() {
+                        state.write().quick_look = None;
+                    } else if docs_view_open() {
+                        docs_view_open.set(false);
+                    } else if state.read().shelf_open {
+                        state.write().shelf_open = false;
+                    } else if state.read().jobs_drawer_open {
+                        state.write().jobs_drawer_open = false;
+                    } else if state
+                        .read()
+                        .active_pane()
+                        .is_some_and(|p| p.history_idx > 0)
+                    {
+                        go_history_pane(state, api_back_btn.clone(), active_tab_idx, active_pane_idx, -1);
+                    }
+                },
             }
 
             // ---- Mobile Tools Bottom Sheet (4 collapsible categories; never shifts list) ----

@@ -1029,11 +1029,21 @@ class MainActivity : AppCompatActivity() {
             this,
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
-                    if (::webView.isInitialized && webView.canGoBack()) {
-                        webView.goBack()
-                    } else {
+                    if (!::webView.isInitialized) {
                         isEnabled = false
                         onBackPressedDispatcher.onBackPressed()
+                        return
+                    }
+                    val js = "(function(){var r=document.getElementById('fs-explorer-root');if(r&&r.getAttribute('data-can-handle-back')==='1'){var b=document.getElementById('fs-back-intercept-btn');if(b){b.click();return '1';}}return '0';})()"
+                    webView.evaluateJavascript(js) { res ->
+                        if (res != "\"1\"") {
+                            if (webView.canGoBack()) {
+                                webView.goBack()
+                            } else {
+                                isEnabled = false
+                                onBackPressedDispatcher.onBackPressed()
+                            }
+                        }
                     }
                 }
             },

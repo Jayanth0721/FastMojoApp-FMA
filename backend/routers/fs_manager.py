@@ -806,7 +806,16 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                                     if el_runs:
                                         el_runs.append({"text": "\n", "font_family": "", "font_size": 0.0, "color": "", "bold": False, "italic": False, "underline": False})
                                     if p_prefix:
-                                        el_runs.append({"text": p_prefix, "font_family": el_font_family, "font_size": font_size, "color": color, "bold": bold, "italic": False, "underline": False})
+                                        fr = p_runs[0] if p_runs else {}
+                                        el_runs.append({
+                                            "text": p_prefix,
+                                            "font_family": fr.get("font_family") or el_font_family,
+                                            "font_size": fr.get("font_size") or font_size,
+                                            "color": fr.get("color") or color,
+                                            "bold": bool(fr.get("bold", False)),
+                                            "italic": False,
+                                            "underline": False,
+                                        })
                                     el_runs.extend(p_runs)
                             if w > 1.0 and h > 1.0:
                                 joined = "\n".join(lines)

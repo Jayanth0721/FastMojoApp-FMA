@@ -966,7 +966,7 @@ pub fn FsQuickLook(
                                                                                     } else {
                                                                                         1.85
                                                                                     };
-                                                                                    let fw = if el.bold { "700" } else { "400" };
+                                                                                    let fw = if el.runs.is_empty() && el.bold { "700" } else { "400" };
                                                                                     let col = if !el.color.is_empty() && !dark_reader() {
                                                                                         el.color.as_str()
                                                                                     } else if dark_reader() {
@@ -1004,7 +1004,11 @@ pub fn FsQuickLook(
                                                                                                         if !r.color.is_empty() && !dark_reader() {
                                                                                                             rs.push_str(&format!("color:{};", r.color));
                                                                                                         }
-                                                                                                        if r.bold { rs.push_str("font-weight:700;"); }
+                                                                                                        if r.bold {
+                                                                                                            rs.push_str("font-weight:700;");
+                                                                                                        } else {
+                                                                                                            rs.push_str("font-weight:400;");
+                                                                                                        }
                                                                                                         if r.italic { rs.push_str("font-style:italic;"); }
                                                                                                         if r.underline { rs.push_str("text-decoration:underline;"); }
                                                                                                         rsx! { span { key: "sr-{si}-{ei}-{ri}", style: "{rs}", "{r.text}" } }

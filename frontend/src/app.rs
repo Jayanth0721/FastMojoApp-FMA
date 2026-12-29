@@ -10,7 +10,7 @@ use crate::components::update_modal::{
     UPDATE_SKIPPED_VERSION_KEY,
 };
 use crate::pages::{
-    Convert, Files, Home, LostAtSeaView, Media, MoviePartyView, NotFound, Roadmap, Settings,
+    About, Convert, Files, Home, LostAtSeaView, Media, MoviePartyView, NotFound, Roadmap, Settings,
     TransferView, Tutorial, Vault, WatchStream,
 };
 
@@ -122,6 +122,8 @@ pub enum Route {
     Tutorial {},
     #[route("/roadmap")]
     Roadmap {},
+    #[route("/about")]
+    About {},
     #[route("/settings")]
     Settings {},
     #[end_layout]

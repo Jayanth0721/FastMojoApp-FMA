@@ -16087,16 +16087,23 @@ video.player-video::-webkit-media-text-track-container {
     }
 }
 
-/* Desktop Local Media / Video Gallery modal expansion + polished 16:9 video cards */
+/* Desktop Local Media / Video Gallery: full-screen edge-to-edge */
 @media (min-width: 900px) {
+    .lf-backdrop {
+        padding: 0 !important;
+        align-items: stretch !important;
+        justify-content: stretch !important;
+    }
     .lf-shell {
-        width: min(1160px, 92vw);
-        max-height: min(88dvh, 860px);
-        background: rgba(14, 18, 26, 0.84);
+        width: 100vw !important;
+        height: 100dvh !important;
+        max-height: 100dvh !important;
+        border-radius: 0 !important;
+        border: none !important;
+        background: rgba(11, 13, 18, 0.96);
         backdrop-filter: blur(22px) saturate(160%);
         -webkit-backdrop-filter: blur(22px) saturate(160%);
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+        box-shadow: none;
     }
 }
 
@@ -17766,12 +17773,10 @@ video.player-video::-webkit-media-text-track-container {
 }
 
 .gdoc-slide-el.is-text {
-    display: flex;
-    flex-direction: column;
-    justify-content: flex-start;
+    display: block;
     white-space: pre-wrap;
     word-break: break-word;
-    line-height: 1.14;
+    line-height: 1.15;
     padding: 0 2px;
     color: #111827;
 }
@@ -18240,13 +18245,51 @@ video.player-video::-webkit-media-text-track-container {
         cursor: not-allowed;
     }
 
-    /* Make the folder/file list noticeably larger & easier to tap on mobile */
+    /* Make the folder/file list fill the full phone height & boost readability */
+    .fs-title-inline {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+    }
+    .fs-title-count {
+        font-size: 0.85rem;
+        font-weight: 500;
+        color: var(--text-secondary);
+        white-space: nowrap;
+    }
     .fs-explorer {
-        height: auto !important;
-        min-height: calc(100dvh - var(--header-height) - 24px) !important;
+        height: calc(100dvh - var(--header-height) - 12px) !important;
+        min-height: calc(100dvh - var(--header-height) - 12px) !important;
+        padding-bottom: 8px !important;
+        display: flex;
+        flex-direction: column;
+    }
+    .fs-explorer .fs-layout,
+    .fs-explorer .fs-main,
+    .fs-explorer .fs-pane-host,
+    .fs-explorer .fs-pane {
+        flex: 1 1 auto !important;
+        min-height: 0 !important;
+        display: flex;
+        flex-direction: column;
     }
     .fs-explorer .fs-content {
-        min-height: 68dvh !important;
+        flex: 1 1 auto !important;
+        height: auto !important;
+        min-height: 0 !important;
+    }
+    .fs-explorer .fs-statusbar,
+    .fs-explorer .fs-status-bar {
+        display: none !important;
+    }
+    .fs-explorer .fs-row {
+        font-size: 0.96rem !important;
+    }
+    .fs-explorer .fs-row .fs-col-name {
+        font-size: 0.96rem !important;
+    }
+    .fs-explorer .fs-row .fs-col-size {
+        font-size: 0.86rem !important;
     }
     .fs-explorer .fs-list-row {
         padding: 14px 14px !important;
@@ -18257,6 +18300,19 @@ video.player-video::-webkit-media-text-track-container {
         font-size: 0.96rem !important;
         font-weight: 500;
     }
+}
+
+.fs-title-inline {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+}
+
+.fs-title-count {
+    font-size: 0.85rem;
+    font-weight: 500;
+    color: var(--text-secondary);
+    white-space: nowrap;
 }
 
 /* v0.9.28: Contextual action bar + single clean path bar on desktop File Manager */

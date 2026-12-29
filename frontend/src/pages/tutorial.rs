@@ -1,7 +1,6 @@
 use dioxus::prelude::*;
 
 use crate::app::Route;
-use crate::components::blueprint::{BlueprintGraphic, BlueprintKind};
 use crate::components::icons::{Icon, IconKind};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -12,21 +11,11 @@ enum TutorialTab {
     Converter,
     Shortcuts,
     Vault,
-    About,
 }
 
 #[component]
 pub fn Tutorial() -> Element {
     let mut active_tab = use_signal(|| TutorialTab::All);
-
-    use_effect(move || {
-        let tab = active_tab();
-        if matches!(tab, TutorialTab::All | TutorialTab::About) {
-            let _ = document::eval(
-                "if (window.__fastmojo_motion) window.__fastmojo_motion.drawBlueprint('.bp-arch-svg');",
-            );
-        }
-    });
 
     rsx! {
         section { class: "tutorial-workspace",
@@ -81,24 +70,6 @@ pub fn Tutorial() -> Element {
                     class: if active_tab() == TutorialTab::Vault { "tutorial-pill-link active" } else { "tutorial-pill-link" },
                     onclick: move |_| active_tab.set(TutorialTab::Vault),
                     "Vault"
-                }
-                button {
-                    class: if active_tab() == TutorialTab::About { "tutorial-pill-link active" } else { "tutorial-pill-link" },
-                    onclick: move |_| active_tab.set(TutorialTab::About),
-                    "About"
-                }
-            }
-
-            // Isometric architecture diagram (preserved as requested)
-            if active_tab() == TutorialTab::All || active_tab() == TutorialTab::About {
-                div { class: "blueprint-card",
-                    div { class: "blueprint-card-header",
-                        div {
-                            h2 { "Architecture" }
-                            p { "Local playback, FFmpeg/PDF engines, and optional home-network sharing." }
-                        }
-                    }
-                    BlueprintGraphic { kind: BlueprintKind::Architecture }
                 }
             }
 
@@ -340,53 +311,6 @@ pub fn Tutorial() -> Element {
                             ") workspace with live split preview, quick pinned notes, and "
                             code { "[[wikilinks]]" }
                             " connecting related notes in the graph view."
-                        }
-                    }
-                }
-            }
-
-            if active_tab() == TutorialTab::All || active_tab() == TutorialTab::About {
-                div { class: "tutorial-card",
-                    div { class: "tutorial-card-header",
-                        div { class: "tutorial-card-icon",
-                            Icon { kind: IconKind::InfoCircle, size: 20 }
-                        }
-                        div { class: "tutorial-card-title",
-                            span { "ABOUT" }
-                            h3 { "FastMojoApp v0.9.36 · AGPL-3.0" }
-                        }
-                    }
-                    div { class: "tutorial-card-body",
-                        p { style: "margin: 0 0 12px; color: var(--text-secondary); line-height: 1.55;",
-                            "Fast, offline software for the files you already own. Built to browse storage, play media, view and convert documents, and keep notes locally — with no accounts or tracking."
-                        }
-                        div { class: "tutorial-feature-list",
-                            div { class: "tutorial-feature-item",
-                                span { class: "feature-bullet", "•" }
-                                span { strong { "What it covers: " } "File manager, Gallery, Video & Audio player, PDF & document viewer, converter, and notes vault." }
-                            }
-                            div { class: "tutorial-feature-item",
-                                span { class: "feature-bullet", "•" }
-                                span { strong { "How it runs: " } "Rust & Dioxus UI with native Android core-rs and FastAPI desktop backend." }
-                            }
-                            div { class: "tutorial-feature-item",
-                                span { class: "feature-bullet", "•" }
-                                span { strong { "Updates: " } "Direct from GitHub Releases inside the app, verified before install." }
-                            }
-                            div { class: "tutorial-feature-item",
-                                span { class: "feature-bullet", "•" }
-                                span {
-                                    strong { "Open Source: " }
-                                    "Find the source code on "
-                                    a {
-                                        href: "https://github.com/Jayanth0721/FastMojoApp-FMA",
-                                        target: "_blank",
-                                        rel: "noopener noreferrer",
-                                        "GitHub"
-                                    }
-                                    " — we welcome your contributions, bug reports, and ideas."
-                                }
-                            }
                         }
                     }
                 }

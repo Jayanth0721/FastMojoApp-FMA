@@ -2,6 +2,14 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.37]
+- **Feature — Dedicated About Page:** Separated **About** from **Guide** and added it to the menu bar with project overview, AGPL-3.0 open-source license details, and contribution links.
+- **Improvement — Mobile File Manager:** Moved the item count next to **File Manager** at the top, expanded the folder list to fill the full phone height, and increased row readability.
+- **Bug Fix — Smart Back Navigation:** Pressing Android back (`<|`) or top-left `<` inside File Manager now closes open sheets/previews and steps back through folders before returning to Home.
+- **Improvement — Full-Screen Desktop Gallery:** Gallery, Photos, Videos, Audio, and Folders now open full-screen edge-to-edge on desktop instead of a small centered box.
+- **Improvement — Cleaner Update Dialog:** Uses the FastMojoApp logo, removes green badge styling, and trims unnecessary download helper text.
+- **Bug Fix — PPTX Slide Layout Parity:** Fixed inline text-run wrapping (numbered lists like `1. Abstract` stay on one line), fixed bold leaking across list items, and added support for grouped slide shapes.
+
 ## [v0.9.36]
 - **Feature — Live Folder Sizes:** Folders now calculate and display their real size in the background without slowing down browsing.
 - **Improvement — Cleaner Mobile File Manager:** Shows a clean 2-column **Name + Size** view on phones.

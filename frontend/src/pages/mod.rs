@@ -1,3 +1,4 @@
+mod about;
 mod convert;
 mod files;
 mod home;
@@ -13,6 +14,7 @@ mod tutorial;
 mod vault;
 mod watch_party;
 
+pub use about::About;
 pub use convert::Convert;
 pub use files::Files;
 pub use home::Home;

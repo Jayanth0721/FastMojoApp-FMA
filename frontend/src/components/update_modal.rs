@@ -4,6 +4,7 @@ use crate::api::types::UpdateDownloadStatus;
 use crate::api::use_api_client;
 use crate::app::UpdateState;
 use crate::components::icons::{Icon, IconKind};
+use crate::components::logo::Logo;
 use crate::components::toast::use_toast;
 
 pub const UPDATE_LAST_CHECK_KEY: &str = "fma_update_last_check_ms";
@@ -162,11 +163,11 @@ pub fn UpdateModal() -> Element {
                 style: "max-width: 480px;",
                 onclick: move |e| e.stop_propagation(),
                 div { class: "modal-header",
-                    div { style: "display: flex; align-items: center; gap: 10px;",
-                        Icon { kind: IconKind::Refresh, size: 18 }
+                    div { style: "display: flex; align-items: center; gap: 12px;",
+                        Logo { compact: true }
                         div {
                             h3 { id: "update-modal-heading", style: "margin: 0;", "Update Available" }
-                            span { class: "badge badge-success", style: "margin-top: 4px; display: inline-block;",
+                            span { style: "margin-top: 2px; display: inline-block; font-size: 0.82rem; font-weight: 500; color: var(--text-secondary);",
                                 "v{info.current_version} → v{info.latest_version}"
                             }
                         }
@@ -183,7 +184,7 @@ pub fn UpdateModal() -> Element {
                 }
                 div { class: "modal-body",
                     p { class: "setup-lead", style: "margin-top: 0;",
-                        "A newer FastMojoApp release is ready for {platform_label}. Downloads directly inside the app — no browser redirect."
+                        "A new version is ready for {platform_label}."
                     }
                     if !info.asset_name.is_empty() {
                         div { class: "storage-row", style: "margin-bottom: 10px;",
@@ -202,7 +203,7 @@ pub fn UpdateModal() -> Element {
                             div { class: "fma-update-progress-meta",
                                 span {
                                     span { class: "fma-update-dot" }
-                                    "Downloading update inside FastMojoApp…"
+                                    "Downloading update…"
                                 }
                                 span {
                                     if cur_dl.total_bytes > 0 {
@@ -218,11 +219,11 @@ pub fn UpdateModal() -> Element {
                             div { class: "fma-update-progress-track",
                                 div {
                                     class: "fma-update-progress-fill",
-                                    style: "width: 100%; animation: none; background: linear-gradient(90deg, #10b981, #22c55e);",
+                                    style: "width: 100%; animation: none; background: var(--primary);",
                                 }
                             }
                             div { class: "fma-update-progress-meta",
-                                span { style: "color: #4ade80; font-weight: 600;",
+                                span { style: "color: var(--text-primary); font-weight: 600;",
                                     "Download complete — ready to install"
                                 }
                                 span { "{fmt_mb(cur_dl.downloaded_bytes)}" }

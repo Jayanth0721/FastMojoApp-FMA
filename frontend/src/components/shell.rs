@@ -20,6 +20,7 @@ fn route_display_name(route: &Route) -> &'static str {
         Route::Settings {} => "Settings",
         Route::Tutorial {} => "Studio Guide",
         Route::Roadmap {} => "Future Work",
+        Route::About {} => "About",
         Route::WatchStream { .. } => "Media Library",
         Route::MoviePartyView { .. } => "Home",
         Route::TransferView { .. } => "Home",
@@ -239,6 +240,14 @@ pub fn AppShell() -> Element {
             is_refresh: false,
         },
         CmdEntry {
+            label: "About",
+            hint: "Open Source, License & Contributing",
+            icon: IconKind::InfoCircle,
+            route: Some(Route::About {}),
+            is_theme: false,
+            is_refresh: false,
+        },
+        CmdEntry {
             label: "Refresh Workspace",
             hint: "Reload current view",
             icon: IconKind::Refresh,
@@ -391,6 +400,13 @@ pub fn AppShell() -> Element {
                         Icon { kind: IconKind::List, size: 17 }
                         span { "Future Work" }
                     }
+                    Link {
+                        class: if matches!(current_route, Route::About {}) { "sidebar-link active" } else { "sidebar-link" },
+                        to: Route::About {},
+                        onclick: move |_| mobile_open.set(false),
+                        Icon { kind: IconKind::InfoCircle, size: 17 }
+                        span { "About" }
+                    }
                     button {
                         class: "sidebar-link",
                         r#type: "button",
@@ -504,7 +520,15 @@ pub fn AppShell() -> Element {
                                 aria_label: "Back to Home",
                                 onclick: move |_| {
                                     mobile_open.set(false);
-                                    nav.replace(Route::Home {});
+                                    let nav_c = nav.clone();
+                                    spawn(async move {
+                                        let handled = document::eval(
+                                            "var r=document.getElementById('fs-explorer-root');if(r&&r.getAttribute('data-can-handle-back')==='1'){var b=document.getElementById('fs-back-intercept-btn');if(b){b.click();return true;}}return false;"
+                                        ).await.ok().and_then(|v| v.as_bool()).unwrap_or(false);
+                                        if !handled {
+                                            nav_c.replace(Route::Home {});
+                                        }
+                                    });
                                 },
                                 Icon { kind: IconKind::ChevronLeft, size: 20 }
                             }
