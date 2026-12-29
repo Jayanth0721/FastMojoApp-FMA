@@ -1733,7 +1733,7 @@ pub async fn fs_trash_empty(State(state): State<AppState>) -> Response {
 
 fn list_trash_sync(state: &AppState) -> Result<Value, (StatusCode, String)> {
     let dir = trash_dir(state)?;
-    let mut orig_map: HashMap<String, String> = HashMap::new();
+    let mut orig_map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     {
         let guard = journal().lock().unwrap_or_else(|e| e.into_inner());
         for op in guard.undo.iter().chain(guard.redo.iter()) {
