@@ -249,6 +249,30 @@ fn iso_storage_icon(kind: &str) -> Element {
                 path { d: "M26 45h12l-3-3m3 3l-3 3", stroke: "#d1fae5", stroke_width: "2.2", stroke_linecap: "round", stroke_linejoin: "round" }
             }
         },
+        // Isometric recycle bin / trash can
+        "trash" => rsx! {
+            svg {
+                view_box: "0 0 64 64",
+                width: "54",
+                height: "54",
+                fill: "none",
+                // Bin body (left & right faces)
+                polygon { points: "16,24 32,33 32,53 16,44", fill: "#64748b" }
+                polygon { points: "32,33 48,24 48,44 32,53", fill: "#475569" }
+                // Vertical ribs
+                polygon { points: "21,31 23,32.2 23,46.2 21,45", fill: "#94a3b8" }
+                polygon { points: "26.5,34.2 28.5,35.4 28.5,49.4 26.5,48.2", fill: "#94a3b8" }
+                polygon { points: "35.5,35.4 37.5,34.2 37.5,48.2 35.5,49.4", fill: "#334155" }
+                polygon { points: "41,32.2 43,31 43,45 41,46.2", fill: "#334155" }
+                // Top lid
+                polygon { points: "13,20 32,10 51,20 32,30", fill: "#cbd5e1" }
+                polygon { points: "13,20 32,30 32,33.5 13,23.5", fill: "#94a3b8" }
+                polygon { points: "32,30 51,20 51,23.5 32,33.5", fill: "#64748b" }
+                // Lid handle
+                polygon { points: "26,16.5 32,13.2 38,16.5 32,19.8", fill: "#e2e8f0" }
+                polygon { points: "26,16.5 32,19.8 32,21.8 26,18.5", fill: "#94a3b8" }
+            }
+        },
         // Isometric notebook / vault binder
         _ => rsx! {
             svg {
@@ -296,6 +320,8 @@ pub fn Home() -> Element {
     let mut document_bytes = use_signal(move || cached.document_bytes);
     let mut converted_count = use_signal(move || cached.converted_count);
     let mut converted_bytes = use_signal(move || cached.converted_bytes);
+    let mut trash_count = use_signal(|| 0usize);
+    let mut trash_bytes = use_signal(|| 0u64);
     let mut local_media_status = use_signal(|| None::<String>);
     let mut all_files_needed = use_signal(|| false);
     let mut drives_modal_open = use_signal(|| false);
@@ -463,6 +489,10 @@ pub fn Home() -> Element {
             }
             if let Ok(items) = api.list_vault().await {
                 note_total.set(count_notes(&items));
+            }
+            if let Ok(tr) = api.fs_trash_list().await {
+                trash_count.set(tr.items.len());
+                trash_bytes.set(tr.total_bytes);
             }
             home_stats.cache.set(crate::app::HomeStatsCache {
                 media_total: media_total(),
@@ -719,6 +749,15 @@ pub fn Home() -> Element {
                         div { class: "home-storage-tile-meta",
                             strong { "Notes ({note_total()})" }
                             span { "{note_total()} notes" }
+                        }
+                    }
+                    Link { class: "home-storage-tile", to: Route::Trash {},
+                        span { class: "home-storage-tile-icon is-iso",
+                            { iso_storage_icon("trash") }
+                        }
+                        div { class: "home-storage-tile-meta",
+                            strong { "Trash ({trash_count()})" }
+                            span { "{format_storage_bytes(trash_bytes())}" }
                         }
                     }
                 }

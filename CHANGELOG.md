@@ -2,6 +2,19 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.40]
+### Added
+- **Trash tile on Home** — Added a Recycle Bin shortcut right next to Notes showing item count and total size.
+- **Audio view modes & shared Sort menu** — Switch between **Grid view** (3-column cards), **Waterfall** (2-column cards with format badges), and **List view**, plus a new **Sort** menu (`Date modified`, `Size`, `Filename`, `Type`, ascending/descending) shared across Audio, Video, Photos, Gallery, and Folders.
+- **List-style search results** — Searching inside Audio, Video, Photos, Gallery, or Folders now displays results in a clean list with cover/icon and filename.
+
+### Fixed
+- **Audio prev/next buttons** — Stepping forward and backward now cycles through the full song list when playing from the Audio timeline view.
+- **Closing a song stays in Audio** — Closing or minimizing the music player keeps you in the Audio section instead of jumping back to Play Media.
+- **Consistent sorting across views** — Switching between Grid, Waterfall, and List (or swiping photos) now preserves your selected sort order.
+- **Spinning vinyl disc animation** — Replaced the vertical flipping ring with a flat disc spinning smoothly inside the turntable's perspective.
+- **Home Recent Files & Quick Convert overflow** — Fixed long converted filenames pushing the bottom two cards out past the phone screen edge.
+
 ## [v0.9.39]
 - **Feature — Trash / Recycle Bin:** Added a dedicated **Trash** page (linked from File Manager `⋮ → Create & Organize` and `Ctrl+K`) to view deleted items, restore individual files, or empty trash on both Android and Windows.
 - **Feature — Dedicated Converted Files Page:** Home's **Converted** tile now opens its own full-screen **Converted Files** page with search, item count, total size, **ZIP All**, tap-to-preview, download, and delete.

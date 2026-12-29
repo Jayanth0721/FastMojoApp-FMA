@@ -1368,13 +1368,20 @@ select.input option {
 
 .home-bottom-grid {
   display: grid;
-  grid-template-columns: 1.25fr 1fr;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
   gap: 18px;
   align-items: stretch;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
-.home-bottom-grid > .home-section {
+.home-bottom-grid > .home-section,
+.home-bottom-grid > .home-quick-convert-card {
   height: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .home-bottom-grid > .home-section > .empty-panel {
@@ -1390,6 +1397,8 @@ select.input option {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .recent-file-row {
@@ -1397,6 +1406,9 @@ select.input option {
   align-items: center;
   gap: 12px;
   padding: 11px 14px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
@@ -1411,6 +1423,7 @@ select.input option {
 .recent-file-badge {
   width: 38px;
   height: 38px;
+  flex-shrink: 0;
   border-radius: var(--radius-sm);
   background: var(--primary-light);
   color: var(--primary);
@@ -1466,6 +1479,12 @@ select.input option {
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+  min-width: 0;
+}
+
+.quick-convert-header > div {
+  flex: 1 1 180px;
+  min-width: 0;
 }
 
 .quick-convert-header h2 {
@@ -16938,11 +16957,13 @@ video.player-video::-webkit-media-text-track-container {
         margin-bottom: 0 !important;
     }
     .home-bottom-grid {
-        grid-template-columns: 1fr !important;
+        grid-template-columns: minmax(0, 1fr) !important;
         grid-template-rows: auto !important;
         align-items: start !important;
         height: auto !important;
         min-height: 0 !important;
+        width: 100% !important;
+        max-width: 100% !important;
         margin-bottom: 0 !important;
     }
     .home-bottom-grid > .home-section,
@@ -18605,18 +18626,8 @@ video.player-video::-webkit-media-text-track-container {
 }
 
 .fma-vinyl-spin-ring {
-    position: absolute;
-    left: 47.2%;
-    top: 50%;
-    width: 39%;
-    aspect-ratio: 1 / 0.577;
-    transform: translate(-50%, -50%) rotate(0deg);
-    border-radius: 50%;
-    border: 1.5px solid transparent;
-    border-top-color: rgba(56, 189, 248, 0.85);
-    border-right-color: rgba(248, 250, 252, 0.45);
-    pointer-events: none;
-    animation: fma-vinyl-spin 3.2s linear infinite;
+    /* Replaced by true isometric-plane rotation inside music_cover_default.svg */
+    display: none !important;
 }
 
 @keyframes fma-vinyl-spin {
@@ -18704,4 +18715,184 @@ video.player-video::-webkit-media-text-track-container {
         animation: none !important;
         opacity: 0 !important;
     }
+}
+
+/* Audio section: Grid (3-col), Waterfall (2-col with ext badge), & Topbar Popovers */
+.lf-popover-menu {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    min-width: 210px;
+    padding: 6px;
+    border-radius: 16px;
+    background: rgba(20, 24, 34, 0.96);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.52);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    z-index: 60;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.lf-popover-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    padding: 11px 14px;
+    border: none;
+    border-radius: 11px;
+    background: transparent;
+    color: var(--text-primary);
+    font-size: 0.92rem;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 140ms ease;
+}
+
+.lf-popover-item:hover,
+.lf-popover-item:focus-visible {
+    background: rgba(255, 255, 255, 0.08);
+    outline: none;
+}
+
+.lf-popover-item.active {
+    background: rgba(56, 189, 248, 0.12);
+    color: #e0f2fe;
+}
+
+.lf-popover-item.is-sort-header {
+    align-items: center;
+}
+
+.lf-popover-sort-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.lf-popover-sort-title {
+    font-size: 0.94rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.lf-popover-sort-sub {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+}
+
+.lf-popover-divider {
+    height: 1px;
+    margin: 4px 10px;
+    background: rgba(255, 255, 255, 0.09);
+}
+
+.lf-audio-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px 10px;
+    padding: 8px 4px 24px;
+}
+
+.lf-audio-grid.is-waterfall {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px 12px;
+}
+
+.lf-gallery-grid.is-waterfall {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+}
+
+@media (min-width: 720px) {
+    .lf-audio-grid {
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: 18px 14px;
+    }
+    .lf-audio-grid.is-waterfall {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 20px 16px;
+    }
+}
+
+.lf-audio-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--text-primary);
+    cursor: pointer;
+    min-width: 0;
+    text-align: center;
+}
+
+.lf-audio-card-art {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    border-radius: 14px;
+    overflow: hidden;
+    background: rgba(15, 23, 42, 0.7);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+}
+
+.lf-audio-grid.is-waterfall .lf-audio-card-art {
+    border-radius: 16px;
+}
+
+.lf-audio-card-art .lf-audio-cover {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.lf-audio-ext-badge {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: rgba(239, 68, 68, 0.88);
+    color: #fff;
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    line-height: 1.3;
+    pointer-events: none;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+.lf-audio-card-title {
+    width: 100%;
+    font-size: 0.86rem;
+    font-weight: 600;
+    line-height: 1.25;
+    color: var(--text-primary);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+}
+
+.lf-audio-grid.is-waterfall .lf-audio-card-title {
+    font-size: 0.92rem;
+}
+
+.lf-audio-card-size {
+    font-size: 0.76rem;
+    color: var(--text-muted);
+    line-height: 1.2;
 }

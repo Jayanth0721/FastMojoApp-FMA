@@ -205,6 +205,10 @@ pub fn Media() -> Element {
     let mut lf_timeline_mode = use_signal(|| true);
     let mut lf_category_filter = use_signal(|| None::<String>);
     let mut lf_search_open = use_signal(|| false);
+    let mut lf_view_menu_open = use_signal(|| false);
+    let mut lf_more_menu_open = use_signal(|| false);
+    let mut lf_sort_submenu_open = use_signal(|| false);
+    let mut lf_layout_mode = use_signal(|| "grid".to_string()); // "grid" | "waterfall" | "list"
     let mut lf_opened_from_home = use_signal(|| false);
     let nav_lf = use_navigator();
     let mut gallery_viewer_items = use_signal(Vec::<LocalFolderItem>::new);
@@ -294,9 +298,15 @@ pub fn Media() -> Element {
                 is_local: item.is_local,
             };
             let mut queue: Vec<MusicTrack> = Vec::new();
+            let mut seen_urls = std::collections::HashSet::<String>::new();
+            let mut push_unique = |t: MusicTrack| {
+                if seen_urls.insert(t.url.clone()) {
+                    queue.push(t);
+                }
+            };
             for f in &media_list.peek().audio {
                 let (a, t) = parse_music_meta(&f.name, false);
-                queue.push(MusicTrack {
+                push_unique(MusicTrack {
                     name: t,
                     artist: a,
                     url: api_audio.media_url(&f.name),
@@ -306,7 +316,7 @@ pub fn Media() -> Element {
             for f in local_library.peek().iter() {
                 if matches!(f.category, MediaCategory::Audio) {
                     let (a, t) = parse_music_meta(&f.name, true);
-                    queue.push(MusicTrack {
+                    push_unique(MusicTrack {
                         name: t,
                         artist: a,
                         url: f.url.clone(),
@@ -314,10 +324,11 @@ pub fn Media() -> Element {
                     });
                 }
             }
-            for f in local_folder_items.peek().iter() {
+            // Prefer active folder items when inside a folder; otherwise include all timeline audio items (`lf_all_files`).
+            for f in local_folder_items.peek().iter().chain(lf_all_files.peek().iter()) {
                 if f.category == "audio" {
                     let (a, t) = parse_music_meta(&f.name, true);
-                    queue.push(MusicTrack {
+                    push_unique(MusicTrack {
                         name: t,
                         artist: a,
                         url: api_audio.local_stream_url(&f.url),
@@ -325,7 +336,7 @@ pub fn Media() -> Element {
                     });
                 }
             }
-            if !queue.iter().any(|t| t.url == clicked.url) {
+            if !seen_urls.contains(&clicked.url) {
                 queue.insert(0, clicked.clone());
             }
             active_player_item.set(None);
@@ -1707,7 +1718,12 @@ pub fn Media() -> Element {
                             onclick: move |_| local_browser_open.set(false),
                             div {
                                 class: "lf-shell",
-                                onclick: move |e| e.stop_propagation(),
+                                onclick: move |e| {
+                                    e.stop_propagation();
+                                    lf_view_menu_open.set(false);
+                                    lf_more_menu_open.set(false);
+                                    lf_sort_submenu_open.set(false);
+                                },
                                 div { class: "lf-topbar",
                                     div { class: "lf-topbar-left",
                                         button {
@@ -1754,25 +1770,21 @@ pub fn Media() -> Element {
                                             }
                                         }
                                     }
-                                    div { class: "lf-topbar-right",
+                                    div { class: "lf-topbar-right", style: "position: relative;",
                                         button {
-                                            class: "docs-circle-btn",
+                                            class: if lf_view_menu_open() { "docs-circle-btn active" } else { "docs-circle-btn" },
                                             r#type: "button",
-                                            title: if lf_timeline_mode() { "List view" } else { "Grid view" },
-                                            aria_label: if lf_timeline_mode() { "Switch to list view" } else { "Switch to grid view" },
-                                            onclick: move |_| {
-                                                let next_grid = !lf_timeline_mode();
-                                                lf_timeline_mode.set(next_grid);
-                                                local_browser_grid.set(next_grid);
-                                                let mut p = lf_prefs.read().clone();
-                                                p.grid = next_grid;
-                                                save_lf_prefs(&p);
-                                                lf_prefs.set(p);
+                                            title: "View mode",
+                                            aria_label: "Change view mode",
+                                            onclick: move |e| {
+                                                e.stop_propagation();
+                                                lf_more_menu_open.set(false);
+                                                lf_sort_submenu_open.set(false);
+                                                lf_view_menu_open.set(!lf_view_menu_open());
                                             },
-                                            if lf_timeline_mode() {
-                                                Icon { kind: IconKind::List, size: 18 }
-                                            } else {
-                                                Icon { kind: IconKind::Grid, size: 18 }
+                                            match lf_layout_mode().as_str() {
+                                                "list" => rsx! { Icon { kind: IconKind::List, size: 18 } },
+                                                _ => rsx! { Icon { kind: IconKind::Grid, size: 18 } },
                                             }
                                         }
                                         button {
@@ -1780,8 +1792,144 @@ pub fn Media() -> Element {
                                             r#type: "button",
                                             title: "Search",
                                             aria_label: "Toggle search",
-                                            onclick: move |_| lf_search_open.set(!lf_search_open()),
+                                            onclick: move |e| {
+                                                e.stop_propagation();
+                                                lf_view_menu_open.set(false);
+                                                lf_more_menu_open.set(false);
+                                                lf_search_open.set(!lf_search_open());
+                                            },
                                             Icon { kind: IconKind::Search, size: 18 }
+                                        }
+                                        button {
+                                            class: if lf_more_menu_open() { "docs-circle-btn active" } else { "docs-circle-btn" },
+                                            r#type: "button",
+                                            title: "Sort & options",
+                                            aria_label: "Sort and more options",
+                                            onclick: move |e| {
+                                                e.stop_propagation();
+                                                lf_view_menu_open.set(false);
+                                                lf_sort_submenu_open.set(false);
+                                                lf_more_menu_open.set(!lf_more_menu_open());
+                                            },
+                                            Icon { kind: IconKind::MoreVertical, size: 18 }
+                                        }
+
+                                        if lf_view_menu_open() {
+                                            div {
+                                                class: "lf-popover-menu",
+                                                role: "menu",
+                                                onclick: move |e| e.stop_propagation(),
+                                                for (mode, label) in [
+                                                    ("grid", "Grid view"),
+                                                    ("waterfall", "Waterfall"),
+                                                    ("list", "List view"),
+                                                ] {
+                                                    {
+                                                        let active = lf_layout_mode() == mode;
+                                                        let mode_s = mode.to_string();
+                                                        rsx! {
+                                                            button {
+                                                                key: "lfvm-{mode}",
+                                                                class: if active { "lf-popover-item active" } else { "lf-popover-item" },
+                                                                r#type: "button",
+                                                                role: "menuitemradio",
+                                                                aria_checked: if active { "true" } else { "false" },
+                                                                onclick: move |_| {
+                                                                    let is_list = mode_s == "list";
+                                                                    lf_layout_mode.set(mode_s.clone());
+                                                                    lf_timeline_mode.set(!is_list);
+                                                                    local_browser_grid.set(!is_list);
+                                                                    let mut p = lf_prefs.read().clone();
+                                                                    p.grid = !is_list;
+                                                                    save_lf_prefs(&p);
+                                                                    lf_prefs.set(p);
+                                                                    lf_view_menu_open.set(false);
+                                                                },
+                                                                span { "{label}" }
+                                                                if active {
+                                                                    Icon { kind: IconKind::Check, size: 16 }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if lf_more_menu_open() {
+                                            div {
+                                                class: "lf-popover-menu",
+                                                role: "menu",
+                                                onclick: move |e| e.stop_propagation(),
+                                                {
+                                                    let cur_sort = lf_prefs.read().sort_by.clone();
+                                                    let cur_asc = lf_prefs.read().ascending;
+                                                    let sort_label = match cur_sort.as_str() {
+                                                        "size" => "Size",
+                                                        "name" => "Filename",
+                                                        "type" => "Type",
+                                                        "length" => "Length",
+                                                        _ => "Date modified",
+                                                    };
+                                                    let dir_label = if cur_asc { "ascending" } else { "descending" };
+                                                    rsx! {
+                                                        button {
+                                                            class: "lf-popover-item is-sort-header",
+                                                            r#type: "button",
+                                                            onclick: move |_| lf_sort_submenu_open.set(!lf_sort_submenu_open()),
+                                                            div { class: "lf-popover-sort-meta",
+                                                                span { class: "lf-popover-sort-title", "Sort" }
+                                                                span { class: "lf-popover-sort-sub", "{sort_label} ({dir_label})" }
+                                                            }
+                                                            Icon {
+                                                                kind: if lf_sort_submenu_open() { IconKind::ChevronUp } else { IconKind::ChevronDown },
+                                                                size: 16,
+                                                            }
+                                                        }
+                                                        if lf_sort_submenu_open() {
+                                                            div { class: "lf-popover-divider" }
+                                                            for (key, label) in [
+                                                                ("date", "Date modified"),
+                                                                ("size", "Size"),
+                                                                ("name", "Filename"),
+                                                                ("type", "Type"),
+                                                            ] {
+                                                                {
+                                                                    let active = cur_sort == key;
+                                                                    let key_s = key.to_string();
+                                                                    rsx! {
+                                                                        button {
+                                                                            key: "lfsort-{key}",
+                                                                            class: if active { "lf-popover-item active" } else { "lf-popover-item" },
+                                                                            r#type: "button",
+                                                                            onclick: move |_| {
+                                                                                let mut p = lf_prefs.read().clone();
+                                                                                if p.sort_by == key_s {
+                                                                                    p.ascending = !p.ascending;
+                                                                                } else {
+                                                                                    p.sort_by = key_s.clone();
+                                                                                    p.ascending = key_s == "name" || key_s == "type";
+                                                                                }
+                                                                                save_lf_prefs(&p);
+                                                                                lf_prefs.set(p);
+                                                                                lf_more_menu_open.set(false);
+                                                                                lf_sort_submenu_open.set(false);
+                                                                            },
+                                                                            span { "{label}" }
+                                                                            if active {
+                                                                                Icon {
+                                                                                    kind: if cur_asc { IconKind::ArrowUp } else { IconKind::ArrowDown },
+                                                                                    size: 15,
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -2128,8 +2276,93 @@ pub fn Media() -> Element {
                                         }
                                     } else {
                                         {
-                                            let timeline_on = lf_timeline_mode();
-                                            if timeline_on {
+                                            let is_audio_view = lf_category_filter().as_deref() == Some("audio");
+                                            let layout_now = lf_layout_mode();
+                                            let searching = !q_loc.is_empty();
+                                            let timeline_on = !searching && !is_audio_view && lf_timeline_mode() && prefs.sort_by == "date";
+                                            if !searching && is_audio_view && layout_now != "list" {
+                                                let is_waterfall = layout_now == "waterfall";
+                                                let total_aud = filtered_items.len();
+                                                let render_limit = gallery_render_limit();
+                                                let shown_count = total_aud.min(render_limit);
+                                                rsx! {
+                                                    div { class: if is_waterfall { "lf-audio-grid is-waterfall" } else { "lf-audio-grid" },
+                                                        for item in filtered_items.into_iter().take(render_limit) {
+                                                            {
+                                                                let item_name = item.name.clone();
+                                                                let display_name = if prefs.show_ext {
+                                                                    item.name.clone()
+                                                                } else {
+                                                                    strip_file_ext(&item.name).to_string()
+                                                                };
+                                                                let ext_badge = item
+                                                                    .name
+                                                                    .rsplit('.')
+                                                                    .next()
+                                                                    .unwrap_or("MP3")
+                                                                    .to_ascii_uppercase();
+                                                                let stream_url = api.local_stream_url(&item.url);
+                                                                let item_size = item.size;
+                                                                let size_txt = format_file_size(item.size);
+                                                                let item_mod = item.modified;
+                                                                let item_w = item.width;
+                                                                let item_h = item.height;
+                                                                let thumb_url = format!("/api/media/local-thumb/{}", item.id);
+                                                                rsx! {
+                                                                    button {
+                                                                        key: "lfag-{item.id}",
+                                                                        class: "lf-audio-card",
+                                                                        r#type: "button",
+                                                                        title: "{display_name}",
+                                                                        onclick: move |_| {
+                                                                            active_player_item.set(Some(ActivePlayItem {
+                                                                                name: item_name.clone(),
+                                                                                url: stream_url.clone(),
+                                                                                is_local: true,
+                                                                                size: Some(item_size),
+                                                                                modified: item_mod,
+                                                                                width: item_w,
+                                                                                height: item_h,
+                                                                                dpi: None,
+                                                                                bit_depth: None,
+                                                                                path: None,
+                                                                            }));
+                                                                        },
+                                                                        div { class: "lf-audio-card-art",
+                                                                            img {
+                                                                                src: DEFAULT_MUSIC_COVER,
+                                                                                alt: "",
+                                                                                style: "position:absolute;inset:0;width:100%;height:100%;object-fit:cover;",
+                                                                            }
+                                                                            img {
+                                                                                class: "lf-audio-cover",
+                                                                                src: "{thumb_url}",
+                                                                                alt: "",
+                                                                                loading: "lazy",
+                                                                            }
+                                                                            if is_waterfall {
+                                                                                span { class: "lf-audio-ext-badge", "{ext_badge}" }
+                                                                            }
+                                                                        }
+                                                                        span { class: "lf-audio-card-title", "{display_name}" }
+                                                                        span { class: "lf-audio-card-size", "{size_txt}" }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    if shown_count < total_aud {
+                                                        div { style: "display: flex; justify-content: center; padding: 14px 8px 20px;",
+                                                            button {
+                                                                class: "btn-secondary",
+                                                                r#type: "button",
+                                                                onclick: move |_| gallery_render_limit.set(gallery_render_limit() + 200),
+                                                                "Show more ({shown_count} / {total_aud})"
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            } else if timeline_on {
                                                 let now_sec = {
                                                     #[cfg(target_arch = "wasm32")]
                                                     {
@@ -2143,13 +2376,9 @@ pub fn Media() -> Element {
                                                             .unwrap_or(0.0)
                                                     }
                                                 };
-                                                let mut sorted_items = filtered_items;
-                                                sorted_items.sort_by(|a, b| {
-                                                    b.modified
-                                                        .unwrap_or(0.0)
-                                                        .partial_cmp(&a.modified.unwrap_or(0.0))
-                                                        .unwrap_or(std::cmp::Ordering::Equal)
-                                                });
+                                                // Respect the sort order already applied by `sort_local_items`
+                                                // so Grid (timeline) and List views never flip order.
+                                                let sorted_items = filtered_items;
                                                 let total_sorted_len = sorted_items.len();
                                                 let render_limit = gallery_render_limit();
                                                 let shown_count = total_sorted_len.min(render_limit);
@@ -2190,7 +2419,17 @@ pub fn Media() -> Element {
                                                                     span { "{bucket_label}" }
                                                                     span { class: "lf-gallery-count", "{bucket_items.len()}" }
                                                                 }
-                                                                div { class: if lf_category_filter().as_deref() == Some("video") { "lf-gallery-grid is-video-grid" } else { "lf-gallery-grid" },
+                                                                div {
+                                                                    class: {
+                                                                        let mut cls = "lf-gallery-grid".to_string();
+                                                                        if lf_category_filter().as_deref() == Some("video") {
+                                                                            cls.push_str(" is-video-grid");
+                                                                        }
+                                                                        if lf_layout_mode() == "waterfall" {
+                                                                            cls.push_str(" is-waterfall");
+                                                                        }
+                                                                        cls
+                                                                    },
                                                                     for item in bucket_items {
                                                                         {
                                                                             let item_name = item.name.clone();
@@ -2237,12 +2476,8 @@ pub fn Media() -> Element {
                                                                                                     None => true,
                                                                                                 })
                                                                                                 .collect();
-                                                                                            ordered.sort_by(|a, b| {
-                                                                                                b.modified
-                                                                                                    .unwrap_or(0.0)
-                                                                                                    .partial_cmp(&a.modified.unwrap_or(0.0))
-                                                                                                    .unwrap_or(std::cmp::Ordering::Equal)
-                                                                                            });
+                                                                                            let p_cur = lf_prefs.read().clone();
+                                                                                            sort_local_items(&mut ordered, &p_cur.sort_by, p_cur.ascending);
                                                                                             if let Some(pos) = ordered.iter().position(|x| x.id == click_id) {
                                                                                                 gallery_viewer_items.set(ordered);
                                                                                                 gallery_viewer_index.set(Some(pos));
@@ -2262,7 +2497,9 @@ pub fn Media() -> Element {
                                                                                             bit_depth: None,
                                                                                             path: None,
                                                                                         }));
-                                                                                        local_browser_open.set(false);
+                                                                                        if !is_aud {
+                                                                                            local_browser_open.set(false);
+                                                                                        }
                                                                                     },
                                                                                     if is_img {
                                                                                         img {
@@ -2322,7 +2559,7 @@ pub fn Media() -> Element {
                                                 }
                                             } else {
                                                 rsx! {
-                                                    div { class: if local_browser_grid() { "lf-folder-grid" } else { "lf-folder-list" },
+                                                    div { class: if local_browser_grid() && !searching { "lf-folder-grid" } else { "lf-folder-list" },
                                                         for item in filtered_items {
                                                             {
                                                                 let item_name = item.name.clone();
@@ -2391,7 +2628,9 @@ pub fn Media() -> Element {
                                                                                 bit_depth: None,
                                                                                 path: None,
                                                                             }));
-                                                                            local_browser_open.set(false);
+                                                                            if !is_aud {
+                                                                                local_browser_open.set(false);
+                                                                            }
                                                                         },
                                                                         if prefs.show_thumb {
                                                                             div { class: "lf-folder-icon lf-file-icon lf-audio-icon-wrap",
