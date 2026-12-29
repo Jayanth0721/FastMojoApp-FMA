@@ -163,8 +163,10 @@ pub fn UpdateModal() -> Element {
                 style: "max-width: 480px;",
                 onclick: move |e| e.stop_propagation(),
                 div { class: "modal-header",
-                    div { style: "display: flex; align-items: center; gap: 12px;",
-                        Logo { compact: true }
+                    div { style: "display: flex; align-items: center; gap: 14px;",
+                        div { class: "update-modal-logo",
+                            Logo { compact: true }
+                        }
                         div {
                             h3 { id: "update-modal-heading", style: "margin: 0;", "Update Available" }
                             span { style: "margin-top: 2px; display: inline-block; font-size: 0.82rem; font-weight: 500; color: var(--text-secondary);",

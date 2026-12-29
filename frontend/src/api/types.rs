@@ -1163,6 +1163,8 @@ pub struct LocalFolderItem {
     pub height: Option<u32>,
     #[serde(default)]
     pub modified: Option<f64>,
+    #[serde(default)]
+    pub path: Option<String>,
     pub url: String,
 }
 

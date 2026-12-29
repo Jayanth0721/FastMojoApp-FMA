@@ -559,6 +559,9 @@ class StreamingService : Service() {
         val isServiceRunning: Boolean
             get() = dispatchState.serviceRunning
 
+        val isMediaPlayingNow: Boolean
+            get() = mediaActive && mediaPlaying
+
         /** Returns true while either projector keep-awake or active audio playback needs the service. */
         internal fun shouldKeepServiceAlive(projectorActive: Boolean, audioActive: Boolean): Boolean =
             projectorActive || audioActive

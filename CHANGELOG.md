@@ -2,6 +2,20 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.41]
+### Added
+- **Redesigned Recently Deleted / Trash** — Clean 4-column thumbnail grid with days-remaining pills, long-press multi-select (`Cancel` | `N selected` | `Select all`), floating frosted **Restore / Delete all** bar, and confirmation sheet.
+- **Immersive full-screen photo viewer** — Tap any photo to hide the header, bottom filmstrip, and action bar; tap again to bring them back. Swipe left/right works in both modes.
+- **File Manager long-press & floating selection bar** — Long-press any item to multi-select with haptic feedback, top `Cancel | N selected | Select all` bar, bottom frosted **Copy / Move / Shelf / Delete / More** pill (`Rename`, `Batch Rename`, `Quick Look`, `Paste`, `Extract`).
+- **Search inside documents** — Plain search queries now also match text inside documents (without typing `content:`), showing filename hits first followed by content matches.
+- **Bigger Videos grid** — Clean square video thumbnails with small bottom-left duration pills.
+- **Full photo details** — The Info (`i`) panel now also displays file format and full path alongside name, resolution, size, and date.
+
+### Fixed
+- **Background audio playback** — Pressing Back or Home while music is playing now keeps the song alive in the background instead of closing the player.
+- **Delete moves items to Trash** — Deleting from the Photo/Gallery Viewer or Media Player now moves real files to Trash (instead of only hiding them from view) with a frosted bottom-sheet confirmation popup.
+- **Update modal app logo** — Enlarged the logo to `56×56px` so it fills its frame crisply.
+
 ## [v0.9.40]
 ### Added
 - **Trash tile on Home** — Added a Recycle Bin shortcut right next to Notes showing item count and total size.

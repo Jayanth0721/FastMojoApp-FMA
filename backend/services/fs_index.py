@@ -887,20 +887,38 @@ def _live_scan(
 ) -> tuple[list[dict[str, Any]], bool]:
     deadline = time.monotonic() + 4.5
     rows, truncated = _scan_subtree(str(root), cancel_check=lambda: time.monotonic() > deadline)
-    matched: list[dict[str, Any]] = []
-    for row in rows:
-        entry = _row_to_entry(row)
-        if not _entry_matches(
+    all_entries = [_row_to_entry(row) for row in rows]
+    matched: list[dict[str, Any]] = [
+        entry for entry in all_entries
+        if _entry_matches(
             entry["name"], entry["is_dir"], entry["size"], entry["modified_ms"],
             entry["kind"], entry["ext"], filters,
-        ):
-            continue
-        matched.append(entry)
+        )
+    ]
     matched.sort(key=lambda e: (not e["is_dir"], e["name"].lower(), e["path"].lower()))
     if filters["content"]:
         matched = _content_search(matched, filters["content"], limit)
         return matched, len(matched) >= limit or truncated
-    return matched[:limit], len(matched) > limit or truncated
+    out = matched[:limit]
+    over = len(matched) > limit or truncated
+    if filters["terms"] and len(out) < limit and _load_config().get("content_search", True):
+        seen = {e["path"].lower() for e in out}
+        no_term = dict(filters)
+        no_term["terms"] = []
+        candidates = [
+            e for e in all_entries
+            if not e["is_dir"]
+            and e["path"].lower() not in seen
+            and _entry_matches(
+                e["name"], e["is_dir"], e["size"], e["modified_ms"],
+                e["kind"], e["ext"], no_term,
+            )
+        ]
+        for hit in _content_search(candidates, filters["terms"], limit - len(out)):
+            if hit["path"].lower() not in seen:
+                seen.add(hit["path"].lower())
+                out.append(hit)
+    return out, over
 
 
 def search(

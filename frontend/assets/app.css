@@ -18896,3 +18896,449 @@ video.player-video::-webkit-media-text-track-container {
     color: var(--text-muted);
     line-height: 1.2;
 }
+
+/* Prevent native text-selection callout on File Manager long-press multi-select */
+.fs-row,
+.fs-list-row,
+.fs-tile {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+}
+
+/* Videos grid: bigger clean thumbnails + small bottom-left duration pill */
+@media (max-width: 719px) {
+    .lf-gallery-grid.is-video-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+        gap: 3px !important;
+    }
+    .lf-gallery-grid.is-video-grid.is-waterfall {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 4px !important;
+    }
+    .lf-gallery-tile.is-video-tile {
+        aspect-ratio: 1 / 1 !important;
+        border-radius: 4px !important;
+    }
+    .lf-gallery-tile.is-video-tile .lf-gallery-play-badge,
+    .lf-gallery-tile.is-video-tile .lf-gallery-tile-title {
+        display: none !important;
+    }
+    .lf-gallery-tile.is-video-tile .lf-gallery-dur {
+        left: 5px !important;
+        bottom: 5px !important;
+        right: auto !important;
+        top: auto !important;
+        padding: 1px 6px !important;
+        border-radius: 999px !important;
+        background: rgba(0, 0, 0, 0.56) !important;
+        font-size: 0.64rem !important;
+        font-weight: 600 !important;
+        line-height: 1.35 !important;
+        white-space: nowrap !important;
+        font-variant-numeric: tabular-nums !important;
+        letter-spacing: 0.01em !important;
+    }
+}
+
+/* Frosted bottom-sheet delete confirmation modal */
+.fma-del-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 9500;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    padding: 16px 14px calc(22px + env(safe-area-inset-bottom, 0px));
+    background: rgba(0, 0, 0, 0.56);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+}
+
+.fma-del-sheet {
+    width: 100%;
+    max-width: 440px;
+    padding: 26px 22px 20px;
+    border-radius: 28px;
+    background: rgba(44, 44, 46, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+    backdrop-filter: blur(28px);
+    -webkit-backdrop-filter: blur(28px);
+    text-align: center;
+    animation: fma-del-rise 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes fma-del-rise {
+    from { transform: translateY(20px) scale(0.97); opacity: 0; }
+    to { transform: translateY(0) scale(1); opacity: 1; }
+}
+
+.fma-del-title {
+    margin: 0 0 12px;
+    font-size: 1.24rem;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    color: #ffffff;
+}
+
+.fma-del-body {
+    margin: 0 0 22px;
+    font-size: 0.92rem;
+    line-height: 1.48;
+    color: rgba(235, 235, 245, 0.72);
+}
+
+.fma-del-actions {
+    display: flex;
+    gap: 12px;
+    width: 100%;
+}
+
+.fma-del-btn {
+    flex: 1 1 0;
+    height: 48px;
+    border: none;
+    border-radius: 999px;
+    font-size: 1rem;
+    font-weight: 600;
+    cursor: pointer;
+    background: rgba(255, 255, 255, 0.14);
+    transition: background-color 140ms ease, transform 100ms ease;
+}
+
+.fma-del-btn:active {
+    transform: scale(0.97);
+    background: rgba(255, 255, 255, 0.2);
+}
+
+.fma-del-btn.is-cancel {
+    color: #ffffff;
+}
+
+.fma-del-btn.is-delete {
+    color: #ff6b6b;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .fma-del-sheet { animation: none; }
+}
+
+/* Recently Deleted / Trash grid + multi-select + floating frosted pill */
+.trash-page {
+    display: flex;
+    flex-direction: column;
+    min-height: 100%;
+    padding-bottom: 108px;
+}
+
+.trash-topbar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 14px;
+    background: rgba(10, 12, 16, 0.88);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.trash-topbar-left,
+.trash-topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.trash-title {
+    margin: 0;
+    font-size: 1.18rem;
+    font-weight: 700;
+    line-height: 1.15;
+    color: var(--text-primary);
+}
+
+.trash-sel-count {
+    font-size: 0.98rem;
+    font-weight: 700;
+    color: #fff;
+    text-align: center;
+}
+
+.trash-pill-btn {
+    padding: 8px 16px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+    background: rgba(34, 38, 46, 0.9);
+    color: #fff;
+    font-size: 0.88rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.trash-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 3px;
+    padding: 4px 2px;
+}
+
+@media (min-width: 720px) {
+    .trash-grid {
+        grid-template-columns: repeat(6, minmax(0, 1fr));
+        gap: 6px;
+        padding: 10px 14px;
+    }
+}
+
+.trash-tile {
+    position: relative;
+    aspect-ratio: 1 / 1;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    overflow: hidden;
+    background: #141923;
+    cursor: pointer;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+}
+
+.trash-tile.is-selected {
+    outline: 2px solid #8b5cf6;
+    outline-offset: -2px;
+}
+
+.trash-tile-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.trash-tile-fallback {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 6px;
+    color: rgba(255, 255, 255, 0.7);
+}
+
+.trash-tile-name {
+    max-width: 100%;
+    font-size: 0.62rem;
+    line-height: 1.2;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.trash-days-pill {
+    position: absolute;
+    left: 4px;
+    bottom: 4px;
+    padding: 1px 5px;
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.58);
+    color: #fff;
+    font-size: 0.6rem;
+    font-weight: 600;
+    line-height: 1.3;
+    pointer-events: none;
+}
+
+.trash-check {
+    position: absolute;
+    right: 5px;
+    bottom: 5px;
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    border: 1.8px solid rgba(255, 255, 255, 0.85);
+    background: rgba(0, 0, 0, 0.42);
+    color: #fff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+}
+
+.trash-check.is-checked {
+    background: #8b5cf6;
+    border-color: #8b5cf6;
+}
+
+.trash-float-wrap {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+    display: flex;
+    justify-content: center;
+    padding: 0 20px;
+    pointer-events: none;
+    z-index: 40;
+}
+
+.trash-float-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 26px;
+    border-radius: 999px;
+    background: rgba(38, 40, 46, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 16px 38px rgba(0, 0, 0, 0.52);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    pointer-events: auto;
+}
+
+.trash-float-pill.is-dual {
+    gap: 28px;
+    padding: 10px 28px;
+}
+
+.trash-float-btn {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 10px;
+    border: none;
+    background: transparent;
+    color: #fff;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.trash-float-btn:disabled {
+    opacity: 0.5;
+}
+
+/* Mobile frosted floating selection bar + More popover for File Manager */
+.fs-mob-sel-top,
+.fs-mob-sel-wrap {
+    display: none;
+}
+
+@media (max-width: 640px) {
+    .fs-mob-sel-top {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        z-index: 65;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 10px;
+        background: rgba(12, 14, 20, 0.94);
+        backdrop-filter: blur(20px);
+        -webkit-backdrop-filter: blur(20px);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .fs-mob-sel-wrap {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+        z-index: 65;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 10px;
+        padding: 0 12px;
+        pointer-events: none;
+    }
+
+    .fs-mob-sel-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-around;
+        width: 100%;
+        max-width: 420px;
+        padding: 10px 10px;
+        border-radius: 999px;
+        background: rgba(34, 36, 44, 0.92);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        box-shadow: 0 18px 42px rgba(0, 0, 0, 0.56);
+        backdrop-filter: blur(24px);
+        -webkit-backdrop-filter: blur(24px);
+        pointer-events: auto;
+    }
+
+    .fs-mob-sel-more {
+        align-self: flex-end;
+        min-width: 210px;
+        padding: 6px;
+        border-radius: 18px;
+        background: rgba(28, 30, 38, 0.96);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        box-shadow: 0 18px 42px rgba(0, 0, 0, 0.58);
+        backdrop-filter: blur(24px);
+        -webkit-backdrop-filter: blur(24px);
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        pointer-events: auto;
+    }
+
+    .fs-action-row.is-visible {
+        display: none !important;
+    }
+}
+
+/* Gallery viewer immersive full-screen toggle (tap photo to hide/show chrome) */
+.gv-overlay .gv-topbar,
+.gv-overlay .gv-filmstrip,
+.gv-overlay .gv-bottom-bar,
+.gv-overlay .gv-actions,
+.gv-overlay .gv-lens-pill,
+.gv-overlay .gv-nav-arrow,
+.gv-overlay .gv-info-card {
+    transition: opacity 180ms ease;
+}
+
+.gv-overlay.is-immersive .gv-topbar,
+.gv-overlay.is-immersive .gv-filmstrip,
+.gv-overlay.is-immersive .gv-bottom-bar,
+.gv-overlay.is-immersive .gv-actions,
+.gv-overlay.is-immersive .gv-lens-pill,
+.gv-overlay.is-immersive .gv-nav-arrow,
+.gv-overlay.is-immersive .gv-info-card {
+    opacity: 0 !important;
+    pointer-events: none !important;
+}
+
+/* Bigger crisp app logo inside Update Available modal */
+.update-modal-logo .brand-logo-wrap {
+    width: 56px !important;
+    height: 56px !important;
+    padding: 0 !important;
+    border-radius: 14px !important;
+    overflow: hidden !important;
+    flex-shrink: 0 !important;
+}
+
+.update-modal-logo .brand-logo-img {
+    width: 100% !important;
+    height: 100% !important;
+    object-fit: cover !important;
+    display: block !important;
+}

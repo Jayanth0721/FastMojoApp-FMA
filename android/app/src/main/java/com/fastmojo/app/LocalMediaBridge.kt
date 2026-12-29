@@ -346,6 +346,7 @@ object LocalMediaBridge {
             MediaStore.MediaColumns.MIME_TYPE,
             MediaStore.MediaColumns.DATE_MODIFIED,
             MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+            MediaStore.MediaColumns.DATA,
         )
         if (!isImage) {
             projection.add(MediaStore.MediaColumns.DURATION)
@@ -372,6 +373,7 @@ object LocalMediaBridge {
                 val modCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
                 val durCol = if (!isImage) cursor.getColumnIndex(MediaStore.MediaColumns.DURATION) else -1
                 val bNameCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                val dataCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
                 val wCol = if (isVideo || isImage) cursor.getColumnIndex(MediaStore.MediaColumns.WIDTH) else -1
                 val hCol = if (isVideo || isImage) cursor.getColumnIndex(MediaStore.MediaColumns.HEIGHT) else -1
 
@@ -399,6 +401,10 @@ object LocalMediaBridge {
                         .put("url", "/api/media/local-stream/$itemId")
                     if (mod != null) obj.put("modified", mod)
                     if (durMs > 0L) obj.put("duration", durMs / 1000.0)
+                    if (dataCol >= 0) {
+                        val filePath = cursor.getString(dataCol).orEmpty()
+                        if (filePath.isNotBlank()) obj.put("path", filePath)
+                    }
                     if (wCol >= 0 && hCol >= 0 && !cursor.isNull(wCol) && !cursor.isNull(hCol)) {
                         val w = cursor.getInt(wCol)
                         val h = cursor.getInt(hCol)

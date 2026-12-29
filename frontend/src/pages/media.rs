@@ -216,6 +216,7 @@ pub fn Media() -> Element {
     let mut gallery_render_limit = use_signal(|| 200usize);
     let mut gallery_touch_start_x = use_signal(|| None::<f64>);
     let mut gallery_info_open = use_signal(|| false);
+    let mut gallery_chrome_visible = use_signal(|| true);
     let mut gallery_favorites = use_signal(Vec::<String>::new);
     let mut local_items_loading = use_signal(|| false);
     let mut local_browser_query = use_signal(String::new);
@@ -243,6 +244,7 @@ pub fn Media() -> Element {
     let mut rename_target = use_signal(|| None::<(String, bool)>); // (name, is_local)
     let mut rename_input = use_signal(String::new);
     let mut delete_target = use_signal(|| None::<(String, bool)>); // (name, is_local)
+    let mut gv_delete_confirm = use_signal(|| None::<(String, String, Option<String>, String)>); // (id, name, path, kind_label)
 
     // Poll active Wi-Fi File Transfer session every 3s while the host modal is open
     {
@@ -1421,16 +1423,54 @@ pub fn Media() -> Element {
                                 .cloned();
 
                             if is_local {
-                                local_library.write().retain(|it| it.name != target_name);
-                                toast.success(format!("Removed {target_name} from library"));
-                                if let Some(next_name) = next_candidate {
-                                    if let Some(target) = all_entries.iter().find(|e| e.name == next_name) {
-                                        active_player_item.set(Some(play_item_from_display(target)));
+                                let local_path = active_player_item
+                                    .read()
+                                    .as_ref()
+                                    .and_then(|cur| cur.path.clone())
+                                    .filter(|p| !p.trim().is_empty())
+                                    .or_else(|| {
+                                        lf_all_files
+                                            .read()
+                                            .iter()
+                                            .find(|it| it.name == target_name)
+                                            .and_then(|it| it.path.clone())
+                                            .filter(|p| !p.trim().is_empty())
+                                    });
+                                if let Some(path) = local_path {
+                                    let api = api.clone();
+                                    let entries_snap = all_entries.clone();
+                                    spawn(async move {
+                                        match api.fs_delete(&[path], true).await {
+                                            Ok(_) => {
+                                                local_library.write().retain(|it| it.name != target_name);
+                                                lf_all_files.write().retain(|it| it.name != target_name);
+                                                local_folder_items.write().retain(|it| it.name != target_name);
+                                                toast.success(format!("Moved {target_name} to Trash"));
+                                                if let Some(next_name) = next_candidate {
+                                                    if let Some(target) = entries_snap.iter().find(|e| e.name == next_name) {
+                                                        active_player_item.set(Some(play_item_from_display(target)));
+                                                    } else {
+                                                        active_player_item.set(None);
+                                                    }
+                                                } else {
+                                                    active_player_item.set(None);
+                                                }
+                                            }
+                                            Err(err) => toast.error(format!("Could not move to Trash: {err}")),
+                                        }
+                                    });
+                                } else {
+                                    local_library.write().retain(|it| it.name != target_name);
+                                    toast.success(format!("Removed {target_name} from library"));
+                                    if let Some(next_name) = next_candidate {
+                                        if let Some(target) = all_entries.iter().find(|e| e.name == next_name) {
+                                            active_player_item.set(Some(play_item_from_display(target)));
+                                        } else {
+                                            active_player_item.set(None);
+                                        }
                                     } else {
                                         active_player_item.set(None);
                                     }
-                                } else {
-                                    active_player_item.set(None);
                                 }
                             } else {
                                 let api = api.clone();
@@ -1594,45 +1634,128 @@ pub fn Media() -> Element {
                 }
             }
 
-            // Delete Modal
+            // Frosted bottom-sheet delete confirmation for Gallery / Photo Viewer
+            if let Some((del_id, del_name, del_path, del_kind)) = gv_delete_confirm.read().clone() {
+                div {
+                    class: "fma-del-backdrop",
+                    role: "dialog",
+                    aria_modal: "true",
+                    onclick: move |_| gv_delete_confirm.set(None),
+                    div {
+                        class: "fma-del-sheet",
+                        onclick: move |e| e.stop_propagation(),
+                        h3 { class: "fma-del-title", "Delete this {del_kind}?" }
+                        p { class: "fma-del-body",
+                            "This {del_kind} will be moved from this device to \"Trash\", where you can restore it anytime or permanently delete it."
+                        }
+                        div { class: "fma-del-actions",
+                            button {
+                                class: "fma-del-btn is-cancel",
+                                r#type: "button",
+                                onclick: move |_| gv_delete_confirm.set(None),
+                                "Cancel"
+                            }
+                            button {
+                                class: "fma-del-btn is-delete",
+                                r#type: "button",
+                                onclick: {
+                                    let api_del = api.clone();
+                                    move |_| {
+                                        gv_delete_confirm.set(None);
+                                        let api_del = api_del.clone();
+                                        let del_id = del_id.clone();
+                                        let del_name = del_name.clone();
+                                        if let Some(path) = del_path.clone().filter(|p| !p.trim().is_empty()) {
+                                            spawn(async move {
+                                                match api_del.fs_delete(&[path], true).await {
+                                                    Ok(_) => {
+                                                        let mut list = gallery_viewer_items.write();
+                                                        if let Some(pos) = list.iter().position(|x| x.id == del_id) {
+                                                            list.remove(pos);
+                                                            if list.is_empty() {
+                                                                gallery_viewer_index.set(None);
+                                                            } else {
+                                                                gallery_viewer_index.set(Some(pos.min(list.len() - 1)));
+                                                            }
+                                                        }
+                                                        lf_all_files.write().retain(|x| x.id != del_id);
+                                                        local_folder_items.write().retain(|x| x.id != del_id);
+                                                        toast.success(format!("Moved {del_name} to Trash"));
+                                                    }
+                                                    Err(e) => toast.error(format!("Could not move to Trash: {e}")),
+                                                }
+                                            });
+                                        } else {
+                                            toast.error("File path unavailable — delete from File Manager to move to Trash.");
+                                        }
+                                    }
+                                },
+                                "Delete"
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Delete Modal (matches rounded frosted bottom-sheet design)
             if let Some((target_name, is_local)) = delete_target.read().clone() {
                 div {
-                    class: "modal-backdrop",
+                    class: "fma-del-backdrop",
+                    role: "dialog",
+                    aria_modal: "true",
                     onclick: move |_| delete_target.set(None),
                     div {
-                        class: "modal-dialog",
+                        class: "fma-del-sheet",
                         onclick: move |e| e.stop_propagation(),
-                        div { class: "modal-header",
-                            h3 { "Remove from Library" }
-                            button {
-                                class: "icon-button sm",
-                                onclick: move |_| delete_target.set(None),
-                                Icon { kind: IconKind::Close, size: 16 }
+                        h3 { class: "fma-del-title", "Delete this item?" }
+                        p { class: "fma-del-body",
+                            if is_local {
+                                "This item will be moved to Trash where you can restore it anytime or permanently delete it."
+                            } else {
+                                "This file will be removed from your media library on this device."
                             }
                         }
-                        div { class: "modal-body",
-                            p {
-                                "Are you sure you want to remove "
-                                strong { "{target_name}" }
-                                "?"
-                            }
-                        }
-                        div { class: "modal-footer",
+                        div { class: "fma-del-actions",
                             button {
-                                class: "button secondary",
+                                class: "fma-del-btn is-cancel",
+                                r#type: "button",
                                 onclick: move |_| delete_target.set(None),
                                 "Cancel"
                             }
                             button {
-                                class: "button danger",
+                                class: "fma-del-btn is-delete",
+                                r#type: "button",
                                 onclick: {
                                     let target_n = target_name.clone();
                                     let api = api.clone();
                                     move |_| {
                                         if is_local {
-                                            local_library.write().retain(|it| it.name != target_n);
-                                            toast.success(format!("Removed {target_n} from library"));
-                                            delete_target.set(None);
+                                            let local_path = lf_all_files
+                                                .read()
+                                                .iter()
+                                                .find(|it| it.name == target_n)
+                                                .and_then(|it| it.path.clone())
+                                                .filter(|p| !p.trim().is_empty());
+                                            if let Some(path) = local_path {
+                                                let api = api.clone();
+                                                let t = target_n.clone();
+                                                spawn(async move {
+                                                    match api.fs_delete(&[path], true).await {
+                                                        Ok(_) => {
+                                                            local_library.write().retain(|it| it.name != t);
+                                                            lf_all_files.write().retain(|it| it.name != t);
+                                                            local_folder_items.write().retain(|it| it.name != t);
+                                                            toast.success(format!("Moved {t} to Trash"));
+                                                            delete_target.set(None);
+                                                        }
+                                                        Err(err) => toast.error(format!("Could not move to Trash: {err}")),
+                                                    }
+                                                });
+                                            } else {
+                                                local_library.write().retain(|it| it.name != target_n);
+                                                toast.success(format!("Removed {target_n} from library"));
+                                                delete_target.set(None);
+                                            }
                                         } else {
                                             let api = api.clone();
                                             let t = target_n.clone();
@@ -1651,7 +1774,7 @@ pub fn Media() -> Element {
                                         }
                                     }
                                 },
-                                "Remove"
+                                "Delete"
                             }
                         }
                     }
@@ -2307,6 +2430,7 @@ pub fn Media() -> Element {
                                                                 let item_mod = item.modified;
                                                                 let item_w = item.width;
                                                                 let item_h = item.height;
+                                                                let item_path = item.path.clone();
                                                                 let thumb_url = format!("/api/media/local-thumb/{}", item.id);
                                                                 rsx! {
                                                                     button {
@@ -2325,7 +2449,7 @@ pub fn Media() -> Element {
                                                                                 height: item_h,
                                                                                 dpi: None,
                                                                                 bit_depth: None,
-                                                                                path: None,
+                                                                                path: item_path.clone(),
                                                                             }));
                                                                         },
                                                                         div { class: "lf-audio-card-art",
@@ -2443,6 +2567,7 @@ pub fn Media() -> Element {
                                                                             let item_mod = item.modified;
                                                                             let item_w = item.width;
                                                                             let item_h = item.height;
+                                                                            let item_path_g = item.path.clone();
                                                                             let dur_txt = item.duration.map(format_duration);
                                                                             let is_aud = item.category.eq_ignore_ascii_case("audio");
                                                                             let is_img = item.category.eq_ignore_ascii_case("image")
@@ -2495,7 +2620,7 @@ pub fn Media() -> Element {
                                                                                             height: item_h,
                                                                                             dpi: None,
                                                                                             bit_depth: None,
-                                                                                            path: None,
+                                                                                            path: item_path_g.clone(),
                                                                                         }));
                                                                                         if !is_aud {
                                                                                             local_browser_open.set(false);
@@ -2573,6 +2698,7 @@ pub fn Media() -> Element {
                                                                 let item_mod = item.modified;
                                                                 let item_w = item.width;
                                                                 let item_h = item.height;
+                                                                let item_path_l = item.path.clone();
                                                                 let size_txt = format_file_size(item.size);
                                                                 let dur_txt = item.duration.map(format_duration);
                                                                 let res_txt = match (item.width, item.height) {
@@ -2626,7 +2752,7 @@ pub fn Media() -> Element {
                                                                                 height: item_h,
                                                                                 dpi: None,
                                                                                 bit_depth: None,
-                                                                                path: None,
+                                                                                path: item_path_l.clone(),
                                                                             }));
                                                                             if !is_aud {
                                                                                 local_browser_open.set(false);
@@ -2720,7 +2846,7 @@ pub fn Media() -> Element {
                                             let api_open_gv = api.clone();
                                             rsx! {
                                                 div {
-                                                    class: "gv-overlay",
+                                                    class: if gallery_chrome_visible() { "gv-overlay" } else { "gv-overlay is-immersive" },
                                                     role: "dialog",
                                                     aria_modal: "true",
                                                     ontouchstart: move |e| {
@@ -2789,12 +2915,20 @@ pub fn Media() -> Element {
                                                     // Center Stage (Swipe Right = Next, Left = Prev)
                                                     div {
                                                         class: "gv-stage",
+                                                        onclick: move |_| {
+                                                            let next = !gallery_chrome_visible();
+                                                            gallery_chrome_visible.set(next);
+                                                            if !next {
+                                                                gallery_info_open.set(false);
+                                                            }
+                                                        },
                                                         if v_idx > 0 {
                                                             button {
                                                                 class: "gv-nav-arrow left",
                                                                 r#type: "button",
                                                                 aria_label: "Previous",
-                                                                onclick: move |_| {
+                                                                onclick: move |e| {
+                                                                    e.stop_propagation();
                                                                     gallery_viewer_index.set(Some(v_idx - 1));
                                                                     gallery_info_open.set(false);
                                                                 },
@@ -2824,7 +2958,8 @@ pub fn Media() -> Element {
                                                                 class: "gv-nav-arrow right",
                                                                 r#type: "button",
                                                                 aria_label: "Next",
-                                                                onclick: move |_| {
+                                                                onclick: move |e| {
+                                                                    e.stop_propagation();
                                                                     gallery_viewer_index.set(Some(v_idx + 1));
                                                                     gallery_info_open.set(false);
                                                                 },
@@ -2836,7 +2971,8 @@ pub fn Media() -> Element {
                                                         button {
                                                             class: "gv-lens-pill",
                                                             r#type: "button",
-                                                            onclick: move |_| {
+                                                            onclick: move |e| {
+                                                                e.stop_propagation();
                                                                 let id_json = serde_json::to_string(&cur_id_lens).unwrap_or_else(|_| "\"\"".to_string());
                                                                 spawn(async move {
                                                                     let _ = document::eval(&format!(
@@ -2865,6 +3001,18 @@ pub fn Media() -> Element {
                                                             div { class: "gv-info-row",
                                                                 span { "Date" }
                                                                 span { "{cur_date_label} {cur_time_label}" }
+                                                            }
+                                                            if !cur_open_player.mime.trim().is_empty() {
+                                                                div { class: "gv-info-row",
+                                                                    span { "Format" }
+                                                                    span { "{cur_open_player.mime}" }
+                                                                }
+                                                            }
+                                                            if let Some(ref p) = cur_open_player.path.as_deref().filter(|s| !s.trim().is_empty()) {
+                                                                div { class: "gv-info-row",
+                                                                    span { "Path" }
+                                                                    span { style: "word-break: break-all; text-align: right;", "{p}" }
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -2956,7 +3104,7 @@ pub fn Media() -> Element {
                                                                         height: cur_open_player.height,
                                                                         dpi: None,
                                                                         bit_depth: None,
-                                                                        path: None,
+                                                                        path: cur_open_player.path.clone(),
                                                                     }));
                                                                     gallery_viewer_index.set(None);
                                                                     local_browser_open.set(false);
@@ -2966,18 +3114,24 @@ pub fn Media() -> Element {
                                                             button {
                                                                 class: "gv-pill-btn",
                                                                 r#type: "button",
-                                                                aria_label: "Remove from view",
-                                                                onclick: move |_| {
-                                                                    let mut list = gallery_viewer_items.write();
-                                                                    if let Some(pos) = list.iter().position(|x| x.id == cur_id_del) {
-                                                                        list.remove(pos);
-                                                                        if list.is_empty() {
-                                                                            gallery_viewer_index.set(None);
-                                                                        } else {
-                                                                            gallery_viewer_index.set(Some(pos.min(list.len() - 1)));
-                                                                        }
+                                                                aria_label: "Move to Trash",
+                                                                title: "Move to Trash",
+                                                                onclick: {
+                                                                    let del_path = cur_open_player.path.clone();
+                                                                    let del_name = cur_open_player.name.clone();
+                                                                    let del_kind = match cur_open_player.category.to_ascii_lowercase().as_str() {
+                                                                        "video" => "video",
+                                                                        "audio" => "audio file",
+                                                                        _ => "photo",
+                                                                    }.to_string();
+                                                                    move |_| {
+                                                                        gv_delete_confirm.set(Some((
+                                                                            cur_id_del.clone(),
+                                                                            del_name.clone(),
+                                                                            del_path.clone(),
+                                                                            del_kind.clone(),
+                                                                        )));
                                                                     }
-                                                                    toast.info("Hidden from current gallery view");
                                                                 },
                                                                 Icon { kind: IconKind::Trash, size: 19 }
                                                             }

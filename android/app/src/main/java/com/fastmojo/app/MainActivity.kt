@@ -325,6 +325,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onPause() {
+        super.onPause()
+        // Keep WebView audio/timers running in background while music is actively playing.
+        if (StreamingService.isMediaPlayingNow && ::webView.isInitialized) {
+            webView.resumeTimers()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (StreamingService.isMediaPlayingNow && ::webView.isInitialized) {
+            webView.resumeTimers()
+        }
+    }
+
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
         if (::splashOverlay.isInitialized) {
@@ -1044,6 +1059,9 @@ class MainActivity : AppCompatActivity() {
                         if (res != "\"1\"") {
                             if (webView.canGoBack()) {
                                 webView.goBack()
+                            } else if (StreamingService.isMediaPlayingNow) {
+                                // Exit to home screen without destroying WebView so background audio keeps playing.
+                                moveTaskToBack(true)
                             } else {
                                 isEnabled = false
                                 onBackPressedDispatcher.onBackPressed()

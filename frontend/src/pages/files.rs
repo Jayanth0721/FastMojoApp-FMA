@@ -207,6 +207,7 @@ pub fn Files() -> Element {
     let mut mobile_tools_cat = use_signal(|| "create".to_string());
     let mut address_bar_open = use_signal(|| false);
     let mut mobile_search_open = use_signal(|| false);
+    let mut mobile_sel_more_open = use_signal(|| false);
     let mut ptr_start_y = use_signal(|| Option::<f64>::None);
 
     // ---- cross-page category handoff (global search across all sources: WhatsApp, Chrome, DCIM, etc.) ----
@@ -378,6 +379,53 @@ pub fn Files() -> Element {
     // ---- initial shelf + jobs fetch ----
     let api_boot = api.clone();
     use_effect(move || {
+        let _ = document::eval(
+            r#"(function(){
+                if (window.__fma_fs_lp_bound) return;
+                window.__fma_fs_lp_bound = true;
+                var timer = null, startX = 0, startY = 0, activeRow = null, fired = false, blockNextClick = false;
+                var SEL = '.fs-row, .fs-list-row, .fs-tile';
+                function clear(){ if (timer) { clearTimeout(timer); timer = null; } activeRow = null; }
+                document.addEventListener('pointerdown', function(e){
+                    if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
+                    var row = e.target && e.target.closest ? e.target.closest(SEL) : null;
+                    if (!row) return;
+                    clear();
+                    fired = false;
+                    activeRow = row;
+                    startX = e.clientX;
+                    startY = e.clientY;
+                    timer = setTimeout(function(){
+                        if (!activeRow) return;
+                        fired = true;
+                        blockNextClick = true;
+                        try { if (navigator.vibrate) navigator.vibrate(18); } catch(_){}
+                        var ev = new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true });
+                        ev.__fmaLpSynth = true;
+                        activeRow.dispatchEvent(ev);
+                    }, 420);
+                }, { passive: true });
+                document.addEventListener('pointermove', function(e){
+                    if (!timer) return;
+                    if (Math.abs(e.clientX - startX) > 10 || Math.abs(e.clientY - startY) > 10) clear();
+                }, { passive: true });
+                document.addEventListener('pointerup', function(){ clear(); }, { passive: true });
+                document.addEventListener('pointercancel', function(){ clear(); fired = false; blockNextClick = false; }, { passive: true });
+                document.addEventListener('click', function(e){
+                    if (e.__fmaLpSynth) return;
+                    if (blockNextClick) {
+                        blockNextClick = false;
+                        fired = false;
+                        e.stopPropagation();
+                        e.preventDefault();
+                    }
+                }, true);
+                document.addEventListener('contextmenu', function(e){
+                    var row = e.target && e.target.closest ? e.target.closest(SEL) : null;
+                    if (row && (fired || timer)) e.preventDefault();
+                });
+            })();"#,
+        );
         let api = api_boot.clone();
         spawn(async move {
             if let Ok(shelf) = api.fs_shelf_list().await {
@@ -2627,6 +2675,171 @@ pub fn Files() -> Element {
                         span { class: "fs-status-spacer" }
                         span { class: "fs-status-hint",
                             "Ctrl+T new tab · Ctrl+W close · F3 split · Ctrl+L address · Space Quick Look"
+                        }
+                    }
+
+                    // ---- Mobile frosted floating selection bars (matches Trash & reference design) ----
+                    if active_selected_count > 0 {
+                        div { class: "fs-mob-sel-top",
+                            button {
+                                class: "trash-pill-btn",
+                                r#type: "button",
+                                onclick: move |_| {
+                                    mobile_sel_more_open.set(false);
+                                    let mut st = state.write();
+                                    let t_idx = st.active_tab;
+                                    if let Some(tab) = st.tabs.get_mut(t_idx) {
+                                        let p_idx = tab.active_pane;
+                                        if let Some(pane) = tab.panes.get_mut(p_idx) {
+                                            pane.selected.clear();
+                                        }
+                                    }
+                                },
+                                "Cancel"
+                            }
+                            span { class: "trash-sel-count",
+                                if active_selected_count == 1 {
+                                    "1 selected"
+                                } else {
+                                    "{active_selected_count} selected"
+                                }
+                            }
+                            button {
+                                class: "trash-pill-btn",
+                                r#type: "button",
+                                onclick: move |_| {
+                                    let mut st = state.write();
+                                    let t_idx = st.active_tab;
+                                    if let Some(tab) = st.tabs.get_mut(t_idx) {
+                                        let p_idx = tab.active_pane;
+                                        if let Some(pane) = tab.panes.get_mut(p_idx) {
+                                            let all_selected = !pane.entries.is_empty()
+                                                && pane.selected.len() == pane.entries.len();
+                                            pane.selected.clear();
+                                            if !all_selected {
+                                                for e in &pane.entries {
+                                                    pane.selected.insert(e.path.clone());
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                "Select all"
+                            }
+                        }
+
+                        div { class: "fs-mob-sel-wrap",
+                            if mobile_sel_more_open() {
+                                div {
+                                    class: "fs-mob-sel-more",
+                                    role: "menu",
+                                    onclick: move |e| e.stop_propagation(),
+                                    button {
+                                        class: "lf-popover-item",
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            mobile_sel_more_open.set(false);
+                                            open_rename.call(());
+                                        },
+                                        span { "Rename" }
+                                    }
+                                    button {
+                                        class: "lf-popover-item",
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            mobile_sel_more_open.set(false);
+                                            open_batch_rename.call(());
+                                        },
+                                        span { "Batch Rename" }
+                                    }
+                                    button {
+                                        class: "lf-popover-item",
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            mobile_sel_more_open.set(false);
+                                            toggle_quick_look.call(());
+                                        },
+                                        span { "Quick Look" }
+                                    }
+                                    if has_clipboard {
+                                        div { class: "lf-popover-divider" }
+                                        button {
+                                            class: "lf-popover-item",
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                mobile_sel_more_open.set(false);
+                                                paste_into_active.call(());
+                                            },
+                                            span { "Paste here" }
+                                        }
+                                    }
+                                    if active_path.contains("::") {
+                                        div { class: "lf-popover-divider" }
+                                        button {
+                                            class: "lf-popover-item",
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                mobile_sel_more_open.set(false);
+                                                extract_archive_cb.call(());
+                                            },
+                                            span { "Extract" }
+                                        }
+                                    }
+                                }
+                            }
+                            div { class: "fs-mob-sel-bar",
+                                button {
+                                    class: "trash-float-btn",
+                                    r#type: "button",
+                                    onclick: move |_| {
+                                        mobile_sel_more_open.set(false);
+                                        copy_selected.call(false);
+                                    },
+                                    Icon { kind: IconKind::File, size: 19 }
+                                    span { "Copy" }
+                                }
+                                button {
+                                    class: "trash-float-btn",
+                                    r#type: "button",
+                                    onclick: move |_| {
+                                        mobile_sel_more_open.set(false);
+                                        copy_selected.call(true);
+                                    },
+                                    Icon { kind: IconKind::Scissors, size: 19 }
+                                    span { "Move" }
+                                }
+                                button {
+                                    class: "trash-float-btn",
+                                    r#type: "button",
+                                    onclick: move |_| {
+                                        mobile_sel_more_open.set(false);
+                                        add_to_shelf.call(());
+                                    },
+                                    Icon { kind: IconKind::Archive, size: 19 }
+                                    span { "Shelf" }
+                                }
+                                button {
+                                    class: "trash-float-btn is-danger",
+                                    r#type: "button",
+                                    onclick: move |_| {
+                                        mobile_sel_more_open.set(false);
+                                        delete_selected.call(false);
+                                    },
+                                    Icon { kind: IconKind::Trash, size: 19 }
+                                    span { "Delete" }
+                                }
+                                button {
+                                    class: "trash-float-btn",
+                                    r#type: "button",
+                                    aria_label: "More options",
+                                    onclick: move |e| {
+                                        e.stop_propagation();
+                                        mobile_sel_more_open.set(!mobile_sel_more_open());
+                                    },
+                                    Icon { kind: IconKind::MoreVertical, size: 19 }
+                                    span { "More" }
+                                }
+                            }
                         }
                     }
                 }

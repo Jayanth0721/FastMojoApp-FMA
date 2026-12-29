@@ -960,7 +960,33 @@ fn search_cache(
         return (entries, truncated);
     }
     let truncated = matched.len() > limit;
-    let entries = matched.into_iter().take(limit).cloned().collect();
+    let mut entries: Vec<IndexEntry> = matched.into_iter().take(limit).cloned().collect();
+    if filters.content.is_empty() && !filters.terms.is_empty() && entries.len() < limit {
+        let mut seen: HashSet<String> = entries.iter().map(|e| norm_key(&e.path)).collect();
+        let remaining = limit - entries.len();
+        let mut no_term_filters = filters.clone();
+        no_term_filters.terms.clear();
+        let doc_candidates: Vec<&IndexEntry> = cache
+            .entries
+            .iter()
+            .filter(|e| {
+                !e.is_dir
+                    && (filters.show_hidden || !e.hidden)
+                    && !seen.contains(&norm_key(&e.path))
+                    && root_prefix
+                        .as_ref()
+                        .map(|p| norm_key(&e.path).starts_with(p))
+                        .unwrap_or(true)
+                    && entry_matches(e, &no_term_filters)
+            })
+            .take(CONTENT_MAX_FILES)
+            .collect();
+        for hit in content_filter(doc_candidates, &filters.terms, remaining) {
+            if seen.insert(norm_key(&hit.path)) {
+                entries.push(hit);
+            }
+        }
+    }
     (entries, truncated)
 }
 
@@ -973,8 +999,9 @@ fn live_scan(root: &Path, filters: &Filters, limit: usize) -> (Vec<IndexEntry>, 
         Some(deadline),
     );
     let mut matched: Vec<IndexEntry> = rows
-        .into_iter()
+        .iter()
         .filter(|e| entry_matches(e, filters))
+        .cloned()
         .collect();
     sort_matches(&mut matched);
     if !filters.content.is_empty() {
@@ -983,6 +1010,22 @@ fn live_scan(root: &Path, filters: &Filters, limit: usize) -> (Vec<IndexEntry>, 
     }
     truncated = truncated || matched.len() > limit;
     matched.truncate(limit);
+    if !filters.terms.is_empty() && matched.len() < limit {
+        let mut seen: HashSet<String> = matched.iter().map(|e| norm_key(&e.path)).collect();
+        let remaining = limit - matched.len();
+        let mut no_term_filters = filters.clone();
+        no_term_filters.terms.clear();
+        let doc_candidates: Vec<&IndexEntry> = rows
+            .iter()
+            .filter(|e| !e.is_dir && !seen.contains(&norm_key(&e.path)) && entry_matches(e, &no_term_filters))
+            .take(CONTENT_MAX_FILES)
+            .collect();
+        for hit in content_filter(doc_candidates, &filters.terms, remaining) {
+            if seen.insert(norm_key(&hit.path)) {
+                matched.push(hit);
+            }
+        }
+    }
     (matched, truncated)
 }
 
