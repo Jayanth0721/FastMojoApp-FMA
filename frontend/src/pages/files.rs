@@ -2920,7 +2920,7 @@ pub fn Files() -> Element {
                                     for root in drives.iter() {
                                         {
                                             let rpath = root.path.clone();
-                                            let rname = root.label.clone();
+                                            let rname = root.name.clone();
                                             let is_cur = active_path == rpath;
                                             rsx! {
                                                 button {
@@ -2940,7 +2940,7 @@ pub fn Files() -> Element {
                                     for root in workspace_roots.iter() {
                                         {
                                             let rpath = root.path.clone();
-                                            let rname = root.label.clone();
+                                            let rname = root.name.clone();
                                             let is_cur = active_path == rpath;
                                             rsx! {
                                                 button {
@@ -3065,7 +3065,7 @@ pub fn Files() -> Element {
                                     for root in user_roots.iter() {
                                         {
                                             let rpath = root.path.clone();
-                                            let rname = root.label.clone();
+                                            let rname = root.name.clone();
                                             rsx! {
                                                 button {
                                                     key: "ms-usr-{rpath}",
