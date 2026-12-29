@@ -2843,6 +2843,11 @@ pub fn Media() -> Element {
                                             let cur_share_url = cur_stream.clone();
                                             let cur_share_name = cur_name.clone();
                                             let cur_open_player = cur.clone();
+                                            let cur_del_path = cur.path.clone();
+                                            let cur_del_name = cur.name.clone();
+                                            let cur_del_cat = cur.category.clone();
+                                            let cur_info_mime = cur.mime.clone();
+                                            let cur_info_path = cur.path.clone();
                                             let api_open_gv = api.clone();
                                             rsx! {
                                                 div {
@@ -3002,13 +3007,13 @@ pub fn Media() -> Element {
                                                                 span { "Date" }
                                                                 span { "{cur_date_label} {cur_time_label}" }
                                                             }
-                                                            if !cur_open_player.mime.trim().is_empty() {
+                                                            if !cur_info_mime.trim().is_empty() {
                                                                 div { class: "gv-info-row",
                                                                     span { "Format" }
-                                                                    span { "{cur_open_player.mime}" }
+                                                                    span { "{cur_info_mime}" }
                                                                 }
                                                             }
-                                                            if let Some(ref p) = cur_open_player.path.as_deref().filter(|s| !s.trim().is_empty()) {
+                                                            if let Some(ref p) = cur_info_path.as_deref().filter(|s| !s.trim().is_empty()) {
                                                                 div { class: "gv-info-row",
                                                                     span { "Path" }
                                                                     span { style: "word-break: break-all; text-align: right;", "{p}" }
@@ -3117,9 +3122,9 @@ pub fn Media() -> Element {
                                                                 aria_label: "Move to Trash",
                                                                 title: "Move to Trash",
                                                                 onclick: {
-                                                                    let del_path = cur_open_player.path.clone();
-                                                                    let del_name = cur_open_player.name.clone();
-                                                                    let del_kind = match cur_open_player.category.to_ascii_lowercase().as_str() {
+                                                                    let del_path = cur_del_path.clone();
+                                                                    let del_name = cur_del_name.clone();
+                                                                    let del_kind = match cur_del_cat.to_ascii_lowercase().as_str() {
                                                                         "video" => "video",
                                                                         "audio" => "audio file",
                                                                         _ => "photo",
