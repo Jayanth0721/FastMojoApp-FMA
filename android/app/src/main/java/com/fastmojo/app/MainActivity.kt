@@ -1167,7 +1167,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun printFileOrWebView(rawPath: String, requestedMime: String) {
-        val printManager = getSystemService(Context.PRINT_SERVICE) as? android.print.PrintManager
+        val printManager = getSystemService(android.content.Context.PRINT_SERVICE) as? android.print.PrintManager
         if (printManager == null) {
             Toast.makeText(this, "Print service unavailable", Toast.LENGTH_SHORT).show()
             return
