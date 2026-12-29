@@ -523,19 +523,44 @@ jobs:
       - name: List Final Release Files
         run: ls -lh dist-release
 
+      - name: Build User-Facing Release Notes
+        id: notes
+        env:
+          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, re, textwrap
+          tag = os.environ["TAG_NAME"].strip()
+          changelog = open("CHANGELOG.md", encoding="utf-8").read()
+          m = re.search(rf"^## \[{re.escape(tag)}\]\s*\n(.*?)(?=^## \[|\Z)", changelog, re.M | re.S)
+          whats_new = m.group(1).strip() if m else "- Bug fixes and improvements."
+          tail = textwrap.dedent("""\
+          ---
+
+          ### Downloads
+          - **Windows Installer (recommended):** `FastMojoApp-Setup.exe`
+          - **Windows Portable ZIP:** `FastMojoApp-Windows-x64.zip`
+          - **Windows Beta Installer:** `FastMojoApp-Setup-Rust-Beta.exe`
+          - **Windows Beta Portable ZIP:** `FastMojoApp-Windows-x64-Rust-Beta.zip`
+          - **Android APK:** `FastMojoApp-Android-arm64.apk`
+          - **Android App Bundle:** `FastMojoApp-Android-arm64.aab`
+
+          <details>
+          <summary>Verification & Checksums</summary>
+
+          - Checksums: `SHA256SUMS.txt`
+          - Verify provenance: `gh attestation verify <file> -R Jayanth0721/FastMojoApp-FMA`
+          </details>
+          """)
+          body = f"### What's New\n{whats_new}\n\n{tail}"
+          open("RELEASE_NOTES.md", "w", encoding="utf-8").write(body)
+          PY
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           name: "FastMojoApp ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
-          generate_release_notes: true
-          body: |
-            ### Platform-Wise Downloads
-            - **Windows Installer (recommended):** `FastMojoApp-Setup.exe`
-            - **Windows Rust Core Beta Installer:** `FastMojoApp-Setup-Rust-Beta.exe` *(fast native Rust `core-rs` + `wry` WebView2 shell)*
-            - **Windows Portable ZIP:** `FastMojoApp-Windows-x64.zip`
-            - **Windows Rust Core Beta ZIP:** `FastMojoApp-Windows-x64-Rust-Beta.zip`
-            - **Android APK (`arm64-v8a`):** `FastMojoApp-Android-arm64.apk` *(sideloadable offline APK; signed release when keystore secrets are configured, debug-signed fallback otherwise)*
-            - **Android Play Bundle (when signed):** `FastMojoApp-Android-arm64.aab`
-            - **Integrity & Provenance:** `SHA256SUMS.txt` + GitHub Artifact Attestation (`gh attestation verify <file> -R Jayanth0721/FastMojoApp-FMA`)
+          generate_release_notes: false
+          body_path: RELEASE_NOTES.md
           files: dist-release/*

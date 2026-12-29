@@ -21,6 +21,49 @@ pub fn now_epoch_ms() -> f64 {
     }
 }
 
+fn format_user_release_notes(raw: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("### platform-wise downloads")
+            || lower.starts_with("### downloads")
+            || lower.starts_with("<details>")
+            || lower.starts_with("**full changelog**")
+            || trimmed == "---"
+        {
+            break;
+        }
+        if trimmed.is_empty() {
+            if !lines.is_empty() && !lines.last().is_some_and(|l| l.is_empty()) {
+                lines.push(String::new());
+            }
+            continue;
+        }
+        let stripped = trimmed
+            .trim_start_matches('#')
+            .trim()
+            .replace("**", "")
+            .replace('`', "");
+        if stripped.is_empty() {
+            continue;
+        }
+        if let Some(rest) = stripped.strip_prefix("- ") {
+            lines.push(format!("• {rest}"));
+        } else {
+            lines.push(stripped);
+        }
+    }
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    if lines.is_empty() {
+        "Bug fixes and improvements.".to_string()
+    } else {
+        lines.join("\n")
+    }
+}
+
 pub fn read_local_pref(key: &str) -> Option<String> {
     #[cfg(target_arch = "wasm32")]
     {
@@ -193,10 +236,19 @@ pub fn UpdateModal() -> Element {
                             span { "In-app download failed: {cur_dl.error}" }
                         }
                     }
-                    if !info.release_notes.is_empty() && !is_downloading {
-                        div {
-                            style: "margin-top: 10px; padding: 10px 12px; border-radius: var(--radius-md); border: 1px solid var(--border-subtle); background: rgba(255,255,255,0.03); max-height: 160px; overflow-y: auto; white-space: pre-wrap; font-size: 0.84rem; color: var(--text-secondary); line-height: 1.45;",
-                            "{info.release_notes}"
+                    if !is_downloading {
+                        {
+                            let clean_notes = format_user_release_notes(&info.release_notes);
+                            if !clean_notes.is_empty() {
+                                rsx! {
+                                    div {
+                                        style: "margin-top: 10px; padding: 10px 12px; border-radius: var(--radius-md); border: 1px solid var(--border-subtle); background: rgba(255,255,255,0.03); max-height: 160px; overflow-y: auto; white-space: pre-wrap; font-size: 0.84rem; color: var(--text-secondary); line-height: 1.5;",
+                                        "{clean_notes}"
+                                    }
+                                }
+                            } else {
+                                rsx! {}
+                            }
                         }
                     }
                 }
