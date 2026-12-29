@@ -703,7 +703,7 @@ pub fn Home() -> Element {
                             span { "{format_storage_bytes(audio_bytes())}" }
                         }
                     }
-                    Link { class: "home-storage-tile", to: Route::Convert {},
+                    Link { class: "home-storage-tile", to: Route::Converted {},
                         span { class: "home-storage-tile-icon is-iso",
                             { iso_storage_icon("converted") }
                         }

@@ -298,6 +298,15 @@ pub fn MusicPlayerOverlay() -> Element {
     let track_url_art = track.url.clone();
     let mut cover_url = use_signal(|| Option::<String>::None);
     use_effect(use_reactive((&track_url_art,), move |(u,)| {
+        let _ = document::eval("if(!window.__fma_ac_err){window.__fma_ac_err=1;document.addEventListener('error',function(e){if(e.target&&e.target.classList&&e.target.classList.contains('lf-audio-cover'))e.target.style.display='none';},true);}");
+        let should_play = *state.playing.peek();
+        if should_play {
+            let _ = document::eval("setTimeout(function(){var a=document.getElementById('fma-global-audio');if(a){a.play().catch(function(){});}},60);");
+        }
+        if u.contains("/api/media/local-stream/a_") {
+            cover_url.set(Some(u.replace("/api/media/local-stream/", "/api/media/local-thumb/")));
+            return;
+        }
         cover_url.set(None);
         spawn(async move {
             let js = format!(
@@ -350,6 +359,7 @@ pub fn MusicPlayerOverlay() -> Element {
         // Persistent audio element stays mounted across route changes & minimize/expand transitions.
         audio {
             id: "fma-global-audio",
+            key: "{track.url}",
             src: "{track.url}",
             autoplay: true,
             preload: "auto",
@@ -446,14 +456,23 @@ pub fn MusicPlayerOverlay() -> Element {
                                         class: "music-card-art-bg",
                                         src: "{c}",
                                         alt: "Cover art",
+                                        onerror: move |_| cover_url.set(None),
                                     }
                                 } else {
-                                    div { class: "music-card-art-fallback",
+                                    div {
+                                        class: if is_playing { "music-card-art-fallback is-playing" } else { "music-card-art-fallback is-paused" },
                                         img {
                                             class: "music-card-art-bg",
                                             src: DEFAULT_MUSIC_COVER,
                                             alt: "Music",
                                             style: "width: 100%; height: 100%; object-fit: cover;",
+                                        }
+                                        div { class: "fma-vinyl-spin-ring", aria_hidden: "true" }
+                                        div { class: "fma-floating-notes", aria_hidden: "true",
+                                            span { class: "fma-note n1", "♪" }
+                                            span { class: "fma-note n2", "♫" }
+                                            span { class: "fma-note n3", "♪" }
+                                            span { class: "fma-note n4", "♩" }
                                         }
                                     }
                                 }
@@ -611,6 +630,7 @@ pub fn MusicPlayerOverlay() -> Element {
                     class: "music-island-thumb",
                     src: if let Some(ref c) = *cover_url.read() { c.clone() } else { DEFAULT_MUSIC_COVER.to_string() },
                     alt: "",
+                    onerror: move |_| cover_url.set(None),
                 }
                 div { class: "music-island-meta",
                     div { class: "music-island-title", "{track.name}" }

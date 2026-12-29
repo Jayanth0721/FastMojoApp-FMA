@@ -9846,6 +9846,14 @@ video.player-video::-webkit-media-text-track-container {
     opacity: 0.92;
   }
 
+  .music-card-art:not(.is-fallback) .music-card-art-bg {
+    object-fit: contain;
+    object-position: center 32%;
+    padding: 58px 22px 270px;
+    box-sizing: border-box;
+    opacity: 1;
+  }
+
   .music-card-art.is-fallback .music-card-art-bg {
     opacity: 1;
   }
@@ -18192,12 +18200,20 @@ video.player-video::-webkit-media-text-track-container {
     }
     .fs-explorer .fs-action-row.is-visible {
         display: flex !important;
+        flex: 0 0 auto !important;
+        flex-shrink: 0 !important;
+        align-items: center !important;
+        min-height: 48px !important;
         flex-wrap: nowrap;
         overflow-x: auto;
         gap: 6px;
         -webkit-overflow-scrolling: touch;
         scrollbar-width: none;
         margin-bottom: 6px;
+    }
+    .fs-explorer .fs-action-row.is-visible .fs-action-btn {
+        flex-shrink: 0 !important;
+        min-height: 36px !important;
     }
     .fs-explorer .fs-action-row.is-visible::-webkit-scrollbar {
         display: none;
@@ -18448,6 +18464,14 @@ video.player-video::-webkit-media-text-track-container {
     /* Mobile Convert & PDF Studio overflow + wrapping fixes */
     .convert-workspace,
     .convert-workspace > *,
+    .convert-layout,
+    .convert-grid,
+    .studio-layout,
+    .tool-panel,
+    .history-panel,
+    .history-list,
+    .history-item,
+    .file-drop,
     .pdf-studio-section,
     .studio-mode-bar,
     .queue-panel,
@@ -18455,9 +18479,40 @@ video.player-video::-webkit-media-text-track-container {
     .queue-item-card,
     .dropzone-card,
     .acrobat-shell {
+        width: 100% !important;
         max-width: 100% !important;
         min-width: 0 !important;
         box-sizing: border-box !important;
+    }
+    .convert-layout,
+    .convert-grid,
+    .studio-layout {
+        grid-template-columns: minmax(0, 1fr) !important;
+    }
+    .file-drop {
+        padding: 20px 14px !important;
+        text-align: center !important;
+    }
+    .file-drop strong,
+    .file-drop-subtext {
+        max-width: 100% !important;
+        white-space: normal !important;
+    }
+    .history-info {
+        min-width: 0 !important;
+        flex: 1 1 auto !important;
+    }
+    .history-info > div {
+        min-width: 0 !important;
+        overflow: hidden !important;
+    }
+    .history-name {
+        overflow: hidden !important;
+        text-overflow: ellipsis !important;
+        white-space: nowrap !important;
+    }
+    .history-actions {
+        flex-shrink: 0 !important;
     }
     .convert-workspace {
         overflow-x: hidden !important;
@@ -18500,27 +18555,153 @@ video.player-video::-webkit-media-text-track-container {
 
     /* Radial Conversion Wheel: fit cleanly inside mobile viewport with strong scrim */
     .radial-picker-backdrop {
-        background: rgba(5, 8, 15, 0.78) !important;
-        backdrop-filter: blur(8px) !important;
-        -webkit-backdrop-filter: blur(8px) !important;
+        background: rgba(5, 8, 15, 0.88) !important;
+        backdrop-filter: blur(18px) !important;
+        -webkit-backdrop-filter: blur(18px) !important;
         padding: 16px !important;
     }
     .radial-picker-wheel,
     .radial-picker-stage {
-        width: min(86vw, 310px) !important;
-        height: min(86vw, 310px) !important;
-        max-width: 310px !important;
-        max-height: 310px !important;
+        width: min(86vw, 316px) !important;
+        height: min(86vw, 316px) !important;
+        max-width: 316px !important;
+        max-height: 316px !important;
     }
     .radial-center-hub {
-        width: 104px !important;
-        height: 104px !important;
-        font-size: 0.78rem !important;
+        width: 118px !important;
+        height: 118px !important;
+        padding: 8px !important;
+        gap: 2px !important;
+        line-height: 1.15 !important;
+        font-size: 0.74rem !important;
+    }
+    .radial-center-hub svg {
+        width: 18px !important;
+        height: 18px !important;
+        flex-shrink: 0;
+    }
+    .radial-center-ext,
+    .radial-center-name,
+    .radial-center-hint {
+        line-height: 1.15 !important;
+        flex-shrink: 0;
     }
     .radial-center-name {
-        max-width: 84px !important;
+        max-width: 96px !important;
+        font-size: 0.72rem !important;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+    }
+    .radial-center-hint {
+        font-size: 0.64rem !important;
+    }
+}
+
+/* Blueprint Music Player: spinning vinyl shimmer + floating cartoon notes */
+.music-card-art-fallback {
+    position: relative;
+    overflow: visible;
+}
+
+.fma-vinyl-spin-ring {
+    position: absolute;
+    left: 47.2%;
+    top: 50%;
+    width: 39%;
+    aspect-ratio: 1 / 0.577;
+    transform: translate(-50%, -50%) rotate(0deg);
+    border-radius: 50%;
+    border: 1.5px solid transparent;
+    border-top-color: rgba(56, 189, 248, 0.85);
+    border-right-color: rgba(248, 250, 252, 0.45);
+    pointer-events: none;
+    animation: fma-vinyl-spin 3.2s linear infinite;
+}
+
+@keyframes fma-vinyl-spin {
+    from { transform: translate(-50%, -50%) rotate(0deg); }
+    to { transform: translate(-50%, -50%) rotate(360deg); }
+}
+
+.fma-floating-notes {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    overflow: visible;
+}
+
+.fma-note {
+    position: absolute;
+    color: #38bdf8;
+    font-weight: 700;
+    text-shadow: 0 0 12px rgba(56, 189, 248, 0.65);
+    opacity: 0;
+    user-select: none;
+    will-change: transform, opacity;
+}
+
+.fma-note.n1 {
+    left: 34%;
+    top: 38%;
+    font-size: 1.35rem;
+    animation: fma-note-rise-a 3.4s ease-out infinite;
+}
+
+.fma-note.n2 {
+    left: 58%;
+    top: 34%;
+    font-size: 1.6rem;
+    color: #f8fafc;
+    animation: fma-note-rise-b 4.1s ease-out 0.9s infinite;
+}
+
+.fma-note.n3 {
+    left: 45%;
+    top: 30%;
+    font-size: 1.15rem;
+    animation: fma-note-rise-c 3.8s ease-out 1.8s infinite;
+}
+
+.fma-note.n4 {
+    left: 66%;
+    top: 40%;
+    font-size: 1.3rem;
+    color: #7dd3fc;
+    animation: fma-note-rise-b 4.4s ease-out 2.5s infinite;
+}
+
+@keyframes fma-note-rise-a {
+    0% { transform: translate(0, 8px) rotate(-10deg) scale(0.75); opacity: 0; }
+    18% { opacity: 0.95; }
+    80% { opacity: 0.7; }
+    100% { transform: translate(-24px, -78px) rotate(16deg) scale(1.12); opacity: 0; }
+}
+
+@keyframes fma-note-rise-b {
+    0% { transform: translate(0, 6px) rotate(8deg) scale(0.7); opacity: 0; }
+    20% { opacity: 0.95; }
+    82% { opacity: 0.65; }
+    100% { transform: translate(26px, -88px) rotate(-14deg) scale(1.15); opacity: 0; }
+}
+
+@keyframes fma-note-rise-c {
+    0% { transform: translate(0, 10px) rotate(-6deg) scale(0.8); opacity: 0; }
+    22% { opacity: 0.9; }
+    85% { opacity: 0.55; }
+    100% { transform: translate(8px, -96px) rotate(12deg) scale(1.08); opacity: 0; }
+}
+
+.music-card-art-fallback.is-paused .fma-vinyl-spin-ring,
+.music-card-art-fallback.is-paused .fma-note {
+    animation-play-state: paused;
+    opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .fma-vinyl-spin-ring,
+    .fma-note {
+        animation: none !important;
+        opacity: 0 !important;
     }
 }

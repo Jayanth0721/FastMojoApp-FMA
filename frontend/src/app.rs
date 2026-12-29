@@ -10,8 +10,8 @@ use crate::components::update_modal::{
     UPDATE_SKIPPED_VERSION_KEY,
 };
 use crate::pages::{
-    About, Convert, Files, Home, LostAtSeaView, Media, MoviePartyView, NotFound, Roadmap, Settings,
-    TransferView, Tutorial, Vault, WatchStream,
+    About, Convert, Converted, Files, Home, LostAtSeaView, Media, MoviePartyView, NotFound, Roadmap, Settings,
+    TransferView, Trash, Tutorial, Vault, WatchStream,
 };
 
 const APP_CSS: Asset = asset!("/assets/app.css");
@@ -116,6 +116,8 @@ pub enum Route {
     Files {},
     #[route("/convert")]
     Convert {},
+    #[route("/converted")]
+    Converted {},
     #[route("/vault")]
     Vault {},
     #[route("/tutorial")]
@@ -124,6 +126,8 @@ pub enum Route {
     Roadmap {},
     #[route("/about")]
     About {},
+    #[route("/trash")]
+    Trash {},
     #[route("/settings")]
     Settings {},
     #[end_layout]

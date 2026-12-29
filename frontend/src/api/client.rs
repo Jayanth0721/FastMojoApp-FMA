@@ -2539,6 +2539,37 @@ impl ApiClient {
         fs_parse_json(resp).await
     }
 
+    pub async fn fs_trash_list(&self) -> Result<FsTrashResponse, String> {
+        let resp = self
+            .client
+            .get(self.url("/api/fs/trash"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_trash_restore(&self, stored: &str) -> Result<serde_json::Value, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/fs/trash/restore"))
+            .json(&serde_json::json!({ "stored": stored }))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn fs_trash_empty(&self) -> Result<serde_json::Value, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/fs/trash/empty"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
     pub async fn fs_undo(&self) -> Result<FsOpResponse, String> {
         let resp = self
             .client

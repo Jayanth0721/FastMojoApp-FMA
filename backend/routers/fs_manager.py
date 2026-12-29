@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -141,6 +142,78 @@ async def fs_delete(request: Request, payload: DeleteRequest) -> dict[str, Any]:
 def fs_journal(request: Request) -> dict[str, Any]:
     _require_local(request)
     return fs_manager.journal_state()
+
+
+@router.get("/api/fs/trash")
+def fs_trash_list(request: Request) -> dict[str, Any]:
+    _require_local(request)
+    trash_dir = fs_manager._internal_trash_dir()
+    items: list[dict[str, Any]] = []
+    total_bytes = 0
+    if trash_dir.exists():
+        for p in trash_dir.iterdir():
+            try:
+                st = p.stat()
+                is_dir = p.is_dir()
+                size = st.st_size if not is_dir else 0
+                raw_name = p.name
+                display_name = raw_name.split("__", 1)[1] if "__" in raw_name else raw_name
+                total_bytes += size
+                items.append({
+                    "stored": str(p),
+                    "name": display_name,
+                    "original_path": "",
+                    "size": size,
+                    "modified_ms": int(st.st_mtime * 1000),
+                    "is_dir": is_dir,
+                })
+            except OSError:
+                continue
+    items.sort(key=lambda x: x["modified_ms"], reverse=True)
+    return {"items": items, "total_bytes": total_bytes}
+
+
+class TrashRestoreRequest(BaseModel):
+    stored: str
+
+
+@router.post("/api/fs/trash/restore")
+def fs_trash_restore(request: Request, payload: TrashRestoreRequest) -> dict[str, Any]:
+    _require_local(request)
+    stored_raw = payload.stored.strip()
+    if not stored_raw:
+        raise HTTPException(status_code=400, detail="Missing stored path")
+    trash_dir = fs_manager._internal_trash_dir().resolve()
+    stored = Path(stored_raw).resolve()
+    if not stored.exists() or trash_dir not in stored.parents:
+        raise HTTPException(status_code=404, detail="Trash item not found")
+    name = stored.name.split("__", 1)[1] if "__" in stored.name else stored.name
+    dest = Path.home() / "Downloads" / name
+    if dest.exists():
+        dest = Path.home() / "Downloads" / f"restored_{name}"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    import shutil
+    shutil.move(str(stored), str(dest))
+    return {"ok": True, "restored_to": str(dest)}
+
+
+@router.post("/api/fs/trash/empty")
+def fs_trash_empty(request: Request) -> dict[str, Any]:
+    _require_local(request)
+    import shutil
+    trash_dir = fs_manager._internal_trash_dir()
+    removed = 0
+    if trash_dir.exists():
+        for p in list(trash_dir.iterdir()):
+            try:
+                if p.is_dir():
+                    shutil.rmtree(p)
+                else:
+                    p.unlink()
+                removed += 1
+            except OSError:
+                continue
+    return {"ok": True, "removed": removed}
 
 
 @router.post("/api/fs/undo")

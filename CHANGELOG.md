@@ -2,6 +2,15 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.39]
+- **Feature — Trash / Recycle Bin:** Added a dedicated **Trash** page (linked from File Manager `⋮ → Create & Organize` and `Ctrl+K`) to view deleted items, restore individual files, or empty trash on both Android and Windows.
+- **Feature — Dedicated Converted Files Page:** Home's **Converted** tile now opens its own full-screen **Converted Files** page with search, item count, total size, **ZIP All**, tap-to-preview, download, and delete.
+- **Feature — Animated Blueprint Music Player:** Default blueprint vinyl now spins smoothly with cartoon music notes (`♪`, `♫`, `♩`) floating upward while a song plays (pauses automatically when paused).
+- **Bug Fix — Real Album Covers Only:** Songs without embedded artwork no longer show random photos from the same folder; songs with embedded covers now display their real artwork cleanly inside the Music Player and mini-player (no over-zooming/cropping).
+- **Bug Fix — Music Player Previous / Next:** Switching tracks via Previous or Next now cleanly reloads and immediately plays the selected song.
+- **Improvement — Conversion History Tap-to-Preview:** Tapping any converted output opens it directly in a full-screen preview (images, video, audio, or download card).
+- **Bug Fix — Mobile UI Polish:** Fixed File Manager action bar squishing on large folders, un-clipped the radial conversion wheel center label with stronger background blur, and eliminated mobile Dropzone & History row right-edge overflows.
+
 ## [v0.9.38]
 - **Feature — Default Blueprint Music Cover Art:** Songs without embedded album artwork now display a crisp blueprint vinyl turntable illustration across Gallery, Media Library, full Music Player, and the mini-player bar.
 - **Feature — Real DOCX Page Breaks in Print Layout:** Word documents now split into separate white pages using real page breaks, section breaks, and Word's saved page endings with `Page X / Y` indicators.

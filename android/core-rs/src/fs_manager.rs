@@ -1696,6 +1696,174 @@ pub async fn fs_journal() -> Response {
     Json(journal_public()).into_response()
 }
 
+/// `GET /api/fs/trash`
+pub async fn fs_trash_list(State(state): State<AppState>) -> Response {
+    match tokio::task::spawn_blocking(move || list_trash_sync(&state)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err((st, msg))) => json_error(st, &msg),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Filesystem worker failed"),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FsTrashRestoreReq {
+    pub stored: String,
+}
+
+/// `POST /api/fs/trash/restore`
+pub async fn fs_trash_restore(
+    State(state): State<AppState>,
+    Json(req): Json<FsTrashRestoreReq>,
+) -> Response {
+    match tokio::task::spawn_blocking(move || restore_trash_one_sync(&state, &req.stored)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err((st, msg))) => json_error(st, &msg),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Filesystem worker failed"),
+    }
+}
+
+/// `POST /api/fs/trash/empty`
+pub async fn fs_trash_empty(State(state): State<AppState>) -> Response {
+    match tokio::task::spawn_blocking(move || empty_trash_sync(&state)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err((st, msg))) => json_error(st, &msg),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Filesystem worker failed"),
+    }
+}
+
+fn list_trash_sync(state: &AppState) -> Result<Value, (StatusCode, String)> {
+    let dir = trash_dir(state)?;
+    let mut orig_map: HashMap<String, String> = HashMap::new();
+    {
+        let guard = journal().lock().unwrap_or_else(|e| e.into_inner());
+        for op in guard.undo.iter().chain(guard.redo.iter()) {
+            for ti in op.items.iter().chain(op.undo_trash.iter()) {
+                orig_map.insert(ti.stored.clone(), ti.path.clone());
+            }
+        }
+    }
+    let mut items: Vec<Value> = Vec::new();
+    let mut total_bytes: u64 = 0;
+    if let Ok(rd) = fs::read_dir(&dir) {
+        for ent in rd.flatten() {
+            let path = ent.path();
+            let stored = path.to_string_lossy().to_string();
+            let meta = ent.metadata().ok();
+            let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+            let size = if is_dir {
+                folder_stats(&path, true).1
+            } else {
+                meta.as_ref().map(|m| m.len()).unwrap_or(0)
+            };
+            let modified_ms = meta
+                .as_ref()
+                .map(|m| ms_from_time(m.modified()))
+                .unwrap_or(0);
+            let raw_name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let original_path = orig_map.get(&stored).cloned().unwrap_or_default();
+            let display_name = if !original_path.is_empty() {
+                Path::new(&original_path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| raw_name.clone())
+            } else if let Some((_, rest)) = raw_name.split_once("__") {
+                rest.to_string()
+            } else if let Some((prefix, rest)) = raw_name.split_once('_') {
+                if prefix.bytes().all(|b| b.is_ascii_digit()) {
+                    rest.to_string()
+                } else {
+                    raw_name.clone()
+                }
+            } else {
+                raw_name.clone()
+            };
+            total_bytes = total_bytes.saturating_add(size);
+            items.push(json!({
+                "stored": stored,
+                "name": display_name,
+                "original_path": original_path,
+                "size": size,
+                "modified_ms": modified_ms,
+                "is_dir": is_dir,
+            }));
+        }
+    }
+    items.sort_by(|a, b| {
+        b["modified_ms"].as_u64().unwrap_or(0).cmp(&a["modified_ms"].as_u64().unwrap_or(0))
+    });
+    Ok(json!({ "items": items, "total_bytes": total_bytes }))
+}
+
+fn restore_trash_one_sync(state: &AppState, stored_raw: &str) -> Result<Value, (StatusCode, String)> {
+    let dir = trash_dir(state)?;
+    let stored = PathBuf::from(stored_raw);
+    if !stored.exists() {
+        return Err((StatusCode::NOT_FOUND, "Trash item not found".to_string()));
+    }
+    let canon_dir = fs::canonicalize(&dir).unwrap_or(dir);
+    let canon_item = fs::canonicalize(&stored).unwrap_or_else(|_| stored.clone());
+    if !canon_item.starts_with(&canon_dir) {
+        return Err((StatusCode::FORBIDDEN, "Invalid trash path".to_string()));
+    }
+    let mut orig_path: Option<String> = None;
+    {
+        let guard = journal().lock().unwrap_or_else(|e| e.into_inner());
+        for op in guard.undo.iter().chain(guard.redo.iter()) {
+            for ti in op.items.iter().chain(op.undo_trash.iter()) {
+                if ti.stored == stored_raw {
+                    orig_path = Some(ti.path.clone());
+                    break;
+                }
+            }
+            if orig_path.is_some() {
+                break;
+            }
+        }
+    }
+    let target = if let Some(op) = orig_path {
+        PathBuf::from(op)
+    } else {
+        let raw_name = stored
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let clean_name = raw_name
+            .split_once("__")
+            .map(|(_, r)| r.to_string())
+            .unwrap_or(raw_name);
+        let fallback_dir = home_dir().unwrap_or_else(|| PathBuf::from("/storage/emulated/0"));
+        fallback_dir.join(clean_name)
+    };
+    let ti = TrashItem {
+        path: target.to_string_lossy().to_string(),
+        stored: stored.to_string_lossy().to_string(),
+    };
+    restore_trash(&[ti])?;
+    Ok(json!({ "ok": true, "restored_to": target.to_string_lossy().to_string() }))
+}
+
+fn empty_trash_sync(state: &AppState) -> Result<Value, (StatusCode, String)> {
+    let dir = trash_dir(state)?;
+    let mut removed: u64 = 0;
+    if let Ok(rd) = fs::read_dir(&dir) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            let res = if p.is_dir() {
+                fs::remove_dir_all(&p)
+            } else {
+                fs::remove_file(&p)
+            };
+            if res.is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    Ok(json!({ "ok": true, "removed": removed }))
+}
+
 /// `POST /api/fs/undo`
 pub async fn fs_undo(State(state): State<AppState>) -> Response {
     match tokio::task::spawn_blocking(move || undo_last_sync(&state)).await {

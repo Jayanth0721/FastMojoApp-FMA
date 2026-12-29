@@ -1359,6 +1359,30 @@ pub struct FsStatResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsTrashItem {
+    #[serde(default)]
+    pub stored: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub original_path: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub modified_ms: u64,
+    #[serde(default)]
+    pub is_dir: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FsTrashResponse {
+    #[serde(default)]
+    pub items: Vec<FsTrashItem>,
+    #[serde(default)]
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct FsJournalInfo {
     #[serde(default)]
     pub can_undo: bool,

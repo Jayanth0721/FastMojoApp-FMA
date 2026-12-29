@@ -590,17 +590,8 @@ object LocalMediaBridge {
             if (embedded != null && embedded.isNotEmpty()) {
                 return embedded
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val artBitmap: Bitmap = runCatching {
-                    ctx.contentResolver.loadThumbnail(uri, Size(320, 320), null)
-                }.getOrNull() ?: return ByteArray(0)
-                return runCatching {
-                    val out = ByteArrayOutputStream()
-                    artBitmap.compress(Bitmap.CompressFormat.JPEG, 78, out)
-                    artBitmap.recycle()
-                    out.toByteArray()
-                }.getOrDefault(ByteArray(0))
-            }
+            // Only return real embedded artwork for audio — never fall back to
+            // MediaStore.loadThumbnail(), which grabs random images from the same folder.
             return ByteArray(0)
         }
         val bitmap: Bitmap = runCatching {

@@ -541,6 +541,7 @@ pub fn Convert() -> Element {
     let mut radial_auto_convert = use_signal(|| true);
     let mut is_batch_converting = use_signal(|| false);
     let mut history = use_signal(Vec::<ConvertedFile>::new);
+    let mut history_preview = use_signal(|| Option::<(String, String, u64)>::None);
 
     let api_init = api.clone();
     use_effect(move || {
@@ -1360,7 +1361,20 @@ pub fn Convert() -> Element {
                                     let cat_icon = get_file_category_icon(&fname);
                                     rsx! {
                                         div { key: "{fname}", class: "history-item",
-                                            div { class: "history-info",
+                                            div {
+                                                class: "history-info",
+                                                style: "cursor: pointer;",
+                                                role: "button",
+                                                tabindex: "0",
+                                                title: "Tap to preview",
+                                                onclick: {
+                                                    let pf_name = fname.clone();
+                                                    let pf_url = dl_url.clone();
+                                                    let pf_size = item.size;
+                                                    move |_| {
+                                                        history_preview.set(Some((pf_name.clone(), pf_url.clone(), pf_size)));
+                                                    }
+                                                },
                                                 Icon { kind: cat_icon, size: 16 }
                                                 div {
                                                     div { class: "history-name", title: "{fname}", "{fname}" }
@@ -1609,6 +1623,77 @@ pub fn Convert() -> Element {
                     }
                 } else {
                     rsx! {}
+                }
+            }
+
+            if let Some((pv_name, pv_url, pv_size)) = history_preview() {
+                {
+                    let ext = pv_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+                    let is_img = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "ico" | "avif" | "heic");
+                    let is_vid = matches!(ext.as_str(), "mp4" | "webm" | "mkv" | "mov" | "avi" | "m4v");
+                    let is_aud = matches!(ext.as_str(), "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac");
+                    let pv_sz = format_size(pv_size);
+                    rsx! {
+                        div {
+                            class: "modal-backdrop gdoc-backdrop is-fullscreen",
+                            role: "dialog",
+                            aria_modal: "true",
+                            onclick: move |_| history_preview.set(None),
+                            div {
+                                class: "gdoc-shell is-fullscreen",
+                                onclick: move |e| e.stop_propagation(),
+                                div { class: "gdoc-topbar",
+                                    button {
+                                        class: "gdoc-icon-btn",
+                                        r#type: "button",
+                                        aria_label: "Close preview",
+                                        onclick: move |_| history_preview.set(None),
+                                        Icon { kind: IconKind::ChevronLeft, size: 22 }
+                                    }
+                                    div { class: "gdoc-title-wrap",
+                                        div { class: "gdoc-title", "{pv_name}" }
+                                        div { class: "gdoc-subtitle", "{pv_sz}" }
+                                    }
+                                    a {
+                                        class: "gdoc-icon-btn",
+                                        href: "{pv_url}",
+                                        download: "{pv_name}",
+                                        title: "Download",
+                                        Icon { kind: IconKind::Download, size: 20 }
+                                    }
+                                }
+                                div { class: "gdoc-body",
+                                    if is_img {
+                                        div { class: "fs-quicklook-media is-full-photo",
+                                            img { class: "fs-quicklook-image", src: "{pv_url}", alt: "{pv_name}" }
+                                        }
+                                    } else if is_vid {
+                                        div { class: "fs-quicklook-media is-full-photo",
+                                            video { class: "fs-quicklook-video", src: "{pv_url}", controls: true, autoplay: true, playsinline: true, style: "max-width:100%;max-height:100%;" }
+                                        }
+                                    } else if is_aud {
+                                        div { class: "fs-quicklook-media is-full-photo", style: "flex-direction:column;gap:18px;padding:24px;",
+                                            Icon { kind: IconKind::Music, size: 48 }
+                                            p { style: "color:#f1f5f9;font-weight:600;text-align:center;word-break:break-word;", "{pv_name}" }
+                                            audio { src: "{pv_url}", controls: true, autoplay: true, style: "width:min(360px,92%);" }
+                                        }
+                                    } else {
+                                        div { class: "fs-quicklook-media is-full-photo", style: "flex-direction:column;gap:14px;padding:24px;",
+                                            Icon { kind: IconKind::File, size: 48 }
+                                            p { style: "color:#e2e8f0;font-weight:600;text-align:center;word-break:break-word;", "{pv_name}" }
+                                            a {
+                                                class: "btn-primary",
+                                                href: "{pv_url}",
+                                                download: "{pv_name}",
+                                                Icon { kind: IconKind::Download, size: 16 }
+                                                span { "Download / Open" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -2969,6 +2969,13 @@ pub fn Files() -> Element {
                                         Icon { kind: IconKind::ChevronRight, size: 15 }
                                         span { "Redo" }
                                     }
+                                    Link {
+                                        class: "fs-ms-item",
+                                        to: crate::app::Route::Trash {},
+                                        onclick: move |_| mobile_tools_open.set(false),
+                                        Icon { kind: IconKind::Trash, size: 15 }
+                                        span { "Trash / Recycle Bin" }
+                                    }
                                 }
                             }
                         }
