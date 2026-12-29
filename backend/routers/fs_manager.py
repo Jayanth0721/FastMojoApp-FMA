@@ -274,10 +274,66 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                                 kind = "heading"
                         elif lt == "numPr":
                             kind = "list"
-                    txt = "".join(el.text or "" for el in child.iter() if local(el.tag) == "t").strip()
+                    runs: list[dict[str, Any]] = []
+                    txt_parts: list[str] = []
+                    for r_el in child:
+                        if local(r_el.tag) != "r":
+                            continue
+                        r_font = ""
+                        r_size = 0.0
+                        r_color = ""
+                        r_bold = False
+                        r_italic = False
+                        r_under = False
+                        r_parts: list[str] = []
+                        for rsub in r_el.iter():
+                            rlt = local(rsub.tag)
+                            if rlt == "rFonts":
+                                f = next((v for k, v in rsub.attrib.items() if local(k) in ("ascii", "hAnsi")), "")
+                                if f:
+                                    r_font = f
+                            elif rlt == "sz":
+                                val = next((v for k, v in rsub.attrib.items() if local(k) == "val"), "")
+                                try:
+                                    if val:
+                                        r_size = (float(val) / 2.0) * (96.0 / 72.0)
+                                except Exception:
+                                    pass
+                            elif rlt == "color":
+                                val = next((v for k, v in rsub.attrib.items() if local(k) == "val"), "").strip().lstrip("#")
+                                if len(val) == 6:
+                                    r_color = f"#{val}"
+                            elif rlt == "b":
+                                val = next((v for k, v in rsub.attrib.items() if local(k) == "val"), "1")
+                                r_bold = val != "0"
+                            elif rlt == "i":
+                                val = next((v for k, v in rsub.attrib.items() if local(k) == "val"), "1")
+                                r_italic = val != "0"
+                            elif rlt == "u":
+                                val = next((v for k, v in rsub.attrib.items() if local(k) == "val"), "single")
+                                r_under = val != "none"
+                            elif rlt == "t" and rsub.text:
+                                r_parts.append(rsub.text)
+                            elif rlt == "tab":
+                                r_parts.append(" ")
+                            elif rlt == "br":
+                                r_parts.append("\n")
+                        r_txt = "".join(r_parts)
+                        if r_txt:
+                            txt_parts.append(r_txt)
+                            runs.append({
+                                "text": r_txt,
+                                "font_family": r_font,
+                                "font_size": r_size,
+                                "color": r_color,
+                                "bold": r_bold,
+                                "italic": r_italic,
+                                "underline": r_under,
+                            })
+                    txt = "".join(txt_parts).strip() or "".join(el.text or "" for el in child.iter() if local(el.tag) == "t").strip()
                     if txt:
                         if len(blocks) < 600:
-                            blocks.append({"kind": kind, "text": txt})
+                            blocks.append({"kind": kind, "text": txt, "runs": runs})
                         else:
                             truncated = True
                 elif tag == "tbl":
@@ -442,8 +498,24 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                     for alias, target in (("tx1", "dk1"), ("bg1", "lt1"), ("tx2", "dk2"), ("bg2", "lt2")):
                         if alias not in theme_colors and target in theme_colors:
                             theme_colors[alias] = theme_colors[target]
+                    fs_el = next((el for el in tr.iter() if local(el.tag) == "fontScheme"), None)
+                    if fs_el is not None:
+                        for scope_tag, key in (("majorFont", "__mj"), ("minorFont", "__mn")):
+                            sc_el = next((el for el in fs_el if local(el.tag) == scope_tag), None)
+                            if sc_el is not None:
+                                lat = next((el for el in sc_el if local(el.tag) == "latin"), None)
+                                if lat is not None and lat.attrib.get("typeface"):
+                                    theme_colors[key] = lat.attrib["typeface"].strip()
                 except Exception:
                     pass
+
+            def resolve_font(raw_tf: str) -> str:
+                tf = (raw_tf or "").strip()
+                if tf in ("+mj-lt", "+mj-ea", "+mj-cs"):
+                    return theme_colors.get("__mj", "")
+                if tf in ("+mn-lt", "+mn-ea", "+mn-cs"):
+                    return theme_colors.get("__mn", "")
+                return tf
 
             def resolve_clr(el: ET.Element) -> str:
                 lt = local(el.tag)
@@ -632,9 +704,15 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                                         shape = sub.attrib["prst"]
                                     elif lt in ("srgbClr", "schemeClr") and not fill:
                                         fill = resolve_clr(sub)
+                            el_font_family = ""
+                            el_runs: list[dict[str, Any]] = []
+                            auto_num = 0
                             for p_el in child.iter():
                                 if local(p_el.tag) != "p":
                                     continue
+                                p_prefix = ""
+                                p_parts: list[str] = []
+                                p_runs: list[dict[str, Any]] = []
                                 for psub in p_el.iter():
                                     plt = local(psub.tag)
                                     if plt == "pPr":
@@ -643,6 +721,17 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                                             align = "center"
                                         elif al == "r":
                                             align = "right"
+                                    elif plt == "buAutoNum":
+                                        try:
+                                            start = int(psub.attrib.get("startAt") or 1)
+                                        except Exception:
+                                            start = 1
+                                        auto_num = start if auto_num == 0 else auto_num + 1
+                                        p_prefix = f"{auto_num}. "
+                                    elif plt == "buChar":
+                                        ch = (psub.attrib.get("char") or "").strip()
+                                        if ch:
+                                            p_prefix = f"{ch} "
                                     elif plt == "rPr":
                                         if font_size == 0.0 and psub.attrib.get("sz"):
                                             try:
@@ -657,23 +746,84 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                                                 if c_hex:
                                                     color = c_hex
                                                     break
-                                txt = "".join(t.text or "" for t in p_el.iter() if local(t.tag) == "t").strip()
+                                        if not el_font_family:
+                                            lat = next((x for x in psub if local(x.tag) == "latin"), None)
+                                            if lat is not None and lat.attrib.get("typeface"):
+                                                el_font_family = resolve_font(lat.attrib["typeface"])
+                                for r_el in p_el:
+                                    rlt = local(r_el.tag)
+                                    if rlt == "br":
+                                        p_parts.append("\n")
+                                        p_runs.append({"text": "\n", "font_family": "", "font_size": 0.0, "color": "", "bold": False, "italic": False, "underline": False})
+                                        continue
+                                    if rlt != "r":
+                                        continue
+                                    r_font = ""
+                                    r_size = 0.0
+                                    r_color = ""
+                                    r_bold = False
+                                    r_italic = False
+                                    r_under = False
+                                    r_txts: list[str] = []
+                                    for rs in r_el.iter():
+                                        rst = local(rs.tag)
+                                        if rst == "rPr":
+                                            if rs.attrib.get("sz"):
+                                                try:
+                                                    r_size = (float(rs.attrib["sz"]) / 100.0) * (96.0 / 72.0)
+                                                except Exception:
+                                                    pass
+                                            r_bold = rs.attrib.get("b") == "1"
+                                            r_italic = rs.attrib.get("i") == "1"
+                                            u_val = rs.attrib.get("u")
+                                            r_under = bool(u_val and u_val != "none")
+                                            for csub in rs.iter():
+                                                c_hex = resolve_clr(csub)
+                                                if c_hex and not r_color:
+                                                    r_color = c_hex
+                                            lat = next((x for x in rs if local(x.tag) == "latin"), None)
+                                            if lat is not None and lat.attrib.get("typeface"):
+                                                r_font = resolve_font(lat.attrib["typeface"])
+                                        elif rst == "t" and rs.text:
+                                            r_txts.append(rs.text)
+                                    r_txt = "".join(r_txts)
+                                    if r_txt:
+                                        p_parts.append(r_txt)
+                                        p_runs.append({
+                                            "text": r_txt,
+                                            "font_family": r_font,
+                                            "font_size": r_size,
+                                            "color": r_color,
+                                            "bold": r_bold,
+                                            "italic": r_italic,
+                                            "underline": r_under,
+                                        })
+                                txt = ("".join(p_parts)).strip()
                                 if txt:
-                                    lines.append(txt)
-                                    blocks.append({"kind": "heading" if not blocks else "paragraph", "text": txt})
+                                    line_txt = f"{p_prefix}{txt}" if p_prefix else txt
+                                    lines.append(line_txt)
+                                    blocks.append({"kind": "heading" if not blocks else "paragraph", "text": line_txt})
+                                    if el_runs:
+                                        el_runs.append({"text": "\n", "font_family": "", "font_size": 0.0, "color": "", "bold": False, "italic": False, "underline": False})
+                                    if p_prefix:
+                                        el_runs.append({"text": p_prefix, "font_family": el_font_family, "font_size": font_size, "color": color, "bold": bold, "italic": False, "underline": False})
+                                    el_runs.extend(p_runs)
                             if w > 1.0 and h > 1.0:
                                 joined = "\n".join(lines)
                                 if joined:
                                     elements.append({
                                         "kind": "text", "x": x, "y": y, "w": w, "h": h,
                                         "text": joined, "fill": fill, "color": color,
-                                        "font_size": font_size, "bold": bold, "align": align, "src": "", "shape": shape,
+                                        "font_size": font_size, "font_family": el_font_family,
+                                        "bold": bold, "align": align, "src": "", "shape": shape,
+                                        "runs": el_runs,
                                     })
                                 elif fill:
                                     elements.append({
                                         "kind": "rect", "x": x, "y": y, "w": w, "h": h,
                                         "text": "", "fill": fill, "color": "",
-                                        "font_size": 0.0, "bold": False, "align": "left", "src": "", "shape": shape,
+                                        "font_size": 0.0, "font_family": "", "bold": False,
+                                        "align": "left", "src": "", "shape": shape, "runs": [],
                                     })
                         elif tag == "pic":
                             x = y = w = h = 0.0

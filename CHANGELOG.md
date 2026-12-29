@@ -2,6 +2,13 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.36]
+- **Feature — Live Folder Sizes:** Folders now calculate and display their real size in the background without slowing down browsing.
+- **Improvement — Cleaner Mobile File Manager:** Shows a clean 2-column **Name + Size** view on phones.
+- **Improvement — Mobile Tools Bottom Sheet:** Tapping **`⋮`** in File Manager now opens a clean slide-up menu with 4 collapsible categories (**Create & Organize**, **Storage & Path**, **View & Options**, **Quick Folders & Tabs**) instead of expanding all toolbars.
+- **Feature — Original Fonts & Rich Text in PPTX & DOCX:** Presentations and Word documents now preserve original fonts, mixed sizes, colors, bold, italic, and underline within the same box or paragraph (both Android and Windows).
+- **Bug Fix — PPTX Slide Preview:** Moved the slide number badge from top-right to bottom-left so it no longer covers logos, restored numbered & bulleted lists, fixed missing line breaks, and tightened line spacing to prevent text clipping.
+
 ## [v0.9.35]
 - **Natural Sorting**: Added `natural_cmp` (`ep1, ep2, ep10`) across Media folders/items (`media_helpers.rs`), File Manager backend (`fs_manager.rs`), and Documents name sort (`files.rs`).
 - **Storage Analyzer ("Largest Files")**: Added **Top 15 Largest Files (`> 10 MB`)** inside the Home **Storage → Manage >** modal (`home.rs`) with size pill, path, and one-tap jump to File Manager.

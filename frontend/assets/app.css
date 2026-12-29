@@ -14132,16 +14132,19 @@ video.player-video::-webkit-media-text-track-container {
 
   .fs-details-head,
   .fs-row {
-    grid-template-columns: minmax(130px, 1fr) 78px 118px;
+    grid-template-columns: minmax(0, 1fr) 84px !important;
   }
 
+  .fs-details-head > .fs-col-head:nth-child(3),
+  .fs-details-head > .fs-col-head:nth-child(4),
+  .fs-col-type,
   .fs-col-modified,
   .fs-list-modified {
     display: none !important;
   }
 
   .fs-list-row {
-    grid-template-columns: minmax(130px, 1fr) 78px;
+    grid-template-columns: minmax(0, 1fr) 84px !important;
   }
   .fs-filter-chips { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; padding-bottom: 2px; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
   .fs-filter-chips::-webkit-scrollbar { display: none; }
@@ -17768,8 +17771,8 @@ video.player-video::-webkit-media-text-track-container {
     justify-content: flex-start;
     white-space: pre-wrap;
     word-break: break-word;
-    line-height: 1.24;
-    padding: 2px 4px;
+    line-height: 1.14;
+    padding: 0 2px;
     color: #111827;
 }
 
@@ -17780,8 +17783,8 @@ video.player-video::-webkit-media-text-track-container {
 
 .gdoc-slide-canvas-badge {
     position: absolute;
-    top: 8px;
-    right: 10px;
+    bottom: 8px;
+    left: 10px;
     z-index: 4;
     padding: 2px 7px;
     border-radius: 999px;
@@ -18108,18 +18111,133 @@ video.player-video::-webkit-media-text-track-container {
         color: var(--primary);
     }
 
-    /* Collapse circled toolbars when ⋮ is closed -> folder list fills ~85% of screen */
-    .fs-explorer:not(.is-mobile-tools-open) .fs-tabs-bar,
-    .fs-explorer:not(.is-mobile-tools-open) .fs-title-actions,
-    .fs-explorer:not(.is-mobile-tools-open) .fs-sidebar,
-    .fs-explorer:not(.is-mobile-tools-open) .fs-search-row,
-    .fs-explorer:not(.is-mobile-tools-open) .fs-action-row,
-    .fs-explorer:not(.is-mobile-tools-open) .fs-nav-row,
-    .fs-explorer:not(.is-mobile-tools-open) .fs-address-row,
-    .fs-explorer:not(.is-mobile-tools-open) .fs-view-bar,
-    .fs-explorer:not(.is-mobile-tools-open) .fs-view-toggle,
-    .fs-explorer:not(.is-mobile-tools-open) .fs-hidden-toggle {
+    /* Always keep stacked desktop toolbars hidden on mobile; ⋮ opens a clean Bottom Sheet instead */
+    .fs-explorer .fs-tabs-bar,
+    .fs-explorer .fs-title-actions,
+    .fs-explorer .fs-sidebar,
+    .fs-explorer .fs-search-row,
+    .fs-explorer .fs-action-row,
+    .fs-explorer .fs-nav-row,
+    .fs-explorer:not(.is-address-open) .fs-address-row,
+    .fs-explorer .fs-view-bar,
+    .fs-explorer .fs-view-toggle,
+    .fs-explorer .fs-hidden-toggle {
         display: none !important;
+    }
+
+    /* Mobile File Manager ⋮ Bottom Sheet */
+    .fs-mobile-sheet-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 900;
+        background: rgba(0, 0, 0, 0.56);
+        backdrop-filter: blur(4px);
+        -webkit-backdrop-filter: blur(4px);
+        display: flex;
+        align-items: flex-end;
+        justify-content: center;
+    }
+
+    .fs-mobile-sheet {
+        width: 100%;
+        max-height: 78dvh;
+        overflow-y: auto;
+        background: var(--bg-surface-elevated);
+        border-top: 1px solid var(--border-strong);
+        border-radius: 18px 18px 0 0;
+        padding: 10px 16px calc(20px + env(safe-area-inset-bottom, 0px));
+        box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.45);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        animation: fs-sheet-up 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    @keyframes fs-sheet-up {
+        from { transform: translateY(32px); opacity: 0.6; }
+        to { transform: translateY(0); opacity: 1; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .fs-mobile-sheet { animation: none; }
+    }
+
+    .fs-ms-handle {
+        width: 36px;
+        height: 4px;
+        border-radius: 999px;
+        background: var(--border-strong);
+        margin: 0 auto 4px;
+        flex-shrink: 0;
+    }
+
+    .fs-ms-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 2px 4px 8px;
+        border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .fs-ms-cat {
+        border: 1px solid var(--border-subtle);
+        border-radius: 12px;
+        background: rgba(255, 255, 255, 0.02);
+        overflow: hidden;
+    }
+
+    .fs-ms-cat-btn {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 13px 14px;
+        background: transparent;
+        border: none;
+        color: var(--text-primary);
+        font-size: 0.94rem;
+        font-weight: 600;
+        cursor: pointer;
+    }
+
+    .fs-ms-cat-label {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+    }
+
+    .fs-ms-sub {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        padding: 0 8px 8px;
+        border-top: 1px solid var(--border-subtle);
+    }
+
+    .fs-ms-item {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 11px 12px;
+        border-radius: 8px;
+        border: none;
+        background: transparent;
+        color: var(--text-secondary);
+        font-size: 0.9rem;
+        text-align: left;
+        cursor: pointer;
+    }
+
+    .fs-ms-item.active {
+        background: var(--primary-light);
+        color: var(--primary);
+        font-weight: 600;
+    }
+
+    .fs-ms-item:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
     }
 
     /* Make the folder/file list noticeably larger & easier to tap on mobile */

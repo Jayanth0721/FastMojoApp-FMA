@@ -383,6 +383,8 @@ pub struct ExplorerState {
     pub index_status: Option<FsIndexStatus>,
     pub index_busy: bool,
     pub index_error: Option<String>,
+    pub folder_sizes: HashMap<String, u64>,
+    pub folder_sizes_gen: u64,
 }
 
 impl Default for ExplorerState {
@@ -414,6 +416,8 @@ impl Default for ExplorerState {
             index_status: None,
             index_busy: false,
             index_error: None,
+            folder_sizes: HashMap::new(),
+            folder_sizes_gen: 0,
         }
     }
 }
@@ -1159,6 +1163,7 @@ pub fn load_pane(
         return;
     }
     let api_miller = api.clone();
+    let api_sizes = api.clone();
     spawn(async move {
         let result = api
             .fs_list(
@@ -1176,6 +1181,8 @@ pub fn load_pane(
             Some(api.fs_journal().await)
         };
         let mut load_miller = false;
+        let mut size_dirs: Vec<String> = Vec::new();
+        let mut size_gen: u64 = 0;
         {
             let mut st = state.write();
             let Some(pane) = st.find_pane_mut(pane_id) else {
@@ -1205,6 +1212,13 @@ pub fn load_pane(
                         if pane.view_mode == ViewMode::Columns {
                             load_miller = true;
                         }
+                        size_dirs = pane
+                            .entries
+                            .iter()
+                            .filter(|e| e.is_dir && !e.path.contains("::"))
+                            .take(30)
+                            .map(|e| e.path.clone())
+                            .collect();
                     }
                     pane.total = res.total;
                     pane.next_cursor = res.next_cursor;
@@ -1224,11 +1238,61 @@ pub fn load_pane(
                     }
                 }
             }
+            if !size_dirs.is_empty() {
+                st.folder_sizes_gen = st.folder_sizes_gen.wrapping_add(1);
+                size_gen = st.folder_sizes_gen;
+                size_dirs.retain(|p| !st.folder_sizes.contains_key(p));
+            }
         }
         if load_miller {
             load_miller_columns(state, api_miller, pane_id);
         }
+        if !size_dirs.is_empty() {
+            spawn_folder_sizes(state, api_sizes, size_dirs, size_gen);
+        }
     });
+}
+
+fn spawn_folder_sizes(
+    mut state: Signal<ExplorerState>,
+    api: ApiClient,
+    dirs: Vec<String>,
+    gen: u64,
+) {
+    spawn(async move {
+        for dir in dirs {
+            if state.read().folder_sizes_gen != gen {
+                return;
+            }
+            if let Ok(stat) = api.fs_stat(&dir, true).await {
+                if state.read().folder_sizes_gen != gen {
+                    return;
+                }
+                if stat.recursive_size {
+                    let mut st = state.write();
+                    if st.folder_sizes.len() >= 500 {
+                        st.folder_sizes.clear();
+                    }
+                    st.folder_sizes.insert(dir, stat.entry.size);
+                }
+            }
+        }
+    });
+}
+
+fn entry_size_label(
+    entry: &FsEntry,
+    folder_sizes: &HashMap<String, u64>,
+    empty_dir: &str,
+) -> String {
+    if entry.is_dir {
+        folder_sizes
+            .get(&entry.path)
+            .map(|&b| format_bytes(b))
+            .unwrap_or_else(|| empty_dir.to_string())
+    } else {
+        format_bytes(entry.size)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2147,6 +2211,7 @@ pub fn render_pane(
     is_split: bool,
 ) -> Element {
     let pane_id = pane.id;
+    let folder_sizes_snap = state.read().folder_sizes.clone();
     let path_now = pane.path.clone();
     let crumbs = path_breadcrumbs(&path_now);
     let entries_snapshot: Vec<FsEntry> = pane.entries.clone();
@@ -2723,7 +2788,7 @@ pub fn render_pane(
                                         let entry = entries_snapshot[idx].clone();
                                         let cls = row_class(&entry, "fs-row fs-row-static");
                                         let row_style = format!("height: {DETAILS_ROW_H}px; {cols_style}");
-                                        let size_txt = if entry.is_dir { "—".to_string() } else { format_bytes(entry.size) };
+                                        let size_txt = entry_size_label(&entry, &folder_sizes_snap, "—");
                                         let type_txt = type_label(&entry);
                                         let modified_txt = format_modified(entry.modified_ms);
                                         rsx! {
@@ -2764,7 +2829,7 @@ pub fn render_pane(
                                         let entry = entries_snapshot[idx].clone();
                                         let cls = row_class(&entry, "fs-list-row fs-row-static");
                                         let row_style = format!("height: {LIST_ROW_H}px;");
-                                        let size_txt = if entry.is_dir { "—".to_string() } else { format_bytes(entry.size) };
+                                        let size_txt = entry_size_label(&entry, &folder_sizes_snap, "—");
                                         let modified_txt = format_modified(entry.modified_ms);
                                         rsx! {
                                             div {
@@ -2842,7 +2907,7 @@ pub fn render_pane(
                                         "transform: translateY({}px); height: {DETAILS_ROW_H}px; {cols_style}",
                                         idx as f64 * DETAILS_ROW_H
                                     );
-                                    let size_txt = if entry.is_dir { "—".to_string() } else { format_bytes(entry.size) };
+                                    let size_txt = entry_size_label(&entry, &folder_sizes_snap, "—");
                                     let type_txt = type_label(&entry);
                                     let modified_txt = format_modified(entry.modified_ms);
                                     rsx! {
@@ -2879,7 +2944,7 @@ pub fn render_pane(
                                         "transform: translateY({}px); height: {LIST_ROW_H}px;",
                                         idx as f64 * LIST_ROW_H
                                     );
-                                    let size_txt = if entry.is_dir { "—".to_string() } else { format_bytes(entry.size) };
+                                    let size_txt = entry_size_label(&entry, &folder_sizes_snap, "—");
                                     let modified_txt = format_modified(entry.modified_ms);
                                     rsx! {
                                         div {
@@ -2980,11 +3045,7 @@ pub fn render_pane(
                                                     "transform: translateY({}px); height: {MILLER_ROW_H}px;",
                                                     idx as f64 * MILLER_ROW_H
                                                 );
-                                                let size_txt = if entry.is_dir {
-                                                    String::new()
-                                                } else {
-                                                    format_bytes(entry.size)
-                                                };
+                                                let size_txt = entry_size_label(&entry, &folder_sizes_snap, "");
                                                 rsx! {
                                                     div {
                                                         key: "{entry.path}",
@@ -3133,7 +3194,7 @@ pub fn render_pane(
                                         ICON_CELL_W - 8.0,
                                         ICON_CELL_H - 8.0
                                     );
-                                    let size_txt = if entry.is_dir { String::new() } else { format_bytes(entry.size) };
+                                    let size_txt = entry_size_label(&entry, &folder_sizes_snap, "");
                                     let thumb_url = if !entry.is_dir && matches!(entry.kind.as_str(), "image" | "video") {
                                         api.fs_thumbnail_url(&entry.path, 256, entry.modified_ms)
                                     } else {

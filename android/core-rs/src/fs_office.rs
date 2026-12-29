@@ -44,6 +44,17 @@ pub struct FsOfficeMediaQuery {
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
+pub struct OfficeTextRun {
+    pub text: String,
+    pub font_family: String,
+    pub font_size: f64,
+    pub color: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
 pub struct OfficeSlideElement {
     pub kind: String,
     pub x: f64,
@@ -54,16 +65,19 @@ pub struct OfficeSlideElement {
     pub fill: String,
     pub color: String,
     pub font_size: f64,
+    pub font_family: String,
     pub bold: bool,
     pub align: String,
     pub src: String,
     pub shape: String,
+    pub runs: Vec<OfficeTextRun>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Default)]
 pub struct OfficePreviewBlock {
     pub kind: String,
     pub text: String,
+    pub runs: Vec<OfficeTextRun>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -355,7 +369,16 @@ fn parse_docx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
     let mut in_p = false;
     let mut p_text = String::new();
     let mut p_kind = "paragraph";
+    let mut p_runs: Vec<OfficeTextRun> = Vec::new();
     let mut in_t = false;
+    let mut in_r = false;
+    let mut r_font = String::new();
+    let mut r_size = 0.0_f64;
+    let mut r_color = String::new();
+    let mut r_bold = false;
+    let mut r_italic = false;
+    let mut r_underline = false;
+    let mut r_text = String::new();
 
     loop {
         match reader.read_event_into(&mut buf) {
@@ -369,10 +392,24 @@ fn parse_docx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
                 b"p" => {
                     in_p = true;
                     p_text.clear();
+                    p_runs.clear();
                     p_kind = "paragraph";
+                }
+                b"r" if in_p && !in_table => {
+                    in_r = true;
+                    r_font.clear();
+                    r_size = 0.0;
+                    r_color.clear();
+                    r_bold = false;
+                    r_italic = false;
+                    r_underline = false;
+                    r_text.clear();
                 }
                 b"numPr" if in_p && !in_table => p_kind = "list",
                 b"t" if in_p => in_t = true,
+                b"b" if in_r => r_bold = attr_str(e, b"val").as_deref() != Some("0"),
+                b"i" if in_r => r_italic = attr_str(e, b"val").as_deref() != Some("0"),
+                b"u" if in_r => r_underline = attr_str(e, b"val").as_deref() != Some("none"),
                 _ => {}
             },
             Ok(Event::Empty(ref e)) => match local_name(e.name().as_ref()) {
@@ -384,21 +421,67 @@ fn parse_docx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
                         }
                     }
                 }
+                b"rFonts" if in_r => {
+                    if let Some(f) = attr_str(e, b"ascii").or_else(|| attr_str(e, b"hAnsi")) {
+                        r_font = f;
+                    }
+                }
+                b"sz" if in_r => {
+                    if let Some(half_pt) = attr_f64(e, b"val") {
+                        r_size = (half_pt / 2.0) * (96.0 / 72.0);
+                    }
+                }
+                b"color" if in_r => {
+                    if let Some(val) = attr_str(e, b"val") {
+                        let t = val.trim().trim_start_matches('#');
+                        if t.len() == 6 && t.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            r_color = format!("#{t}");
+                        }
+                    }
+                }
+                b"b" if in_r => r_bold = attr_str(e, b"val").as_deref() != Some("0"),
+                b"i" if in_r => r_italic = attr_str(e, b"val").as_deref() != Some("0"),
+                b"u" if in_r => r_underline = attr_str(e, b"val").as_deref() != Some("none"),
                 b"numPr" if in_p && !in_table => p_kind = "list",
-                b"tab" if in_p => p_text.push(' '),
-                b"br" if in_p => p_text.push('\n'),
+                b"tab" if in_p => {
+                    p_text.push(' ');
+                    if in_r { r_text.push(' '); }
+                }
+                b"br" if in_p => {
+                    p_text.push('\n');
+                    if in_r { r_text.push('\n'); }
+                }
                 _ => {}
             },
             Ok(Event::Text(ref e)) if in_t => {
                 if let Ok(txt) = e.unescape() {
                     p_text.push_str(&txt);
+                    if in_r {
+                        r_text.push_str(&txt);
+                    }
                 }
             }
             Ok(Event::End(ref e)) => match local_name(e.name().as_ref()) {
                 b"t" => in_t = false,
+                b"r" if in_r => {
+                    in_r = false;
+                    if !r_text.is_empty() && !in_table {
+                        p_runs.push(OfficeTextRun {
+                            text: r_text.clone(),
+                            font_family: r_font.clone(),
+                            font_size: r_size,
+                            color: r_color.clone(),
+                            bold: r_bold,
+                            italic: r_italic,
+                            underline: r_underline,
+                        });
+                    }
+                    r_text.clear();
+                }
                 b"p" => {
                     in_p = false;
                     in_t = false;
+                    in_r = false;
                     let trimmed = p_text.trim();
                     if !trimmed.is_empty() {
                         if in_cell {
@@ -410,12 +493,14 @@ fn parse_docx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
                             blocks.push(OfficePreviewBlock {
                                 kind: p_kind.to_string(),
                                 text: trimmed.to_string(),
+                                runs: std::mem::take(&mut p_runs),
                             });
                         } else {
                             truncated = true;
                         }
                     }
                     p_text.clear();
+                    p_runs.clear();
                 }
                 b"tc" if in_table => {
                     in_cell = false;
@@ -708,6 +793,7 @@ fn parse_theme_colors(archive: &mut ZipArchive<File>) -> HashMap<String, String>
     let mut reader = Reader::from_str(&xml);
     let mut buf = Vec::new();
     let mut in_scheme = false;
+    let mut font_scope = 0_u8; // 1 = majorFont, 2 = minorFont
     let mut cur_key = String::new();
     loop {
         match reader.read_event_into(&mut buf) {
@@ -716,6 +802,17 @@ fn parse_theme_colors(archive: &mut ZipArchive<File>) -> HashMap<String, String>
                 let ln = local_name(name.as_ref());
                 if ln == b"clrScheme" {
                     in_scheme = true;
+                } else if ln == b"majorFont" {
+                    font_scope = 1;
+                } else if ln == b"minorFont" {
+                    font_scope = 2;
+                } else if ln == b"latin" && font_scope != 0 {
+                    if let Some(tf) = attr_str(e, b"typeface") {
+                        let key = if font_scope == 1 { "__mj" } else { "__mn" };
+                        if !tf.trim().is_empty() && !map.contains_key(key) {
+                            map.insert(key.to_string(), tf);
+                        }
+                    }
                 } else if in_scheme && cur_key.is_empty() {
                     cur_key = String::from_utf8_lossy(ln).to_ascii_lowercase();
                 } else if in_scheme && !cur_key.is_empty() {
@@ -733,18 +830,27 @@ fn parse_theme_colors(archive: &mut ZipArchive<File>) -> HashMap<String, String>
                     }
                 }
             }
-            Ok(Event::Empty(ref e)) if in_scheme && !cur_key.is_empty() => {
+            Ok(Event::Empty(ref e)) => {
                 let name = e.name();
                 let ln = local_name(name.as_ref());
-                if ln == b"srgbClr" {
-                    if let Some(hex) = hex_from_srgb_attr(e) {
-                        map.insert(cur_key.clone(), hex);
+                if ln == b"latin" && font_scope != 0 {
+                    if let Some(tf) = attr_str(e, b"typeface") {
+                        let key = if font_scope == 1 { "__mj" } else { "__mn" };
+                        if !tf.trim().is_empty() && !map.contains_key(key) {
+                            map.insert(key.to_string(), tf);
+                        }
                     }
-                } else if ln == b"sysClr" {
-                    if let Some(last) = attr_str(e, b"lastClr") {
-                        let t = last.trim().trim_start_matches('#');
-                        if t.len() == 6 && t.bytes().all(|b| b.is_ascii_hexdigit()) {
-                            map.insert(cur_key.clone(), format!("#{t}"));
+                } else if in_scheme && !cur_key.is_empty() {
+                    if ln == b"srgbClr" {
+                        if let Some(hex) = hex_from_srgb_attr(e) {
+                            map.insert(cur_key.clone(), hex);
+                        }
+                    } else if ln == b"sysClr" {
+                        if let Some(last) = attr_str(e, b"lastClr") {
+                            let t = last.trim().trim_start_matches('#');
+                            if t.len() == 6 && t.bytes().all(|b| b.is_ascii_hexdigit()) {
+                                map.insert(cur_key.clone(), format!("#{t}"));
+                            }
                         }
                     }
                 }
@@ -755,6 +861,8 @@ fn parse_theme_colors(archive: &mut ZipArchive<File>) -> HashMap<String, String>
                 if ln == b"clrScheme" {
                     in_scheme = false;
                     cur_key.clear();
+                } else if ln == b"majorFont" || ln == b"minorFont" {
+                    font_scope = 0;
                 } else if in_scheme && String::from_utf8_lossy(ln).to_ascii_lowercase() == cur_key {
                     cur_key.clear();
                 }
@@ -773,6 +881,15 @@ fn parse_theme_colors(archive: &mut ZipArchive<File>) -> HashMap<String, String>
         }
     }
     map
+}
+
+fn resolve_theme_font(raw: &str, theme_colors: &HashMap<String, String>) -> String {
+    let t = raw.trim();
+    match t {
+        "+mj-lt" | "+mj-ea" | "+mj-cs" => theme_colors.get("__mj").cloned().unwrap_or_default(),
+        "+mn-lt" | "+mn-ea" | "+mn-cs" => theme_colors.get("__mn").cloned().unwrap_or_default(),
+        _ => t.to_string(),
+    }
 }
 
 fn parse_slide_canvas(
@@ -805,11 +922,24 @@ fn parse_slide_canvas(
     let mut cur_fill = String::new();
     let mut cur_color = String::new();
     let mut cur_font = 0.0_f64;
+    let mut cur_font_family = String::new();
     let mut cur_bold = false;
     let mut cur_align = "left".to_string();
     let mut cur_shape = "rect".to_string();
     let mut cur_lines: Vec<String> = Vec::new();
+    let mut cur_runs: Vec<OfficeTextRun> = Vec::new();
     let mut p_text = String::new();
+    let mut p_runs: Vec<OfficeTextRun> = Vec::new();
+    let mut p_prefix = String::new();
+    let mut auto_num: u32 = 0;
+    let mut in_r = false;
+    let mut r_font = String::new();
+    let mut r_size = 0.0_f64;
+    let mut r_color = String::new();
+    let mut r_bold = false;
+    let mut r_italic = false;
+    let mut r_underline = false;
+    let mut r_text = String::new();
     let mut cur_rid = String::new();
     let mut cur_trow: Vec<String> = Vec::new();
     let mut cur_cell = String::new();
@@ -829,9 +959,13 @@ fn parse_slide_canvas(
                     cur_x = 0.0; cur_y = 0.0; cur_w = 0.0; cur_h = 0.0;
                     cur_fill.clear(); cur_color.clear();
                     cur_font = 0.0; cur_bold = false;
+                    cur_font_family.clear();
                     cur_align = "left".to_string();
                     cur_shape = "rect".to_string();
-                    cur_lines.clear(); p_text.clear();
+                    cur_lines.clear(); cur_runs.clear();
+                    p_text.clear(); p_runs.clear();
+                    p_prefix.clear(); auto_num = 0;
+                    in_r = false;
                 }
                 b"pic" => {
                     in_pic = true;
@@ -843,7 +977,37 @@ fn parse_slide_canvas(
                 b"p" if in_sp || in_tc => {
                     in_p = true;
                     p_text.clear();
+                    p_runs.clear();
+                    p_prefix.clear();
                 }
+                b"r" if in_p => {
+                    in_r = true;
+                    r_font.clear();
+                    r_size = 0.0;
+                    r_color.clear();
+                    r_bold = false;
+                    r_italic = false;
+                    r_underline = false;
+                    r_text.clear();
+                }
+                b"buAutoNum" if in_p => {
+                    let start = attr_f64(e, b"startAt").map(|n| n as u32).unwrap_or(1);
+                    if auto_num == 0 {
+                        auto_num = start;
+                    } else {
+                        auto_num += 1;
+                    }
+                    p_prefix = format!("{auto_num}. ");
+                }
+                b"buChar" if in_p => {
+                    if let Some(ch) = attr_str(e, b"char") {
+                        let c = ch.trim();
+                        if !c.is_empty() {
+                            p_prefix = format!("{c} ");
+                        }
+                    }
+                }
+                b"br" if in_p => p_text.push('\n'),
                 b"pPr" if in_p => {
                     if let Some(a) = attr_str(e, b"algn") {
                         cur_align = match a.as_str() {
@@ -856,13 +1020,39 @@ fn parse_slide_canvas(
                 }
                 b"rPr" if in_p => {
                     in_rpr = true;
-                    if cur_font == 0.0 {
-                        if let Some(sz) = attr_f64(e, b"sz") {
-                            cur_font = (sz / 100.0) * (96.0 / 72.0);
+                    if let Some(sz) = attr_f64(e, b"sz") {
+                        let px = (sz / 100.0) * (96.0 / 72.0);
+                        if cur_font == 0.0 {
+                            cur_font = px;
+                        }
+                        if in_r {
+                            r_size = px;
                         }
                     }
                     if attr_str(e, b"b").as_deref() == Some("1") {
                         cur_bold = true;
+                        if in_r { r_bold = true; }
+                    }
+                    if in_r {
+                        if attr_str(e, b"i").as_deref() == Some("1") {
+                            r_italic = true;
+                        }
+                        if attr_str(e, b"u").is_some_and(|u| u != "none") {
+                            r_underline = true;
+                        }
+                    }
+                }
+                b"latin" if in_rpr => {
+                    if let Some(raw_tf) = attr_str(e, b"typeface") {
+                        let tf = resolve_theme_font(&raw_tf, theme_colors);
+                        if !tf.is_empty() {
+                            if cur_font_family.is_empty() {
+                                cur_font_family = tf.clone();
+                            }
+                            if in_r {
+                                r_font = tf;
+                            }
+                        }
                     }
                 }
                 b"t" if in_p => in_t = true,
@@ -883,8 +1073,13 @@ fn parse_slide_canvas(
                     if let Some(hex) = hex_from_srgb_attr(e) {
                         if in_bg && bg_color.is_empty() {
                             bg_color = hex;
-                        } else if in_rpr && cur_color.is_empty() {
-                            cur_color = hex;
+                        } else if in_rpr {
+                            if cur_color.is_empty() {
+                                cur_color = hex.clone();
+                            }
+                            if in_r {
+                                r_color = hex;
+                            }
                         } else if in_sppr && cur_fill.is_empty() {
                             cur_fill = hex;
                         }
@@ -895,8 +1090,13 @@ fn parse_slide_canvas(
                         if let Some(hex) = theme_colors.get(&name.to_ascii_lowercase()).cloned() {
                             if in_bg && bg_color.is_empty() {
                                 bg_color = hex;
-                            } else if in_rpr && cur_color.is_empty() {
-                                cur_color = hex;
+                            } else if in_rpr {
+                                if cur_color.is_empty() {
+                                    cur_color = hex.clone();
+                                }
+                                if in_r {
+                                    r_color = hex;
+                                }
                             } else if in_sppr && cur_fill.is_empty() {
                                 cur_fill = hex;
                             }
@@ -923,8 +1123,13 @@ fn parse_slide_canvas(
                     if let Some(hex) = hex_from_srgb_attr(e) {
                         if in_bg && bg_color.is_empty() {
                             bg_color = hex;
-                        } else if in_rpr && cur_color.is_empty() {
-                            cur_color = hex;
+                        } else if in_rpr {
+                            if cur_color.is_empty() {
+                                cur_color = hex.clone();
+                            }
+                            if in_r {
+                                r_color = hex;
+                            }
                         } else if in_sppr && cur_fill.is_empty() {
                             cur_fill = hex;
                         }
@@ -935,8 +1140,13 @@ fn parse_slide_canvas(
                         if let Some(hex) = theme_colors.get(&name.to_ascii_lowercase()).cloned() {
                             if in_bg && bg_color.is_empty() {
                                 bg_color = hex;
-                            } else if in_rpr && cur_color.is_empty() {
-                                cur_color = hex;
+                            } else if in_rpr {
+                                if cur_color.is_empty() {
+                                    cur_color = hex.clone();
+                                }
+                                if in_r {
+                                    r_color = hex;
+                                }
                             } else if in_sppr && cur_fill.is_empty() {
                                 cur_fill = hex;
                             }
@@ -968,12 +1178,32 @@ fn parse_slide_canvas(
                         cur_rid = id;
                     }
                 }
+                b"buAutoNum" if in_p => {
+                    let start = attr_f64(e, b"startAt").map(|n| n as u32).unwrap_or(1);
+                    if auto_num == 0 {
+                        auto_num = start;
+                    } else {
+                        auto_num += 1;
+                    }
+                    p_prefix = format!("{auto_num}. ");
+                }
+                b"buChar" if in_p => {
+                    if let Some(ch) = attr_str(e, b"char") {
+                        let c = ch.trim();
+                        if !c.is_empty() {
+                            p_prefix = format!("{c} ");
+                        }
+                    }
+                }
                 b"br" if in_p => p_text.push('\n'),
                 _ => {}
             },
             Ok(Event::Text(ref e)) if in_t => {
                 if let Ok(txt) = e.unescape() {
                     p_text.push_str(&txt);
+                    if in_r {
+                        r_text.push_str(&txt);
+                    }
                 }
             }
             Ok(Event::End(ref e)) => match local_name(e.name().as_ref()) {
@@ -996,26 +1226,67 @@ fn parse_slide_canvas(
                 b"solidFill" => in_solid = false,
                 b"rPr" => in_rpr = false,
                 b"t" => in_t = false,
+                b"r" if in_r => {
+                    in_r = false;
+                    if !r_text.is_empty() && !in_tc {
+                        p_runs.push(OfficeTextRun {
+                            text: r_text.clone(),
+                            font_family: r_font.clone(),
+                            font_size: r_size,
+                            color: r_color.clone(),
+                            bold: r_bold,
+                            italic: r_italic,
+                            underline: r_underline,
+                        });
+                    }
+                    r_text.clear();
+                }
                 b"p" if in_p => {
                     in_p = false;
                     in_t = false;
+                    in_r = false;
                     let trimmed = p_text.trim();
                     if !trimmed.is_empty() {
+                        let line_text = if !in_tc && !p_prefix.is_empty() {
+                            format!("{p_prefix}{trimmed}")
+                        } else {
+                            trimmed.to_string()
+                        };
                         if in_tc {
                             if !cur_cell.is_empty() {
                                 cur_cell.push('\n');
                             }
                             cur_cell.push_str(trimmed);
                         } else {
-                            cur_lines.push(trimmed.to_string());
+                            if !cur_runs.is_empty() {
+                                cur_runs.push(OfficeTextRun {
+                                    text: "\n".to_string(),
+                                    ..Default::default()
+                                });
+                            }
+                            if !p_prefix.is_empty() {
+                                cur_runs.push(OfficeTextRun {
+                                    text: p_prefix.clone(),
+                                    font_family: cur_font_family.clone(),
+                                    font_size: cur_font,
+                                    color: cur_color.clone(),
+                                    bold: cur_bold,
+                                    ..Default::default()
+                                });
+                            }
+                            cur_runs.append(&mut p_runs);
+                            cur_lines.push(line_text.clone());
                             let kind = if blocks.is_empty() { "heading" } else { "paragraph" };
                             blocks.push(OfficePreviewBlock {
                                 kind: kind.to_string(),
-                                text: trimmed.to_string(),
+                                text: line_text,
+                                runs: Vec::new(),
                             });
                         }
                     }
                     p_text.clear();
+                    p_runs.clear();
+                    p_prefix.clear();
                 }
                 b"sp" if in_sp => {
                     in_sp = false;
@@ -1032,10 +1303,12 @@ fn parse_slide_canvas(
                                 fill: cur_fill.clone(),
                                 color: cur_color.clone(),
                                 font_size: cur_font,
+                                font_family: cur_font_family.clone(),
                                 bold: cur_bold,
                                 align: cur_align.clone(),
                                 src: String::new(),
                                 shape: cur_shape.clone(),
+                                runs: std::mem::take(&mut cur_runs),
                             });
                         } else if !cur_fill.is_empty() {
                             elements.push(OfficeSlideElement {

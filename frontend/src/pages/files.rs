@@ -11,9 +11,9 @@ use crate::components::fs_pane::{
     activate_tab, close_tab, compute_compare, finish_resize, focus_address_input,
     focus_element_by_id, format_bytes, go_history_pane, go_up_pane, is_archive_filename, kind_icon,
     load_pane, navigate_pane, new_tab, parent_folder_of_file, parent_path, refresh_all_panes,
-    refresh_pane, render_pane, select_all_pane, toggle_pane_hidden, toggle_split, toggle_tab_pin,
-    update_resize, BatchState, CompareMode, CompareResult, ExplorerState, ModalKind, Pane, Tab,
-    UiState,
+    refresh_pane, render_pane, select_all_pane, set_pane_view, toggle_pane_hidden, toggle_split,
+    toggle_tab_pin, update_resize, BatchState, CompareMode, CompareResult, ExplorerState,
+    ModalKind, Pane, Tab, UiState, ViewMode,
 };
 use crate::components::fs_quick_look::FsQuickLook;
 use crate::components::icons::{Icon, IconKind};
@@ -204,6 +204,7 @@ pub fn Files() -> Element {
     let mut docs_view_menu_open = use_signal(|| false);
     let mut docs_more_menu_open = use_signal(|| false);
     let mut mobile_tools_open = use_signal(|| false);
+    let mut mobile_tools_cat = use_signal(|| "create".to_string());
     let mut address_bar_open = use_signal(|| false);
 
     // ---- cross-page category handoff (global search across all sources: WhatsApp, Chrome, DCIM, etc.) ----
@@ -1720,6 +1721,15 @@ pub fn Files() -> Element {
     };
 
     let active_tab = tabs_snapshot.get(active_tab_idx);
+    let active_pane_idx = active_tab.map(|t| t.active_pane).unwrap_or(0);
+    let active_view_mode = active_tab
+        .and_then(|t| t.panes.get(t.active_pane))
+        .map(|p| p.view_mode)
+        .unwrap_or(ViewMode::Details);
+    let active_hidden = active_tab
+        .and_then(|t| t.panes.get(t.active_pane))
+        .map(|p| p.show_hidden)
+        .unwrap_or(false);
     let active_path = active_tab
         .and_then(|t| t.panes.get(t.active_pane))
         .map(|p| p.path.clone())
@@ -1792,6 +1802,9 @@ pub fn Files() -> Element {
     let api_tab_add = api.clone();
     let api_render_pane = api.clone();
     let api_open_q = api.clone();
+    let api_ms_refresh = api.clone();
+    let api_ms_hidden = api.clone();
+    let api_ms_tab = api.clone();
 
     rsx! {
         section {
@@ -2776,6 +2789,307 @@ pub fn Files() -> Element {
                                     };
                                     rsx! {
                                         span { key: "{item.source}", class: "{cls}", "{text}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- Mobile Tools Bottom Sheet (4 collapsible categories; never shifts list) ----
+            if mobile_tools_open() {
+                div {
+                    class: "fs-mobile-sheet-backdrop",
+                    onclick: move |_| mobile_tools_open.set(false),
+                    div {
+                        class: "fs-mobile-sheet",
+                        onclick: move |e: MouseEvent| e.stop_propagation(),
+                        div { class: "fs-ms-handle" }
+                        div { class: "fs-ms-head",
+                            strong { "Tools & Options" }
+                            button {
+                                class: "icon-button sm",
+                                r#type: "button",
+                                aria_label: "Close tools",
+                                onclick: move |_| mobile_tools_open.set(false),
+                                Icon { kind: IconKind::Close, size: 16 }
+                            }
+                        }
+
+                        // Category 1: Create & Organize
+                        div { class: "fs-ms-cat",
+                            button {
+                                class: "fs-ms-cat-btn",
+                                r#type: "button",
+                                onclick: move |_| {
+                                    let next = if mobile_tools_cat() == "create" { "" } else { "create" };
+                                    mobile_tools_cat.set(next.to_string());
+                                },
+                                span { class: "fs-ms-cat-label",
+                                    Icon { kind: IconKind::Folder, size: 16 }
+                                    "Create & Organize"
+                                }
+                                Icon {
+                                    kind: if mobile_tools_cat() == "create" { IconKind::ChevronDown } else { IconKind::ChevronRight },
+                                    size: 16
+                                }
+                            }
+                            if mobile_tools_cat() == "create" {
+                                div { class: "fs-ms-sub",
+                                    button {
+                                        class: "fs-ms-item",
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            mobile_tools_open.set(false);
+                                            open_new_folder.call(());
+                                        },
+                                        Icon { kind: IconKind::Plus, size: 15 }
+                                        span { "New Folder" }
+                                    }
+                                    button {
+                                        class: "fs-ms-item",
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            mobile_tools_open.set(false);
+                                            toggle_shelf.call(());
+                                        },
+                                        Icon { kind: IconKind::Archive, size: 15 }
+                                        span {
+                                            if shelf_count > 0 { "File Shelf ({shelf_count})" } else { "File Shelf" }
+                                        }
+                                    }
+                                    button {
+                                        class: "fs-ms-item",
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            mobile_tools_open.set(false);
+                                            toggle_jobs.call(());
+                                        },
+                                        Icon { kind: IconKind::Jobs, size: 15 }
+                                        span {
+                                            if jobs_active_now > 0 { "Jobs ({jobs_active_now} active)" } else { "Background Jobs" }
+                                        }
+                                    }
+                                    button {
+                                        class: "fs-ms-item",
+                                        r#type: "button",
+                                        disabled: !journal_now.can_undo,
+                                        onclick: move |_| {
+                                            mobile_tools_open.set(false);
+                                            do_undo.call(());
+                                        },
+                                        Icon { kind: IconKind::ChevronLeft, size: 15 }
+                                        span { "Undo" }
+                                    }
+                                    button {
+                                        class: "fs-ms-item",
+                                        r#type: "button",
+                                        disabled: !journal_now.can_redo,
+                                        onclick: move |_| {
+                                            mobile_tools_open.set(false);
+                                            do_redo.call(());
+                                        },
+                                        Icon { kind: IconKind::ChevronRight, size: 15 }
+                                        span { "Redo" }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Category 2: Storage & Path
+                        div { class: "fs-ms-cat",
+                            button {
+                                class: "fs-ms-cat-btn",
+                                r#type: "button",
+                                onclick: move |_| {
+                                    let next = if mobile_tools_cat() == "storage" { "" } else { "storage" };
+                                    mobile_tools_cat.set(next.to_string());
+                                },
+                                span { class: "fs-ms-cat-label",
+                                    Icon { kind: IconKind::Server, size: 16 }
+                                    "Storage & Path"
+                                }
+                                Icon {
+                                    kind: if mobile_tools_cat() == "storage" { IconKind::ChevronDown } else { IconKind::ChevronRight },
+                                    size: 16
+                                }
+                            }
+                            if mobile_tools_cat() == "storage" {
+                                div { class: "fs-ms-sub",
+                                    for root in drives.iter() {
+                                        {
+                                            let rpath = root.path.clone();
+                                            let rname = root.label.clone();
+                                            let is_cur = active_path == rpath;
+                                            rsx! {
+                                                button {
+                                                    key: "ms-drv-{rpath}",
+                                                    class: if is_cur { "fs-ms-item active" } else { "fs-ms-item" },
+                                                    r#type: "button",
+                                                    onclick: move |_| {
+                                                        mobile_tools_open.set(false);
+                                                        navigate_active.call(rpath.clone());
+                                                    },
+                                                    Icon { kind: IconKind::Server, size: 15 }
+                                                    span { "{rname}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    for root in workspace_roots.iter() {
+                                        {
+                                            let rpath = root.path.clone();
+                                            let rname = root.label.clone();
+                                            let is_cur = active_path == rpath;
+                                            rsx! {
+                                                button {
+                                                    key: "ms-ws-{rpath}",
+                                                    class: if is_cur { "fs-ms-item active" } else { "fs-ms-item" },
+                                                    r#type: "button",
+                                                    onclick: move |_| {
+                                                        mobile_tools_open.set(false);
+                                                        navigate_active.call(rpath.clone());
+                                                    },
+                                                    Icon { kind: IconKind::Folder, size: 15 }
+                                                    span { "{rname}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    button {
+                                        class: if address_bar_open() { "fs-ms-item active" } else { "fs-ms-item" },
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            address_bar_open.set(!address_bar_open());
+                                            mobile_tools_open.set(false);
+                                        },
+                                        Icon { kind: IconKind::Edit, size: 15 }
+                                        span {
+                                            if address_bar_open() { "Hide Path Bar" } else { "Edit Path" }
+                                        }
+                                    }
+                                    button {
+                                        class: "fs-ms-item",
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            mobile_tools_open.set(false);
+                                            refresh_pane(state, api_ms_refresh.clone(), active_tab_idx, active_pane_idx);
+                                        },
+                                        Icon { kind: IconKind::Refresh, size: 15 }
+                                        span { "Refresh" }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Category 3: View & Options
+                        div { class: "fs-ms-cat",
+                            button {
+                                class: "fs-ms-cat-btn",
+                                r#type: "button",
+                                onclick: move |_| {
+                                    let next = if mobile_tools_cat() == "view" { "" } else { "view" };
+                                    mobile_tools_cat.set(next.to_string());
+                                },
+                                span { class: "fs-ms-cat-label",
+                                    Icon { kind: IconKind::Grid, size: 16 }
+                                    "View & Options"
+                                }
+                                Icon {
+                                    kind: if mobile_tools_cat() == "view" { IconKind::ChevronDown } else { IconKind::ChevronRight },
+                                    size: 16
+                                }
+                            }
+                            if mobile_tools_cat() == "view" {
+                                div { class: "fs-ms-sub",
+                                    for (label, mode) in [
+                                        ("Details (Name + Size)", ViewMode::Details),
+                                        ("Compact List", ViewMode::List),
+                                        ("Icons Grid", ViewMode::Icons),
+                                        ("Photos Grid", ViewMode::Photos),
+                                    ] {
+                                        {
+                                            let is_cur = active_view_mode == mode;
+                                            rsx! {
+                                                button {
+                                                    key: "ms-vm-{label}",
+                                                    class: if is_cur { "fs-ms-item active" } else { "fs-ms-item" },
+                                                    r#type: "button",
+                                                    onclick: move |_| {
+                                                        set_pane_view(state, active_tab_idx, active_pane_idx, mode);
+                                                        mobile_tools_open.set(false);
+                                                    },
+                                                    Icon { kind: if is_cur { IconKind::Check } else { IconKind::Grid }, size: 15 }
+                                                    span { "{label}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    button {
+                                        class: if active_hidden { "fs-ms-item active" } else { "fs-ms-item" },
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            toggle_pane_hidden(state, api_ms_hidden.clone(), active_tab_idx, active_pane_idx);
+                                            mobile_tools_open.set(false);
+                                        },
+                                        Icon { kind: IconKind::Eye, size: 15 }
+                                        span {
+                                            if active_hidden { "Hide Hidden Files" } else { "Show Hidden Files" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Category 4: Folders & Tabs
+                        div { class: "fs-ms-cat",
+                            button {
+                                class: "fs-ms-cat-btn",
+                                r#type: "button",
+                                onclick: move |_| {
+                                    let next = if mobile_tools_cat() == "tabs" { "" } else { "tabs" };
+                                    mobile_tools_cat.set(next.to_string());
+                                },
+                                span { class: "fs-ms-cat-label",
+                                    Icon { kind: IconKind::Layers, size: 16 }
+                                    "Quick Folders & Tabs"
+                                }
+                                Icon {
+                                    kind: if mobile_tools_cat() == "tabs" { IconKind::ChevronDown } else { IconKind::ChevronRight },
+                                    size: 16
+                                }
+                            }
+                            if mobile_tools_cat() == "tabs" {
+                                div { class: "fs-ms-sub",
+                                    for root in user_roots.iter() {
+                                        {
+                                            let rpath = root.path.clone();
+                                            let rname = root.label.clone();
+                                            rsx! {
+                                                button {
+                                                    key: "ms-usr-{rpath}",
+                                                    class: "fs-ms-item",
+                                                    r#type: "button",
+                                                    onclick: move |_| {
+                                                        mobile_tools_open.set(false);
+                                                        navigate_active.call(rpath.clone());
+                                                    },
+                                                    Icon { kind: IconKind::Folder, size: 15 }
+                                                    span { "{rname}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    button {
+                                        class: "fs-ms-item",
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            mobile_tools_open.set(false);
+                                            new_tab(state, api_ms_tab.clone(), None);
+                                        },
+                                        Icon { kind: IconKind::Plus, size: 15 }
+                                        span { "New Tab" }
                                     }
                                 }
                             }

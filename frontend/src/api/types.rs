@@ -1409,11 +1409,31 @@ pub struct FsTextResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct OfficeTextRun {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub font_family: String,
+    #[serde(default)]
+    pub font_size: f64,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
+    #[serde(default)]
+    pub underline: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct OfficePreviewBlock {
     #[serde(default)]
     pub kind: String,
     #[serde(default)]
     pub text: String,
+    #[serde(default)]
+    pub runs: Vec<OfficeTextRun>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -1437,6 +1457,8 @@ pub struct OfficeSlideElement {
     #[serde(default)]
     pub font_size: f64,
     #[serde(default)]
+    pub font_family: String,
+    #[serde(default)]
     pub bold: bool,
     #[serde(default)]
     pub align: String,
@@ -1444,6 +1466,8 @@ pub struct OfficeSlideElement {
     pub src: String,
     #[serde(default)]
     pub shape: String,
+    #[serde(default)]
+    pub runs: Vec<OfficeTextRun>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

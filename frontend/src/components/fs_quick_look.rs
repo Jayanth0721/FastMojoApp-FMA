@@ -146,6 +146,47 @@ fn kind_icon(kind: &str, is_dir: bool) -> IconKind {
     }
 }
 
+fn css_font_family(raw: &str) -> String {
+    let f = raw.trim().trim_matches('"').trim_matches('\'');
+    if f.is_empty() {
+        return String::new();
+    }
+    let low = f.to_ascii_lowercase();
+    let fallback = if low.contains("courier") || low.contains("consolas") || low.contains("mono") {
+        "\"Liberation Mono\", \"Droid Sans Mono\", monospace"
+    } else if low.contains("times") || low.contains("cambria") || low.contains("georgia") || low.contains("garamond") || low.contains("palatino") || low.contains("serif") {
+        "\"Caladea\", \"Liberation Serif\", \"Noto Serif\", Georgia, serif"
+    } else if low.contains("calibri") {
+        "\"Carlito\", \"Roboto\", \"Noto Sans\", sans-serif"
+    } else if low.contains("arial") || low.contains("helvetica") {
+        "\"Liberation Sans\", \"Roboto\", \"Noto Sans\", Arial, sans-serif"
+    } else {
+        "\"Roboto\", \"Noto Sans\", sans-serif"
+    };
+    format!("font-family:'{}',{fallback};", f.replace('\'', ""))
+}
+
+fn docx_run_style(run: &crate::api::types::OfficeTextRun, dark: bool) -> String {
+    let mut s = css_font_family(&run.font_family);
+    if run.font_size > 1.0 {
+        let pt = run.font_size * (72.0 / 96.0);
+        s.push_str(&format!("font-size:{pt:.1}pt;"));
+    }
+    if !run.color.is_empty() && !dark {
+        s.push_str(&format!("color:{};", run.color));
+    }
+    if run.bold {
+        s.push_str("font-weight:700;");
+    }
+    if run.italic {
+        s.push_str("font-style:italic;");
+    }
+    if run.underline {
+        s.push_str("text-decoration:underline;");
+    }
+    s
+}
+
 #[component]
 pub fn FsQuickLook(
     entry: FsEntry,
@@ -713,11 +754,36 @@ pub fn FsQuickLook(
                                                     for (bi, blk) in s.blocks.iter().enumerate() {
                                                         if find_q_lower.is_empty() || blk.text.to_lowercase().contains(&find_q_lower) {
                                                             if blk.kind == "heading" {
-                                                                h2 { key: "db-{bi}", class: "gdoc-heading", "{blk.text}" }
+                                                                h2 { key: "db-{bi}", class: "gdoc-heading",
+                                                                    if blk.runs.is_empty() {
+                                                                        "{blk.text}"
+                                                                    } else {
+                                                                        for (ri, r) in blk.runs.iter().enumerate() {
+                                                                            span { key: "dr-{bi}-{ri}", style: "{docx_run_style(r, dark_reader())}", "{r.text}" }
+                                                                        }
+                                                                    }
+                                                                }
                                                             } else if blk.kind == "list" {
-                                                                p { key: "db-{bi}", class: "gdoc-list-item", "• {blk.text}" }
+                                                                p { key: "db-{bi}", class: "gdoc-list-item",
+                                                                    if blk.runs.is_empty() {
+                                                                        "• {blk.text}"
+                                                                    } else {
+                                                                        "• "
+                                                                        for (ri, r) in blk.runs.iter().enumerate() {
+                                                                            span { key: "dr-{bi}-{ri}", style: "{docx_run_style(r, dark_reader())}", "{r.text}" }
+                                                                        }
+                                                                    }
+                                                                }
                                                             } else {
-                                                                p { key: "db-{bi}", class: "gdoc-para", "{blk.text}" }
+                                                                p { key: "db-{bi}", class: "gdoc-para",
+                                                                    if blk.runs.is_empty() {
+                                                                        "{blk.text}"
+                                                                    } else {
+                                                                        for (ri, r) in blk.runs.iter().enumerate() {
+                                                                            span { key: "dr-{bi}-{ri}", style: "{docx_run_style(r, dark_reader())}", "{r.text}" }
+                                                                        }
+                                                                    }
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -918,12 +984,34 @@ pub fn FsQuickLook(
                                                                                         "roundRect" => "border-radius:12px;",
                                                                                         _ => "",
                                                                                     };
+                                                                                    let ff = css_font_family(&el.font_family);
                                                                                     let st = format!(
-                                                                                        "left:{lp:.2}%;top:{tp:.2}%;width:{wp:.2}%;height:{hp:.2}%;font-size:{fs_cqw:.2}cqw;font-weight:{fw};color:{col};text-align:{};{bg}{rad}",
+                                                                                        "left:{lp:.2}%;top:{tp:.2}%;width:{wp:.2}%;height:{hp:.2}%;font-size:{fs_cqw:.2}cqw;font-weight:{fw};color:{col};text-align:{};{ff}{bg}{rad}",
                                                                                         el.align
                                                                                     );
                                                                                     rsx! {
-                                                                                        div { key: "sel-{si}-{ei}", class: "gdoc-slide-el is-text", style: "{st}", "{el.text}" }
+                                                                                        div { key: "sel-{si}-{ei}", class: "gdoc-slide-el is-text", style: "{st}",
+                                                                                            if el.runs.is_empty() {
+                                                                                                "{el.text}"
+                                                                                            } else {
+                                                                                                for (ri, r) in el.runs.iter().enumerate() {
+                                                                                                    {
+                                                                                                        let mut rs = css_font_family(&r.font_family);
+                                                                                                        if r.font_size > 1.0 {
+                                                                                                            let rfs = (r.font_size / sw) * 100.0;
+                                                                                                            rs.push_str(&format!("font-size:{rfs:.2}cqw;"));
+                                                                                                        }
+                                                                                                        if !r.color.is_empty() && !dark_reader() {
+                                                                                                            rs.push_str(&format!("color:{};", r.color));
+                                                                                                        }
+                                                                                                        if r.bold { rs.push_str("font-weight:700;"); }
+                                                                                                        if r.italic { rs.push_str("font-style:italic;"); }
+                                                                                                        if r.underline { rs.push_str("text-decoration:underline;"); }
+                                                                                                        rsx! { span { key: "sr-{si}-{ei}-{ri}", style: "{rs}", "{r.text}" } }
+                                                                                                    }
+                                                                                                }
+                                                                                            }
+                                                                                        }
                                                                                     }
                                                                                 }
                                                                             }
