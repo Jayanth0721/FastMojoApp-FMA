@@ -206,6 +206,8 @@ pub fn Files() -> Element {
     let mut mobile_tools_open = use_signal(|| false);
     let mut mobile_tools_cat = use_signal(|| "create".to_string());
     let mut address_bar_open = use_signal(|| false);
+    let mut mobile_search_open = use_signal(|| false);
+    let mut ptr_start_y = use_signal(|| Option::<f64>::None);
 
     // ---- cross-page category handoff (global search across all sources: WhatsApp, Chrome, DCIM, etc.) ----
     let api_handoff_fs = api.clone();
@@ -1810,10 +1812,12 @@ pub fn Files() -> Element {
     let api_ms_hidden = api.clone();
     let api_ms_tab = api.clone();
     let api_back_btn = api.clone();
+    let api_ptr = api.clone();
     let can_hist_back = active_tab
         .and_then(|t| t.panes.get(t.active_pane))
         .is_some_and(|p| p.history_idx > 0);
     let can_handle_back = mobile_tools_open()
+        || mobile_search_open()
         || quick_look_now.is_some()
         || docs_view_open()
         || shelf_open_now
@@ -1824,17 +1828,38 @@ pub fn Files() -> Element {
         section {
             id: "fs-explorer-root",
             "data-can-handle-back": if can_handle_back { "1" } else { "0" },
-            class: match (mobile_tools_open(), address_bar_open()) {
-                (true, true) => "workspace-page fs-explorer is-mobile-tools-open is-address-open",
-                (true, false) => "workspace-page fs-explorer is-mobile-tools-open",
-                (false, true) => "workspace-page fs-explorer is-address-open",
-                (false, false) => "workspace-page fs-explorer",
+            class: {
+                let mut c = String::from("workspace-page fs-explorer");
+                if mobile_tools_open() { c.push_str(" is-mobile-tools-open"); }
+                if address_bar_open() { c.push_str(" is-address-open"); }
+                if mobile_search_open() { c.push_str(" is-search-open"); }
+                c
             },
             tabindex: "0",
             onmounted: move |e| {
                 spawn(async move {
                     let _ = e.set_focus(true).await;
                 });
+            },
+            ontouchstart: move |e: TouchEvent| {
+                if !mobile_tools_open() && state.read().quick_look.is_none() {
+                    if let Some(t) = e.data().touches().first() {
+                        let c = t.client_coordinates();
+                        if state.read().active_pane().is_some_and(|p| p.scroll_top <= 2.0) {
+                            ptr_start_y.set(Some(c.y));
+                        }
+                    }
+                }
+            },
+            ontouchend: move |e: TouchEvent| {
+                if let (Some(sy), Some(t)) = (ptr_start_y(), e.data().touches_changed().first()) {
+                    let dy = t.client_coordinates().y - sy;
+                    if dy > 78.0 && state.read().active_pane().is_some_and(|p| p.scroll_top <= 2.0) {
+                        let _ = document::eval("if (navigator.vibrate) navigator.vibrate(12);");
+                        refresh_pane(state, api_ptr.clone(), active_tab_idx, active_pane_idx);
+                    }
+                }
+                ptr_start_y.set(None);
             },
             onmousemove: move |e: MouseEvent| {
                 update_resize(state, ui, e.client_coordinates().x);
@@ -2828,6 +2853,8 @@ pub fn Files() -> Element {
                 onclick: move |_| {
                     if mobile_tools_open() {
                         mobile_tools_open.set(false);
+                    } else if mobile_search_open() {
+                        mobile_search_open.set(false);
                     } else if state.read().quick_look.is_some() {
                         state.write().quick_look = None;
                     } else if docs_view_open() {
@@ -3111,6 +3138,18 @@ pub fn Files() -> Element {
                             }
                             if mobile_tools_cat() == "tabs" {
                                 div { class: "fs-ms-sub",
+                                    button {
+                                        class: if mobile_search_open() { "fs-ms-item active" } else { "fs-ms-item" },
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            mobile_search_open.set(!mobile_search_open());
+                                            mobile_tools_open.set(false);
+                                        },
+                                        Icon { kind: IconKind::Search, size: 15 }
+                                        span {
+                                            if mobile_search_open() { "Hide Folder Search" } else { "Search This Folder" }
+                                        }
+                                    }
                                     for root in user_roots.iter() {
                                         {
                                             let rpath = root.path.clone();

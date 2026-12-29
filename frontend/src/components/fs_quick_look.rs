@@ -211,6 +211,8 @@ pub fn FsQuickLook(
     let mut dark_reader = use_signal(|| false);
     let mut print_layout = use_signal(|| true);
     let mut jump_input = use_signal(String::new);
+    let mut slide_cursor = use_signal(|| 1usize);
+    let mut slide_touch_start = use_signal(|| Option::<(f64, f64)>::None);
     let mut loading = use_signal(|| false);
     let mut error = use_signal(|| Option::<String>::None);
     let mut media_busy = use_signal(|| false);
@@ -301,9 +303,11 @@ pub fn FsQuickLook(
     let path_for_ext_menu = entry.path.clone();
     let path_for_share = entry.path.clone();
     let path_for_copy = entry.path.clone();
+    let path_for_print = entry.path.clone();
     let mime_for_ext_body = ext_mime.clone();
     let mime_for_ext_menu = ext_mime.clone();
     let mime_for_share = ext_mime.clone();
+    let mime_for_print = ext_mime.clone();
     let is_pptx = ext == "pptx";
     let is_docx = ext == "docx";
     let api_media = api.clone();
@@ -338,7 +342,7 @@ pub fn FsQuickLook(
         )
     };
 
-    let use_google_shell = is_doc_reader || kind == "text" || is_legacy_office;
+    let use_google_shell = is_doc_reader || kind == "text" || is_legacy_office || kind == "image";
     let close_reader = Callback::new(move |_: ()| {
         spawn(async move {
             let _ = document::eval("if (window.FastMojoPdfViewer) window.FastMojoPdfViewer.destroy();").await;
@@ -609,9 +613,14 @@ pub fn FsQuickLook(
                                             class: "gdoc-menu-item",
                                             r#type: "button",
                                             onclick: move |_| {
+                                                let p_json = serde_json::to_string(&path_for_print).unwrap_or_else(|_| "\"\"".to_string());
+                                                let m_json = serde_json::to_string(&mime_for_print).unwrap_or_else(|_| "\"\"".to_string());
+                                                let js = format!(
+                                                    "if (window.FastMojoNative && typeof window.FastMojoNative.postMessage === 'function') {{ window.FastMojoNative.postMessage(JSON.stringify({{ type: 'print_external_file', path: {p_json}, mime: {m_json} }})); }} else {{ window.print(); }}"
+                                                );
                                                 menu_open.set(false);
                                                 spawn(async move {
-                                                    let _ = document::eval("window.print();").await;
+                                                    let _ = document::eval(&js).await;
                                                 });
                                             },
                                             Icon { kind: IconKind::Download, size: 17 }
@@ -741,46 +750,50 @@ pub fn FsQuickLook(
                         if let Some(doc) = office_res() {
                             match doc.kind.as_str() {
                                 "docx" => {
-                                    let sec = doc.sections.first().cloned();
+                                    let page_count = doc.sections.len();
                                     rsx! {
                                         div { class: "gdoc-paper-stage",
-                                            div {
-                                                class: "gdoc-paper-sheet",
-                                                style: "font-size: {zoom_pct}%;",
-                                                if doc.truncated {
-                                                    div { class: "fs-quicklook-truncated", "Preview capped for speed. Use ⋮ → Open with app for full file." }
-                                                }
-                                                if let Some(s) = sec {
+                                            if doc.truncated {
+                                                div { class: "fs-quicklook-truncated", "Preview capped for speed. Use ⋮ → Open with app for full file." }
+                                            }
+                                            for (pi, s) in doc.sections.iter().enumerate() {
+                                                div {
+                                                    key: "dpage-{pi}",
+                                                    class: "gdoc-paper-sheet",
+                                                    style: "font-size: {zoom_pct}%;",
+                                                    if page_count > 1 && print_layout() {
+                                                        span { class: "gdoc-page-num-pill", "Page {pi + 1} / {page_count}" }
+                                                    }
                                                     for (bi, blk) in s.blocks.iter().enumerate() {
                                                         if find_q_lower.is_empty() || blk.text.to_lowercase().contains(&find_q_lower) {
                                                             if blk.kind == "heading" {
-                                                                h2 { key: "db-{bi}", class: "gdoc-heading",
+                                                                h2 { key: "db-{pi}-{bi}", class: "gdoc-heading",
                                                                     if blk.runs.is_empty() {
                                                                         "{blk.text}"
                                                                     } else {
                                                                         for (ri, r) in blk.runs.iter().enumerate() {
-                                                                            span { key: "dr-{bi}-{ri}", style: "{docx_run_style(r, dark_reader())}", "{r.text}" }
+                                                                            span { key: "dr-{pi}-{bi}-{ri}", style: "{docx_run_style(r, dark_reader())}", "{r.text}" }
                                                                         }
                                                                     }
                                                                 }
                                                             } else if blk.kind == "list" {
-                                                                p { key: "db-{bi}", class: "gdoc-list-item",
+                                                                p { key: "db-{pi}-{bi}", class: "gdoc-list-item",
                                                                     if blk.runs.is_empty() {
                                                                         "• {blk.text}"
                                                                     } else {
                                                                         "• "
                                                                         for (ri, r) in blk.runs.iter().enumerate() {
-                                                                            span { key: "dr-{bi}-{ri}", style: "{docx_run_style(r, dark_reader())}", "{r.text}" }
+                                                                            span { key: "dr-{pi}-{bi}-{ri}", style: "{docx_run_style(r, dark_reader())}", "{r.text}" }
                                                                         }
                                                                     }
                                                                 }
                                                             } else {
-                                                                p { key: "db-{bi}", class: "gdoc-para",
+                                                                p { key: "db-{pi}-{bi}", class: "gdoc-para",
                                                                     if blk.runs.is_empty() {
                                                                         "{blk.text}"
                                                                     } else {
                                                                         for (ri, r) in blk.runs.iter().enumerate() {
-                                                                            span { key: "dr-{bi}-{ri}", style: "{docx_run_style(r, dark_reader())}", "{r.text}" }
+                                                                            span { key: "dr-{pi}-{bi}-{ri}", style: "{docx_run_style(r, dark_reader())}", "{r.text}" }
                                                                         }
                                                                     }
                                                                 }
@@ -792,9 +805,9 @@ pub fn FsQuickLook(
                                                             table { class: "gdoc-sheet-table",
                                                                 tbody {
                                                                     for (ri, row) in s.rows.iter().enumerate() {
-                                                                        tr { key: "dt-{ri}",
+                                                                        tr { key: "dt-{pi}-{ri}",
                                                                             for (ci, cell) in row.iter().enumerate() {
-                                                                                td { key: "dc-{ri}-{ci}", "{cell}" }
+                                                                                td { key: "dc-{pi}-{ri}-{ci}", "{cell}" }
                                                                             }
                                                                         }
                                                                     }
@@ -806,7 +819,7 @@ pub fn FsQuickLook(
                                                         div { class: "gdoc-media-grid",
                                                             for (ii, src) in s.images.iter().enumerate() {
                                                                 img {
-                                                                    key: "dimg-{ii}",
+                                                                    key: "dimg-{pi}-{ii}",
                                                                     class: "gdoc-media-img",
                                                                     src: "{src}",
                                                                     alt: "",
@@ -820,7 +833,7 @@ pub fn FsQuickLook(
                                                             span { class: "gdoc-links-title", "Links" }
                                                             for (li, href) in s.links.iter().enumerate() {
                                                                 a {
-                                                                    key: "dlnk-{li}",
+                                                                    key: "dlnk-{pi}-{li}",
                                                                     class: "gdoc-link-pill",
                                                                     href: "{href}",
                                                                     target: "_blank",
@@ -908,8 +921,35 @@ pub fn FsQuickLook(
                                 "pptx" => {
                                     let sw = if doc.slide_w > 10.0 { doc.slide_w } else { 960.0 };
                                     let sh = if doc.slide_h > 10.0 { doc.slide_h } else { 540.0 };
+                                    let total_slides = doc.sections.len().max(1);
                                     rsx! {
-                                        div { class: "gdoc-slides-stage",
+                                        div {
+                                            class: "gdoc-slides-stage",
+                                            ontouchstart: move |e: TouchEvent| {
+                                                if let Some(t) = e.data().touches().first() {
+                                                    let c = t.client_coordinates();
+                                                    slide_touch_start.set(Some((c.x, c.y)));
+                                                }
+                                            },
+                                            ontouchend: move |e: TouchEvent| {
+                                                if let (Some((sx, sy)), Some(t)) = (slide_touch_start(), e.data().touches_changed().first()) {
+                                                    let c = t.client_coordinates();
+                                                    let dx = c.x - sx;
+                                                    let dy = c.y - sy;
+                                                    if dx.abs() > 55.0 && dx.abs() > dy.abs() * 1.4 {
+                                                        let cur = slide_cursor();
+                                                        let next = if dx < 0.0 {
+                                                            (cur + 1).min(total_slides)
+                                                        } else {
+                                                            cur.saturating_sub(1).max(1)
+                                                        };
+                                                        slide_cursor.set(next);
+                                                        let js = format!("var el=document.getElementById('gdoc-sl-{next}'); if(el) el.scrollIntoView({{behavior:'smooth',block:'start'}});");
+                                                        let _ = document::eval(&js);
+                                                    }
+                                                }
+                                                slide_touch_start.set(None);
+                                            },
                                             if doc.truncated {
                                                 div { class: "fs-quicklook-truncated", "Preview capped at 120 slides. Use ⋮ → Open with app for full deck." }
                                             }
@@ -1172,8 +1212,13 @@ pub fn FsQuickLook(
                     } else {
                         match kind.as_str() {
                             "image" => rsx! {
-                                div { class: "fs-quicklook-media",
-                                    img { class: "fs-quicklook-image", src: "{raw_url}", alt: "{entry.name}" }
+                                div { class: "fs-quicklook-media is-full-photo",
+                                    img {
+                                        class: "fs-quicklook-image",
+                                        src: "{raw_url}",
+                                        alt: "{entry.name}",
+                                        style: format!("transform: scale({:.2}); transform-origin: center center; transition: transform 0.16s ease;", zoom()),
+                                    }
                                 }
                             },
                             "video" => rsx! {

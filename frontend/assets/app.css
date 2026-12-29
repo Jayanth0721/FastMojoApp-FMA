@@ -10154,6 +10154,30 @@ video.player-video::-webkit-media-text-track-container {
   color: #ffffff;
 }
 
+/* High-contrast frosted glass surface for Home Storage card & tiles */
+[data-theme="glass"] .home-storage-card,
+[data-theme="glass"] .home-storage-tile {
+  background: rgba(15, 23, 42, 0.42) !important;
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  border: 1px solid rgba(255, 255, 255, 0.22) !important;
+  box-shadow: 0 10px 30px rgba(2, 6, 23, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+[data-theme="glass"] .home-storage-card .home-storage-eyebrow,
+[data-theme="glass"] .home-storage-card .home-storage-path,
+[data-theme="glass"] .home-storage-card .home-storage-total,
+[data-theme="glass"] .home-storage-card .home-storage-divider,
+[data-theme="glass"] .home-storage-card .home-storage-meta,
+[data-theme="glass"] .home-storage-tile .home-storage-tile-meta span {
+  color: rgba(241, 245, 249, 0.86) !important;
+}
+
+[data-theme="glass"] .home-storage-card .home-storage-used,
+[data-theme="glass"] .home-storage-tile .home-storage-tile-meta strong {
+  color: #ffffff !important;
+}
+
 /* Radial Format Picker Wheel */
 .radial-picker-backdrop {
   position: fixed;
@@ -17845,10 +17869,46 @@ video.player-video::-webkit-media-text-track-container {
     color: #cbd5e1;
 }
 
+.gdoc-shell .fs-quicklook-media.is-full-photo {
+    width: 100%;
+    height: 100%;
+    flex: 1 1 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: auto;
+    background: #05070b;
+    padding: 8px;
+}
+
+.gdoc-shell .fs-quicklook-media.is-full-photo .fs-quicklook-image {
+    max-width: 100%;
+    max-height: 100%;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    border-radius: 4px;
+}
+
 /* Google Docs Print Layout mode for DOCX */
 .gdoc-shell.is-print-layout .gdoc-paper-stage {
     background: #1e222a;
     padding: 20px 14px 36px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 20px;
+}
+
+.gdoc-page-num-pill {
+    display: inline-block;
+    margin-bottom: 12px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.08);
+    color: #475569;
+    font-size: 0.7rem;
+    font-weight: 600;
 }
 
 .gdoc-shell.is-print-layout .gdoc-paper-sheet {
@@ -18116,18 +18176,34 @@ video.player-video::-webkit-media-text-track-container {
         color: var(--primary);
     }
 
-    /* Always keep stacked desktop toolbars hidden on mobile; ⋮ opens a clean Bottom Sheet instead */
+    /* Always keep stacked desktop toolbars hidden on mobile; ⋮ opens a clean Bottom Sheet instead.
+       Allow .fs-action-row.is-visible when 1+ item is selected or clipboard is active! */
     .fs-explorer .fs-tabs-bar,
     .fs-explorer .fs-title-actions,
     .fs-explorer .fs-sidebar,
-    .fs-explorer .fs-search-row,
-    .fs-explorer .fs-action-row,
+    .fs-explorer:not(.is-search-open) .fs-search-row,
+    .fs-explorer .fs-action-row.is-hidden-empty,
     .fs-explorer .fs-nav-row,
     .fs-explorer:not(.is-address-open) .fs-address-row,
     .fs-explorer .fs-view-bar,
     .fs-explorer .fs-view-toggle,
     .fs-explorer .fs-hidden-toggle {
         display: none !important;
+    }
+    .fs-explorer .fs-action-row.is-visible {
+        display: flex !important;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        gap: 6px;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+        margin-bottom: 6px;
+    }
+    .fs-explorer .fs-action-row.is-visible::-webkit-scrollbar {
+        display: none;
+    }
+    .fs-explorer .fs-action-row.is-visible > * {
+        flex-shrink: 0;
     }
 
     /* Mobile File Manager ⋮ Bottom Sheet */
@@ -18367,5 +18443,84 @@ video.player-video::-webkit-media-text-track-container {
     }
     h3.controls-mobile-only {
         display: block;
+    }
+
+    /* Mobile Convert & PDF Studio overflow + wrapping fixes */
+    .convert-workspace,
+    .convert-workspace > *,
+    .pdf-studio-section,
+    .studio-mode-bar,
+    .queue-panel,
+    .queue-cards-container,
+    .queue-item-card,
+    .dropzone-card,
+    .acrobat-shell {
+        max-width: 100% !important;
+        min-width: 0 !important;
+        box-sizing: border-box !important;
+    }
+    .convert-workspace {
+        overflow-x: hidden !important;
+    }
+    .convert-workspace .feature-pills,
+    .convert-workspace .quick-target-row,
+    .convert-workspace .queue-top-actions,
+    .convert-workspace .queue-target-row,
+    .convert-workspace .queue-item-header,
+    .convert-workspace .queue-item-actions,
+    .convert-workspace .format-chips,
+    .convert-workspace .supported-formats-row,
+    .convert-workspace .batch-action-row,
+    .pdf-form-row,
+    .scan-options-grid,
+    .scan-page-size-row {
+        flex-wrap: wrap !important;
+        max-width: 100% !important;
+    }
+    .scan-options-grid {
+        grid-template-columns: 1fr !important;
+    }
+    .acrobat-top-bar {
+        flex-wrap: wrap !important;
+        overflow-x: hidden !important;
+        gap: 6px !important;
+    }
+    .acrobat-top-bar .acrobat-mode-tabs {
+        display: flex !important;
+        flex-wrap: wrap !important;
+        gap: 4px !important;
+        max-width: 100% !important;
+    }
+    .toast-viewport .toast,
+    .toast-item {
+        max-width: 100% !important;
+        overflow-wrap: anywhere !important;
+        word-break: break-word !important;
+    }
+
+    /* Radial Conversion Wheel: fit cleanly inside mobile viewport with strong scrim */
+    .radial-picker-backdrop {
+        background: rgba(5, 8, 15, 0.78) !important;
+        backdrop-filter: blur(8px) !important;
+        -webkit-backdrop-filter: blur(8px) !important;
+        padding: 16px !important;
+    }
+    .radial-picker-wheel,
+    .radial-picker-stage {
+        width: min(86vw, 310px) !important;
+        height: min(86vw, 310px) !important;
+        max-width: 310px !important;
+        max-height: 310px !important;
+    }
+    .radial-center-hub {
+        width: 104px !important;
+        height: 104px !important;
+        font-size: 0.78rem !important;
+    }
+    .radial-center-name {
+        max-width: 84px !important;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
 }

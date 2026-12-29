@@ -554,6 +554,11 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread { shareFileInExternalApp(rawPath, mime) }
                 }
             }
+            "print_external_file" -> {
+                val rawPath = msg.optString("path", "").trim()
+                val mime = msg.optString("mime", "").trim()
+                runOnUiThread { printFileOrWebView(rawPath, mime) }
+            }
             "set_orientation" -> {
                 val mode = msg.optString("mode", "portrait").trim().lowercase()
                 runOnUiThread {
@@ -1158,6 +1163,66 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent.createChooser(sendIntent, "Share via"))
         }.onFailure {
             Toast.makeText(this, "Unable to open share sheet", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun printFileOrWebView(rawPath: String, requestedMime: String) {
+        val printManager = getSystemService(Context.PRINT_SERVICE) as? android.print.PrintManager
+        if (printManager == null) {
+            Toast.makeText(this, "Print service unavailable", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val file = if (rawPath.isNotEmpty()) java.io.File(rawPath) else null
+        val jobName = file?.name?.takeIf { it.isNotBlank() } ?: "FastMojoApp Document"
+        val isPdf = file != null && file.exists() && file.isFile &&
+            (file.extension.equals("pdf", ignoreCase = true) || requestedMime.equals("application/pdf", ignoreCase = true))
+
+        if (isPdf && file != null) {
+            val adapter = object : android.print.PrintDocumentAdapter() {
+                override fun onLayout(
+                    oldAttributes: android.print.PrintAttributes?,
+                    newAttributes: android.print.PrintAttributes,
+                    cancellationSignal: android.os.CancellationSignal?,
+                    callback: LayoutResultCallback,
+                    extras: android.os.Bundle?,
+                ) {
+                    if (cancellationSignal?.isCanceled == true) {
+                        callback.onLayoutCancelled()
+                        return
+                    }
+                    val info = android.print.PrintDocumentInfo.Builder(file.name)
+                        .setContentType(android.print.PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+                        .setPageCount(android.print.PrintDocumentInfo.PAGE_COUNT_UNKNOWN)
+                        .build()
+                    callback.onLayoutFinished(info, true)
+                }
+
+                override fun onWrite(
+                    pages: Array<out android.print.PageRange>?,
+                    destination: android.os.ParcelFileDescriptor,
+                    cancellationSignal: android.os.CancellationSignal?,
+                    callback: WriteResultCallback,
+                ) {
+                    try {
+                        java.io.FileInputStream(file).use { input ->
+                            java.io.FileOutputStream(destination.fileDescriptor).use { output ->
+                                input.copyTo(output)
+                            }
+                        }
+                        if (cancellationSignal?.isCanceled == true) {
+                            callback.onWriteCancelled()
+                        } else {
+                            callback.onWriteFinished(arrayOf(android.print.PageRange.ALL_PAGES))
+                        }
+                    } catch (e: Exception) {
+                        callback.onWriteFailed(e.message)
+                    }
+                }
+            }
+            printManager.print(jobName, adapter, android.print.PrintAttributes.Builder().build())
+        } else if (::webView.isInitialized) {
+            val adapter = webView.createPrintDocumentAdapter(jobName)
+            printManager.print(jobName, adapter, android.print.PrintAttributes.Builder().build())
         }
     }
 

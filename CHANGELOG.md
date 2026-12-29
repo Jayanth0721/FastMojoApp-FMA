@@ -2,6 +2,17 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.38]
+- **Feature — Default Blueprint Music Cover Art:** Songs without embedded album artwork now display a crisp blueprint vinyl turntable illustration across Gallery, Media Library, full Music Player, and the mini-player bar.
+- **Feature — Real DOCX Page Breaks in Print Layout:** Word documents now split into separate white pages using real page breaks, section breaks, and Word's saved page endings with `Page X / Y` indicators.
+- **Bug Fix — Android Native Printing:** **`⋮ → Print`** now opens Android's real Print / Save-as-PDF dialog (streaming original vector PDFs directly).
+- **Bug Fix — Desktop Documents & Audio Discovery:** Fixed Desktop Documents only showing `.md`/`.txt` files (now shows PDF, DOCX, PPTX, XLSX, and more) and expanded Desktop Audio/Video scanning to include Downloads, Desktop, Documents, and OneDrive.
+- **Improvement — Mobile File Manager Actions & Search:** Selecting any file now reveals Rename, Copy, Cut, Paste, Delete, Quick Look & Shelf on phones; added pull-to-refresh with subtle haptic buzz and a **`Search This Folder`** toggle inside **`⋮ → Quick Folders & Tabs`**.
+- **Improvement — Full-Screen Photo Preview from File Manager:** Opening photos in File Manager now uses the full-screen dark viewer with zoom, share, download, and file details.
+- **Bug Fix — Mobile Convert Studio & Radial Wheel:** Fixed right-edge overflows across Converter, Scan-to-PDF, and PDF Workbench, and scaled the radial conversion wheel cleanly to fit phones with a blurred scrim.
+- **Bug Fix — PPTX Auto-Fit & Swipe:** Added `normAutofit` font scaling to prevent dense text clipping and horizontal swipe left/right to jump between slides.
+- **Bug Fix — Glass Theme Contrast:** Fixed washed-out white text on the Home Storage card & tiles in Glass theme.
+
 ## [v0.9.37]
 - **Feature — Dedicated About Page:** Separated **About** from **Guide** and added it to the menu bar with project overview, AGPL-3.0 open-source license details, and contribution links.
 - **Improvement — Mobile File Manager:** Moved the item count next to **File Manager** at the top, expanded the folder list to fill the full phone height, and increased row readability.

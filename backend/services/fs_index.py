@@ -54,12 +54,18 @@ _TYPE_ALIASES = {
     "picture": "image", "pictures": "image", "img": "image",
     "pdf": "pdf", "pdfs": "pdf",
     "archive": "archive", "archives": "archive", "zip": "archive", "compressed": "archive",
-    "text": "text", "doc": "text", "docs": "text", "document": "text", "documents": "text",
+    "text": "text", "doc": "document", "docs": "document", "document": "document", "documents": "document",
     "note": "text", "notes": "text",
     "folder": "folder", "folders": "folder", "dir": "folder", "dirs": "folder",
     "directory": "folder", "directories": "folder",
     "file": "file", "files": "file",
 }
+
+_DOCUMENT_EXTS = (
+    "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx",
+    "txt", "md", "markdown", "rtf", "odt", "ods", "odp",
+    "csv", "tsv", "epub",
+)
 
 _SIZE_RE = re.compile(r"^(>=|<=|>|<|=)?\s*(\d+(?:\.\d+)?)\s*([kmgt]?i?b?|[kmgt])?$", re.IGNORECASE)
 _TOKEN_RE = re.compile(r'(?:[^\s"]+|"[^"]*")+')
@@ -711,8 +717,10 @@ def _entry_matches(
             return False
     if filters["types"]:
         kinds, wants_file = _kinds_for_types(filters["types"])
+        wants_doc = not is_dir and "document" in kinds and ext.lower().lstrip(".") in _DOCUMENT_EXTS
         if not (
             (is_dir and "folder" in kinds)
+            or wants_doc
             or (not is_dir and (kind in kinds or (wants_file and kind != "folder")))
         ):
             return False
@@ -827,6 +835,11 @@ def _search_index(
             if "folder" in kinds:
                 sub.append("is_dir = 1")
                 kinds = [k for k in kinds if k != "folder"]
+            if "document" in kinds:
+                dmarks = ",".join("?" for _ in _DOCUMENT_EXTS)
+                sub.append(f"(is_dir = 0 AND LOWER(LTRIM(ext, '.')) IN ({dmarks}))")
+                params.extend(_DOCUMENT_EXTS)
+                kinds = [k for k in kinds if k != "document"]
             if kinds:
                 marks = ",".join("?" for _ in kinds)
                 sub.append(f"(is_dir = 0 AND kind IN ({marks}))")

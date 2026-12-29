@@ -258,7 +258,8 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
         if ext == "docx":
             data = zf.read("word/document.xml")
             root = ET.fromstring(data)
-            blocks: list[dict[str, str]] = []
+            blocks: list[dict[str, Any]] = []
+            pages: list[dict[str, Any]] = []
             rows: list[list[str]] = []
             truncated = False
             body = next((el for el in root.iter() if local(el.tag) == "body"), root)
@@ -266,6 +267,7 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                 tag = local(child.tag)
                 if tag == "p":
                     kind = "paragraph"
+                    has_page_break = False
                     for el in child.iter():
                         lt = local(el.tag)
                         if lt == "pStyle":
@@ -274,6 +276,12 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                                 kind = "heading"
                         elif lt == "numPr":
                             kind = "list"
+                        elif lt in ("lastRenderedPageBreak", "sectPr"):
+                            has_page_break = True
+                        elif lt == "br":
+                            bt = next((v for k, v in el.attrib.items() if local(k) == "type"), "")
+                            if bt == "page":
+                                has_page_break = True
                     runs: list[dict[str, Any]] = []
                     txt_parts: list[str] = []
                     for r_el in child:
@@ -336,6 +344,9 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                             blocks.append({"kind": kind, "text": txt, "runs": runs})
                         else:
                             truncated = True
+                    if has_page_break and blocks and len(pages) < 120:
+                        pages.append({"title": f"Page {len(pages) + 1}", "blocks": blocks, "rows": [], "images": [], "links": []})
+                        blocks = []
                 elif tag == "tbl":
                     for tr in child:
                         if local(tr.tag) != "tr":
@@ -366,7 +377,19 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                                 imgs.append(media_url(n))
                         except Exception:
                             pass
-            return {"kind": "docx", "sections": [{"title": "Document", "blocks": blocks, "rows": rows, "images": imgs, "links": links}], "truncated": truncated}
+            if blocks or not pages:
+                pages.append({
+                    "title": "Document" if not pages else f"Page {len(pages) + 1}",
+                    "blocks": blocks,
+                    "rows": rows,
+                    "images": imgs,
+                    "links": links,
+                })
+            else:
+                pages[-1]["rows"] = rows
+                pages[-1]["images"] = imgs
+                pages[-1]["links"] = links
+            return {"kind": "docx", "sections": pages, "truncated": truncated}
 
         if ext == "xlsx":
             shared: list[str] = []
@@ -705,6 +728,15 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                                     elif lt in ("srgbClr", "schemeClr") and not fill:
                                         fill = resolve_clr(sub)
                             el_font_family = ""
+                            el_font_scale = 1.0
+                            for na in child.iter():
+                                if local(na.tag) == "normAutofit" and na.attrib.get("fontScale"):
+                                    try:
+                                        ratio = float(na.attrib["fontScale"]) / 100000.0
+                                        if 0.25 <= ratio <= 1.0:
+                                            el_font_scale = ratio
+                                    except Exception:
+                                        pass
                             el_runs: list[dict[str, Any]] = []
                             auto_num = 0
                             for p_el in child.iter():
@@ -820,10 +852,15 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                             if w > 1.0 and h > 1.0:
                                 joined = "\n".join(lines)
                                 if joined:
+                                    final_font = font_size * el_font_scale if el_font_scale < 0.999 else font_size
+                                    if el_font_scale < 0.999:
+                                        for rr in el_runs:
+                                            if rr.get("font_size", 0.0) > 1.0:
+                                                rr["font_size"] *= el_font_scale
                                     elements.append({
                                         "kind": "text", "x": x, "y": y, "w": w, "h": h,
                                         "text": joined, "fill": fill, "color": color,
-                                        "font_size": font_size, "font_family": el_font_family,
+                                        "font_size": final_font, "font_family": el_font_family,
                                         "bold": bold, "align": align, "src": "", "shape": shape,
                                         "runs": el_runs,
                                     })

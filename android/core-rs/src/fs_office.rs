@@ -370,6 +370,8 @@ fn parse_docx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
     let mut p_text = String::new();
     let mut p_kind = "paragraph";
     let mut p_runs: Vec<OfficeTextRun> = Vec::new();
+    let mut pages: Vec<OfficePreviewSection> = Vec::new();
+    let mut page_break_pending = false;
     let mut in_t = false;
     let mut in_r = false;
     let mut r_font = String::new();
@@ -447,9 +449,19 @@ fn parse_docx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
                     p_text.push(' ');
                     if in_r { r_text.push(' '); }
                 }
+                b"lastRenderedPageBreak" if !in_table => {
+                    page_break_pending = true;
+                }
+                b"sectPr" if in_p && !in_table => {
+                    page_break_pending = true;
+                }
                 b"br" if in_p => {
-                    p_text.push('\n');
-                    if in_r { r_text.push('\n'); }
+                    if !in_table && attr_str(e, b"type").as_deref() == Some("page") {
+                        page_break_pending = true;
+                    } else {
+                        p_text.push('\n');
+                        if in_r { r_text.push('\n'); }
+                    }
                 }
                 _ => {}
             },
@@ -495,9 +507,26 @@ fn parse_docx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
                                 text: trimmed.to_string(),
                                 runs: std::mem::take(&mut p_runs),
                             });
+                            if page_break_pending && pages.len() < 120 {
+                                page_break_pending = false;
+                                let pnum = pages.len() + 1;
+                                pages.push(OfficePreviewSection {
+                                    title: format!("Page {pnum}"),
+                                    blocks: std::mem::take(&mut blocks),
+                                    ..Default::default()
+                                });
+                            }
                         } else {
                             truncated = true;
                         }
+                    } else if page_break_pending && !in_cell && !blocks.is_empty() && pages.len() < 120 {
+                        page_break_pending = false;
+                        let pnum = pages.len() + 1;
+                        pages.push(OfficePreviewSection {
+                            title: format!("Page {pnum}"),
+                            blocks: std::mem::take(&mut blocks),
+                            ..Default::default()
+                        });
                     }
                     p_text.clear();
                     p_runs.clear();
@@ -552,16 +581,29 @@ fn parse_docx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
         .map(|p| office_media_url(raw_path, p))
         .collect();
 
-    Ok(OfficePreviewResponse {
-        kind: "docx".to_string(),
-        sections: vec![OfficePreviewSection {
-            title: "Document".to_string(),
+    if !blocks.is_empty() || pages.is_empty() {
+        let title = if pages.is_empty() {
+            "Document".to_string()
+        } else {
+            format!("Page {}", pages.len() + 1)
+        };
+        pages.push(OfficePreviewSection {
+            title,
             blocks,
             rows: table_rows,
             images,
             links,
             ..Default::default()
-        }],
+        });
+    } else if let Some(last) = pages.last_mut() {
+        last.rows = table_rows;
+        last.images = images;
+        last.links = links;
+    }
+
+    Ok(OfficePreviewResponse {
+        kind: "docx".to_string(),
+        sections: pages,
         truncated,
         ..Default::default()
     })
@@ -922,6 +964,7 @@ fn parse_slide_canvas(
     let mut cur_fill = String::new();
     let mut cur_color = String::new();
     let mut cur_font = 0.0_f64;
+    let mut cur_font_scale = 1.0_f64;
     let mut cur_font_family = String::new();
     let mut cur_bold = false;
     let mut cur_align = "left".to_string();
@@ -961,6 +1004,7 @@ fn parse_slide_canvas(
                     cur_x = 0.0; cur_y = 0.0; cur_w = 0.0; cur_h = 0.0;
                     cur_fill.clear(); cur_color.clear();
                     cur_font = 0.0; cur_bold = false;
+                    cur_font_scale = 1.0;
                     cur_font_family.clear();
                     cur_align = "left".to_string();
                     cur_shape = "rect".to_string();
@@ -1032,6 +1076,14 @@ fn parse_slide_canvas(
                         let c = ch.trim();
                         if !c.is_empty() {
                             p_prefix = format!("{c} ");
+                        }
+                    }
+                }
+                b"normAutofit" if in_sp => {
+                    if let Some(fs) = attr_f64(e, b"fontScale") {
+                        let ratio = fs / 100_000.0;
+                        if (0.25..=1.0).contains(&ratio) {
+                            cur_font_scale = ratio;
                         }
                     }
                 }
@@ -1271,6 +1323,14 @@ fn parse_slide_canvas(
                         }
                     }
                 }
+                b"normAutofit" if in_sp => {
+                    if let Some(fs) = attr_f64(e, b"fontScale") {
+                        let ratio = fs / 100_000.0;
+                        if (0.25..=1.0).contains(&ratio) {
+                            cur_font_scale = ratio;
+                        }
+                    }
+                }
                 b"br" if in_p => p_text.push('\n'),
                 _ => {}
             },
@@ -1383,6 +1443,16 @@ fn parse_slide_canvas(
                     let text = cur_lines.join("\n");
                     if elements.len() < MAX_SLIDE_ELEMENTS && tw > 1.0 && th > 1.0 {
                         if !text.is_empty() {
+                            let mut final_runs = std::mem::take(&mut cur_runs);
+                            let mut final_font = cur_font;
+                            if cur_font_scale < 0.999 {
+                                final_font *= cur_font_scale;
+                                for r in &mut final_runs {
+                                    if r.font_size > 1.0 {
+                                        r.font_size *= cur_font_scale;
+                                    }
+                                }
+                            }
                             elements.push(OfficeSlideElement {
                                 kind: "text".to_string(),
                                 x: tx,
@@ -1392,13 +1462,13 @@ fn parse_slide_canvas(
                                 text,
                                 fill: cur_fill.clone(),
                                 color: cur_color.clone(),
-                                font_size: cur_font,
+                                font_size: final_font,
                                 font_family: cur_font_family.clone(),
                                 bold: cur_bold,
                                 align: cur_align.clone(),
                                 src: String::new(),
                                 shape: cur_shape.clone(),
-                                runs: std::mem::take(&mut cur_runs),
+                                runs: final_runs,
                             });
                         } else if !cur_fill.is_empty() {
                             elements.push(OfficeSlideElement {

@@ -1597,7 +1597,7 @@ pub fn Convert() -> Element {
                                     Icon { kind: cat_icon, size: 26 }
                                     span { class: "radial-center-ext", "{center_ext}" }
                                     strong { class: "radial-center-name", title: "{rad_item.name}", "{center_title}" }
-                                    span { class: "radial-center-hint", "Esc to close" }
+                                    span { class: "radial-center-hint", "Tap outside" }
                                 }
                                 button {
                                     class: if radial_auto_convert() { "radial-auto-pill active" } else { "radial-auto-pill" },

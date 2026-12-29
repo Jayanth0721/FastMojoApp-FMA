@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 use crate::components::icons::{Icon, IconKind};
 use crate::components::toast::use_toast;
 
-const LOGO_ASSET: Asset = asset!("/assets/logo.jpeg");
+const DEFAULT_MUSIC_COVER: Asset = asset!("/assets/music_cover_default.svg");
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct MusicTrack {
@@ -450,9 +450,10 @@ pub fn MusicPlayerOverlay() -> Element {
                                 } else {
                                     div { class: "music-card-art-fallback",
                                         img {
-                                            class: "music-card-fallback-logo",
-                                            src: LOGO_ASSET.to_string(),
-                                            alt: "FastMojo",
+                                            class: "music-card-art-bg",
+                                            src: DEFAULT_MUSIC_COVER,
+                                            alt: "Music",
+                                            style: "width: 100%; height: 100%; object-fit: cover;",
                                         }
                                     }
                                 }
@@ -608,7 +609,7 @@ pub fn MusicPlayerOverlay() -> Element {
                 onclick: move |_| state.expanded.set(true),
                 img {
                     class: "music-island-thumb",
-                    src: if let Some(ref c) = *cover_url.read() { c.clone() } else { LOGO_ASSET.to_string() },
+                    src: if let Some(ref c) = *cover_url.read() { c.clone() } else { DEFAULT_MUSIC_COVER.to_string() },
                     alt: "",
                 }
                 div { class: "music-island-meta",

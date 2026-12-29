@@ -14,6 +14,8 @@ use crate::components::update_modal::{now_epoch_ms, stamp_last_check};
 use crate::pages::LostAtSeaView;
 use super::media_helpers::*;
 
+const DEFAULT_MUSIC_COVER: Asset = asset!("/assets/music_cover_default.svg");
+
 fn stop_active_streaming_session(
     api: &ApiClient,
     filename: &str,
@@ -1183,8 +1185,11 @@ pub fn Media() -> Element {
                                                 span { class: "badge-video", "VIDEO" }
                                             },
                                             MediaCategory::Audio => rsx! {
-                                                div { class: "thumb-icon",
-                                                    Icon { kind: IconKind::Music, size: 36 }
+                                                img {
+                                                    class: "media-thumb-img",
+                                                    src: DEFAULT_MUSIC_COVER,
+                                                    alt: "Music",
+                                                    style: "width: 100%; height: 100%; object-fit: cover;",
                                                 }
                                                 span { class: "badge-audio", "AUDIO" }
                                             },
@@ -2282,7 +2287,11 @@ pub fn Media() -> Element {
                                                                                         span { class: "lf-gallery-tile-title", "{display_name}" }
                                                                                     } else {
                                                                                         div { class: "lf-gallery-audio-tile",
-                                                                                            Icon { kind: IconKind::Music, size: 26 }
+                                                                                            img {
+                                                                                                src: DEFAULT_MUSIC_COVER,
+                                                                                                alt: "",
+                                                                                                style: "position:absolute;inset:0;width:100%;height:100%;object-fit:cover;",
+                                                                                            }
                                                                                             img {
                                                                                                 class: "lf-audio-cover",
                                                                                                 src: "{thumb_url}",
@@ -2387,7 +2396,11 @@ pub fn Media() -> Element {
                                                                         if prefs.show_thumb {
                                                                             div { class: "lf-folder-icon lf-file-icon lf-audio-icon-wrap",
                                                                                 if is_aud {
-                                                                                    Icon { kind: IconKind::Music, size: 26 }
+                                                                                    img {
+                                                                                        src: DEFAULT_MUSIC_COVER,
+                                                                                        alt: "",
+                                                                                        style: "position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:inherit;",
+                                                                                    }
                                                                                     img {
                                                                                         class: "lf-audio-cover",
                                                                                         src: "/api/media/local-thumb/{item.id}",

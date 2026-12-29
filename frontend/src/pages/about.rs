@@ -62,7 +62,7 @@ pub fn About() -> Element {
                     }
                     div { class: "tutorial-card-title",
                         span { "FASTMOJOAPP" }
-                        h3 { "FastMojoApp v0.9.37 · AGPL-3.0" }
+                        h3 { "FastMojoApp v0.9.38 · AGPL-3.0" }
                     }
                 }
                 div { class: "tutorial-card-body",

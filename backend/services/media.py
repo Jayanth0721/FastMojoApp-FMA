@@ -1058,7 +1058,7 @@ def _local_scan_roots() -> list[Path]:
 
     candidates: list[Path] = []
     home = Path.home()
-    for name in ("Videos", "Music"):
+    for name in ("Videos", "Music", "Downloads", "Desktop", "Documents", "OneDrive"):
         p = home / name
         if p.is_dir():
             candidates.append(p)
@@ -1112,9 +1112,9 @@ def _scan_dir_for_media(
                 if not entry.is_file():
                     continue
                 ext = entry.suffix.lower()
-                if ext in VIDEO_EXTENSIONS:
+                if ext in VIDEO_EXTENSIONS or ext in {".ts", ".mts", ".m2ts", ".3gp"}:
                     kind = "video"
-                elif ext in AUDIO_EXTENSIONS:
+                elif ext in AUDIO_EXTENSIONS or ext in {".opus", ".aiff", ".amr"}:
                     kind = "audio"
                 else:
                     continue
@@ -1177,9 +1177,9 @@ def list_local_media_folder_items(folder_id: str) -> dict[str, Any]:
         if entry.name.startswith(".") or not entry.is_file() or entry.is_symlink():
             continue
         ext = entry.suffix.lower()
-        if ext in VIDEO_EXTENSIONS:
+        if ext in VIDEO_EXTENSIONS or ext in {".ts", ".mts", ".m2ts", ".3gp"}:
             category = "video"
-        elif ext in AUDIO_EXTENSIONS:
+        elif ext in AUDIO_EXTENSIONS or ext in {".opus", ".aiff", ".amr"}:
             category = "audio"
         else:
             continue
