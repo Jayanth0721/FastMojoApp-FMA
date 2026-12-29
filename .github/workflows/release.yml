@@ -523,6 +523,13 @@ jobs:
       - name: List Final Release Files
         run: ls -lh dist-release
 
+      - name: Checkout Changelog for Release Notes
+        uses: actions/checkout@v4
+        with:
+          path: _changelog_src
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+
       - name: Build User-Facing Release Notes
         id: notes
         env:
@@ -531,7 +538,8 @@ jobs:
           python3 - <<'PY'
           import os, re, textwrap
           tag = os.environ["TAG_NAME"].strip()
-          changelog = open("CHANGELOG.md", encoding="utf-8").read()
+          changelog_path = "_changelog_src/CHANGELOG.md"
+          changelog = open(changelog_path, encoding="utf-8").read() if os.path.exists(changelog_path) else ""
           m = re.search(rf"^## \[{re.escape(tag)}\]\s*\n(.*?)(?=^## \[|\Z)", changelog, re.M | re.S)
           whats_new = m.group(1).strip() if m else "- Bug fixes and improvements."
           tail = textwrap.dedent("""\
