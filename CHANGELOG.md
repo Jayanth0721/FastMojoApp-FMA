@@ -2,6 +2,12 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.50]
+### Fixed
+- **Desktop PDF viewer blurry pages** - Removed the global full-width PDF sheet stretch on desktop (kept edge-to-edge only on mobile) and scaled rendered pages by device pixel ratio so pages stay crisp at fit-width and zoom levels.
+- **PDF Workbench Back button** - Added a top-bar Back button that closes the full-screen PDF view (or returns Home when no PDF is open).
+- **Desktop File Manager header** - Restored the circular Back button on desktop as well as mobile since the global topbar is hidden on the Files route.
+
 ## [v0.9.49]
 ### Fixed
 - **Mobile File Manager overlapping rows** - Increased mobile Details/List row heights (`56px`) in virtualization and CSS so the second metadata line (`Size | DD/MM/YYYY`) no longer overlaps the next folder row, and clipped row overflow cleanly.

@@ -20,6 +20,20 @@ use crate::components::icons::{Icon, IconKind};
 use crate::components::toast::use_toast;
 use crate::pages::pdf_tools::{OcrPanel, OrganizePageNumPanel, SignAnnotatePanel};
 
+/// Scale a logical PDF zoom by the device pixel ratio so rendered page images
+/// stay crisp on HiDPI displays (the CSS sheet still sizes by the logical zoom).
+fn pdf_render_zoom(logical_zoom: f64) -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    let dpr = web_sys::window()
+        .map(|w| w.device_pixel_ratio())
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .unwrap_or(1.0)
+        .clamp(1.0, 2.0);
+    #[cfg(not(target_arch = "wasm32"))]
+    let dpr = 1.0_f64;
+    (logical_zoom * dpr).clamp(0.5, 3.0)
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum TopMode {
     AllTools,
@@ -374,6 +388,7 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
     let api = use_api_client();
     let mut toast = use_toast();
 
+    let nav_back = use_navigator();
     let mut top_mode = use_signal(|| TopMode::AllTools);
     let mut view = use_signal(|| WorkbenchView::Canvas);
     let mut left_drawer_open = use_signal(|| true);
@@ -617,15 +632,16 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
             let mut cimg = companion_page_image;
             let layout_now = read_layout();
             let total_pgs = cards.read().len().max(1);
+            let render_z = pdf_render_zoom(z);
             pr.set(true);
             spawn(async move {
-                if let Ok(res) = api.pdf_render_page(&fname, bytes.clone(), target_pg, z, &pwd, &hidden).await {
+                if let Ok(res) = api.pdf_render_page(&fname, bytes.clone(), target_pg, render_z, &pwd, &hidden).await {
                     if res.success && !res.image.is_empty() {
                         pimg.set(res.image);
                     }
                 }
                 if layout_now == ReadLayout::TwoUp && target_pg < total_pgs {
-                    if let Ok(res2) = api.pdf_render_page(&fname, bytes, target_pg + 1, z, &pwd, &hidden).await {
+                    if let Ok(res2) = api.pdf_render_page(&fname, bytes, target_pg + 1, render_z, &pwd, &hidden).await {
                         if res2.success && !res2.image.is_empty() {
                             cimg.set(res2.image);
                         }
@@ -643,7 +659,7 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
         let api = api.clone();
         move |fname: String, raw: Vec<u8>, pwd: String| {
             let api = api.clone();
-            let z = canvas_zoom();
+            let z = pdf_render_zoom(canvas_zoom());
             let target_pg = current_page().max(1);
             let mut inspect_sig = inspect_info;
             let mut toast_sig = toast;
@@ -818,12 +834,53 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
             render_fn(current_page().max(1), canvas_zoom());
         })
     };
+    // Top-bar Back button: closes the full-screen PDF overlay when a document is
+    // open, otherwise returns to the Home workspace.
+    let pdf_back = {
+        let nav_c = nav_back.clone();
+        Callback::new(move |_: ()| {
+            if pdf_bytes.read().is_empty() {
+                nav_c.push(crate::app::Route::Home {});
+                return;
+            }
+            pdf_name.set(String::new());
+            pdf_bytes.set(Vec::new());
+            page_image.set(String::new());
+            companion_page_image.set(String::new());
+            thumbs.set(HashMap::new());
+            cards.set(Vec::new());
+            initial_cards.set(Vec::new());
+            undo_stack.set(Vec::new());
+            redo_stack.set(Vec::new());
+            markup_items.set(Vec::new());
+            measurements.set(Vec::new());
+            search_hits.set(Vec::new());
+            search_idx.set(0);
+            current_page.set(1);
+            selected_idx.set(0);
+            inspect_info.set(None);
+            out_file.set(None);
+            view.set(WorkbenchView::Canvas);
+            top_mode.set(TopMode::AllTools);
+            let _ = document::eval(
+                "if (window.__pdfcraft_blob) { URL.revokeObjectURL(window.__pdfcraft_blob); window.__pdfcraft_blob = null; }",
+            );
+        })
+    };
 
     rsx! {
         div { class: if has_pdf { "pdfcraft-workbench acrobat-shell has-open-pdf" } else { "pdfcraft-workbench acrobat-shell" },
             // Row 1: Acrobat Document Tab + Action Chrome Bar
             div { class: "acrobat-top-bar",
                 div { class: "acrobat-top-left",
+                    button {
+                        class: "icon-button acrobat-back-btn",
+                        r#type: "button",
+                        title: if has_pdf { "Close PDF" } else { "Back to Home" },
+                        aria_label: if has_pdf { "Close PDF" } else { "Back to Home" },
+                        onclick: move |_| pdf_back.call(()),
+                        Icon { kind: IconKind::ChevronLeft, size: 18 }
+                    }
                     label { class: "btn-primary sm", r#for: "pdfcraft-open-input",
                         Icon { kind: IconKind::Upload, size: 14 }
                         span { if has_pdf { "Open PDF" } else { "+ Open PDF" } }

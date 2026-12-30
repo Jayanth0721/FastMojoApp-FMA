@@ -13010,6 +13010,7 @@ video.player-video::-webkit-media-text-track-container {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  margin-left: auto;
 }
 
 .fs-btn {
@@ -19996,8 +19997,6 @@ video.player-video::-webkit-media-text-track-container {
 
 .acrobat-shell.has-open-pdf .acrobat-page-sheet {
     flex: 0 0 auto !important;
-    width: 100% !important;
-    max-width: 100% !important;
     height: auto !important;
 }
 
@@ -20005,6 +20004,30 @@ video.player-video::-webkit-media-text-track-container {
     width: 100% !important;
     height: auto !important;
     display: block !important;
+}
+
+/* Only stretch the PDF sheet edge-to-edge on phones; desktop keeps the zoom/fit
+   box from the inline style so the rendered page stays sharp instead of blurry. */
+@media (max-width: 760px) {
+    .acrobat-shell.has-open-pdf .acrobat-page-sheet {
+        width: 100% !important;
+        max-width: 100% !important;
+    }
+}
+
+.icon-button.acrobat-back-btn {
+    width: 34px;
+    height: 34px;
+    flex-shrink: 0;
+    color: #f8fafc;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.icon-button.acrobat-back-btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.16);
+    border-color: rgba(255, 255, 255, 0.3);
+    color: #ffffff;
 }
 
 /* File Manager clean mobile header (+ / Search / More) & 2-line row */
@@ -20016,9 +20039,20 @@ video.player-video::-webkit-media-text-track-container {
 }
 
 .fs-entry-sub-mobile,
-.fs-mob-back-btn,
 .fs-mob-header-actions {
     display: none;
+}
+
+/* File Manager back button is always available (desktop + mobile) since the
+   global shell topbar is hidden on the full-screen Files route. */
+.fs-mob-back-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 38px;
+    height: 38px;
+    border-radius: 999px;
+    flex-shrink: 0;
 }
 
 .fs-plus-backdrop {
@@ -20062,16 +20096,6 @@ video.player-video::-webkit-media-text-track-container {
 }
 
 @media (max-width: 760px) {
-    .fs-mob-back-btn {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 38px;
-        height: 38px;
-        border-radius: 999px;
-        flex-shrink: 0;
-    }
-
     .fs-mob-header-actions {
         display: inline-flex;
         align-items: center;
