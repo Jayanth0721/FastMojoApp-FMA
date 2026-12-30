@@ -865,7 +865,7 @@ pub fn Home() -> Element {
                                                     class: "icon-button sm",
                                                     to: Route::Media {},
                                                     title: "Open in Media Library",
-                                                    onclick: move |e| e.stop_propagation(),
+                                                    onclick: move |e: MouseEvent| e.stop_propagation(),
                                                     Icon { kind: IconKind::Play, size: 14 }
                                                 }
                                             } else {
