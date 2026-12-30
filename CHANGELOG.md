@@ -2,6 +2,18 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.44]
+### Fixed
+- **Video horizontal swipe-to-seek** — Swiping left/right on a video now smoothly scrubs through playback (with live HUD time readout) instead of triggering the tap `±10s` jump.
+- **Home Recent Files tap-to-view** — Tapping any item under **Recent Files** now opens a full-screen preview modal.
+- **Documents selection mode & back navigation** — Fixed the evenly spaced `Cancel | N selected | Select all` header, raised the floating frosted **Delete** pill above all overlays, and made mobile Back return straight to **Home** (instead of File Manager).
+- **File Manager edge-to-edge layout** — Removed the outer side/top padding gutters around File Manager so the full screen width is used cleanly.
+
+### Improved
+- **2-column mobile Quick Actions** — Quick Actions on Home now use a compact 2-column grid matching the Photos/Videos tiles above.
+- **Distinct sidebar Guide & About icons** — Gave **Guide** its own document icon so it no longer shares the info icon with **About**.
+- **Clearer sidebar Theme label** — Shows the active mode live (`Theme: Light`, `Theme: Dark`, `Theme: Flux`, `Theme: Glass`).
+
 ## [v0.9.43]
 ### Added
 - **Long-press multi-select everywhere** — Long-press any item in **Photos, Videos, Audio, Documents, and Converted** to select multiple files with visible checkboxes, a top `Cancel | N selected | Select all` bar, floating frosted **Delete** pill, and confirmation sheet.

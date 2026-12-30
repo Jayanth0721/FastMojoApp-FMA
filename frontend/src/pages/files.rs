@@ -206,6 +206,7 @@ pub fn Files() -> Element {
     let mut docs_select_mode = use_signal(|| false);
     let mut docs_selected = use_signal(std::collections::HashSet::<String>::new);
     let mut docs_confirm_delete = use_signal(|| false);
+    let nav_back_home = use_navigator();
     let mut mobile_tools_open = use_signal(|| false);
     let mut mobile_tools_cat = use_signal(|| "create".to_string());
     let mut address_bar_open = use_signal(|| false);
@@ -3097,7 +3098,13 @@ pub fn Files() -> Element {
                     } else if state.read().quick_look.is_some() {
                         state.write().quick_look = None;
                     } else if docs_view_open() {
-                        docs_view_open.set(false);
+                        if docs_select_mode() {
+                            docs_select_mode.set(false);
+                            docs_selected.write().clear();
+                        } else {
+                            docs_view_open.set(false);
+                            nav_back_home.replace(crate::app::Route::Home {});
+                        }
                     } else if state.read().shelf_open {
                         state.write().shelf_open = false;
                     } else if state.read().jobs_drawer_open {
@@ -3983,7 +3990,7 @@ pub fn Files() -> Element {
                     rsx! {
                         div {
                             class: "docs-overlay",
-                            div { class: "docs-topbar",
+                            div { class: if docs_select_mode() { "docs-topbar is-selecting" } else { "docs-topbar" },
                                 if docs_select_mode() {
                                     button {
                                         class: "trash-pill-btn",

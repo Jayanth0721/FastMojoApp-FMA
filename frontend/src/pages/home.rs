@@ -322,6 +322,7 @@ pub fn Home() -> Element {
     let mut converted_bytes = use_signal(move || cached.converted_bytes);
     let mut trash_count = use_signal(|| 0usize);
     let mut trash_bytes = use_signal(|| 0u64);
+    let mut recent_preview = use_signal(|| None::<(String, String, u64)>);
     let mut local_media_status = use_signal(|| None::<String>);
     let mut all_files_needed = use_signal(|| false);
     let mut drives_modal_open = use_signal(|| false);
@@ -833,9 +834,24 @@ pub fn Home() -> Element {
                                     let is_media = entry.kind == "media";
                                     let size_lbl = format_bytes(entry.size);
                                     let dl_url = api.convert_download_url(&entry.name);
+                                    let view_url = if is_media {
+                                        api.media_url(&entry.name)
+                                    } else {
+                                        dl_url.clone()
+                                    };
+                                    let pv_name = entry.name.clone();
+                                    let pv_size = entry.size;
                                     let kind_lbl = if is_media { "Media Library" } else { "Converted Output" };
                                     rsx! {
-                                        div { key: "{entry.kind}_{entry.name}", class: "recent-file-row",
+                                        div {
+                                            key: "{entry.kind}_{entry.name}",
+                                            class: "recent-file-row",
+                                            style: "cursor: pointer;",
+                                            role: "button",
+                                            tabindex: "0",
+                                            onclick: move |_| {
+                                                recent_preview.set(Some((pv_name.clone(), view_url.clone(), pv_size)));
+                                            },
                                             span {
                                                 class: if is_media { "recent-file-badge media" } else { "recent-file-badge" },
                                                 "{entry.ext}"
@@ -849,6 +865,7 @@ pub fn Home() -> Element {
                                                     class: "icon-button sm",
                                                     to: Route::Media {},
                                                     title: "Open in Media Library",
+                                                    onclick: move |e| e.stop_propagation(),
                                                     Icon { kind: IconKind::Play, size: 14 }
                                                 }
                                             } else {
@@ -857,6 +874,7 @@ pub fn Home() -> Element {
                                                     href: "{dl_url}",
                                                     download: "{entry.name}",
                                                     title: "Download converted output",
+                                                    onclick: move |e| e.stop_propagation(),
                                                     Icon { kind: IconKind::Download, size: 14 }
                                                 }
                                             }
@@ -1176,6 +1194,77 @@ pub fn Home() -> Element {
                             }
                         } else if largest_loading() {
                             p { class: "drives-modal-empty", "Analyzing largest files…" }
+                        }
+                    }
+                }
+            }
+
+            if let Some((pv_name, pv_url, pv_size)) = recent_preview() {
+                {
+                    let ext = pv_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+                    let is_img = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "ico" | "avif" | "heic");
+                    let is_vid = matches!(ext.as_str(), "mp4" | "webm" | "mkv" | "mov" | "avi" | "m4v");
+                    let is_aud = matches!(ext.as_str(), "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac");
+                    let pv_sz = format_bytes(pv_size);
+                    rsx! {
+                        div {
+                            class: "modal-backdrop gdoc-backdrop is-fullscreen",
+                            role: "dialog",
+                            aria_modal: "true",
+                            onclick: move |_| recent_preview.set(None),
+                            div {
+                                class: "gdoc-shell is-fullscreen",
+                                onclick: move |e| e.stop_propagation(),
+                                div { class: "gdoc-topbar",
+                                    button {
+                                        class: "gdoc-icon-btn",
+                                        r#type: "button",
+                                        aria_label: "Close preview",
+                                        onclick: move |_| recent_preview.set(None),
+                                        Icon { kind: IconKind::ChevronLeft, size: 22 }
+                                    }
+                                    div { class: "gdoc-title-wrap",
+                                        div { class: "gdoc-title", "{pv_name}" }
+                                        div { class: "gdoc-subtitle", "{pv_sz}" }
+                                    }
+                                    a {
+                                        class: "gdoc-icon-btn",
+                                        href: "{pv_url}",
+                                        download: "{pv_name}",
+                                        title: "Download",
+                                        Icon { kind: IconKind::Download, size: 20 }
+                                    }
+                                }
+                                div { class: "gdoc-body",
+                                    if is_img {
+                                        div { class: "fs-quicklook-media is-full-photo",
+                                            img { class: "fs-quicklook-image", src: "{pv_url}", alt: "{pv_name}" }
+                                        }
+                                    } else if is_vid {
+                                        div { class: "fs-quicklook-media is-full-photo",
+                                            video { class: "fs-quicklook-video", src: "{pv_url}", controls: true, autoplay: true, playsinline: true, style: "max-width:100%;max-height:100%;" }
+                                        }
+                                    } else if is_aud {
+                                        div { class: "fs-quicklook-media is-full-photo", style: "flex-direction:column;gap:18px;padding:24px;",
+                                            Icon { kind: IconKind::Music, size: 48 }
+                                            p { style: "color:#f1f5f9;font-weight:600;text-align:center;word-break:break-word;", "{pv_name}" }
+                                            audio { src: "{pv_url}", controls: true, autoplay: true, style: "width:min(360px,92%);" }
+                                        }
+                                    } else {
+                                        div { class: "fs-quicklook-media is-full-photo", style: "flex-direction:column;gap:14px;padding:24px;",
+                                            Icon { kind: IconKind::File, size: 48 }
+                                            p { style: "color:#e2e8f0;font-weight:600;text-align:center;word-break:break-word;", "{pv_name}" }
+                                            a {
+                                                class: "btn-primary",
+                                                href: "{pv_url}",
+                                                download: "{pv_name}",
+                                                Icon { kind: IconKind::Download, size: 16 }
+                                                span { "Download / Open" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

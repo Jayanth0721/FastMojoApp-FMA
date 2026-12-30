@@ -69,6 +69,7 @@ pub fn AppShell() -> Element {
     }));
     let show_topbar_back = !matches!(current_route, Route::Home {});
     let hide_shell_topbar = matches!(current_route, Route::Trash {});
+    let fullscreen_content = matches!(current_route, Route::Trash {} | Route::Files {});
     let back_target_label = {
         let trail = route_trail.read();
         let target = if trail.len() >= 2 {
@@ -409,7 +410,7 @@ pub fn AppShell() -> Element {
                         class: if matches!(current_route, Route::Tutorial {}) { "sidebar-link active" } else { "sidebar-link" },
                         to: Route::Tutorial {},
                         onclick: move |_| mobile_open.set(false),
-                        Icon { kind: IconKind::InfoCircle, size: 17 }
+                        Icon { kind: IconKind::File, size: 17 }
                         span { "Guide" }
                     }
                     Link {
@@ -500,7 +501,16 @@ pub fn AppShell() -> Element {
                             },
                             size: 17
                         }
-                        span { "Theme" }
+                        span {
+                            {
+                                match theme_mode.as_str() {
+                                    "light" => "Theme: Light",
+                                    "dark" => "Theme: Dark",
+                                    "flux" => "Theme: Flux",
+                                    _ => "Theme: Glass",
+                                }
+                            }
+                        }
                     }
 
                     Link {
@@ -599,7 +609,7 @@ pub fn AppShell() -> Element {
                 }
                 }
 
-                main { class: if hide_shell_topbar { "main-content is-fullscreen-page" } else { "main-content" },
+                main { class: if fullscreen_content { "main-content is-fullscreen-page" } else { "main-content" },
                     ErrorBoundary {
                         handle_error: move |errors: ErrorContext| {
                             rsx! {

@@ -4113,7 +4113,20 @@ video.player-video::-webkit-media-text-track-container {
 
 @media (max-width: 560px) {
   .quick-actions-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 10px !important;
+  }
+  .quick-action-card {
+    min-height: 112px !important;
+    padding: 14px 10px !important;
+    gap: 8px !important;
+  }
+  .quick-action-card strong {
+    font-size: 0.86rem !important;
+  }
+  .quick-action-card span {
+    font-size: 0.72rem !important;
+    line-height: 1.25 !important;
   }
 }
 
@@ -16367,6 +16380,10 @@ video.player-video::-webkit-media-text-track-container {
     padding: 12px 14px 10px;
 }
 
+.docs-topbar.is-selecting {
+    justify-content: space-between !important;
+}
+
 .docs-circle-btn {
     width: 38px;
     height: 38px;
@@ -19198,7 +19215,7 @@ video.player-video::-webkit-media-text-track-container {
     justify-content: center;
     padding: 0 20px;
     pointer-events: none;
-    z-index: 40;
+    z-index: 9000;
 }
 
 .trash-float-pill {
@@ -19493,7 +19510,7 @@ video.player-video::-webkit-media-text-track-container {
         gap: 0 !important;
     }
     .fs-explorer .fs-title-row {
-        padding: 10px 14px 8px !important;
+        padding: 6px 12px 6px !important;
     }
     .fs-explorer .fs-panes,
     .fs-explorer .fs-pane,

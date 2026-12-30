@@ -5267,9 +5267,14 @@ fn MediaPlayerModal(
                         if (typeof window.__fma_volume !== 'number') window.__fma_volume = 100;
                         if (typeof window.__fma_brightness !== 'number') window.__fma_brightness = 0.75;
                         let activeId = null;
-                        let startX = 0, startY = 0, startVol = 100, startBright = 0.75;
+                        let startX = 0, startY = 0, startVol = 100, startBright = 0.75, startTime = 0, startDur = 0;
                         let stageRect = null;
                         let dragMode = null;
+                        let fmtSeek = function(sec) {
+                            sec = Math.max(0, Math.floor(sec || 0));
+                            let m = Math.floor(sec / 60), s = sec % 60;
+                            return m + ':' + (s < 10 ? '0' : '') + s;
+                        };
                         let shouldIgnore = function(target) {
                             if (!target || !target.closest) return false;
                             return !!target.closest('button, input, a, select, label, .mx-top-bar, .mx-quick-strip, .mx-bottom-bar, .player-drawer-backdrop, .projector-silent-overlay, .theatre-scrubber-bar');
@@ -5279,12 +5284,15 @@ fn MediaPlayerModal(
                             let root = document.getElementById('fastmojo-theatre-root');
                             if (root && root.classList.contains('is-locked')) return;
                             if (shouldIgnore(ev.target)) return;
+                            let v = document.querySelector('.player-video');
                             activeId = ev.pointerId;
                             startX = ev.clientX;
                             startY = ev.clientY;
                             stageRect = stage.getBoundingClientRect();
                             startVol = typeof window.__fma_volume === 'number' ? window.__fma_volume : 100;
                             startBright = typeof window.__fma_brightness === 'number' ? window.__fma_brightness : 0.75;
+                            startTime = v ? (v.currentTime || 0) : 0;
+                            startDur = v && isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
                             dragMode = null;
                             if (stage.setPointerCapture && ev.pointerId !== undefined) {
                                 try { stage.setPointerCapture(ev.pointerId); } catch (_) {}
@@ -5294,17 +5302,33 @@ fn MediaPlayerModal(
                             if (activeId === null || ev.pointerId !== activeId || !stageRect) return;
                             let dx = ev.clientX - startX;
                             let dy = ev.clientY - startY;
-                            if (!dragMode && Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) {
-                                let relX = (startX - stageRect.left) / Math.max(1, stageRect.width);
-                                dragMode = relX >= 0.5 ? 'volume' : 'brightness';
+                            if (!dragMode) {
+                                if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) {
+                                    dragMode = 'seek';
+                                } else if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) {
+                                    let relX = (startX - stageRect.left) / Math.max(1, stageRect.width);
+                                    dragMode = relX >= 0.5 ? 'volume' : 'brightness';
+                                }
                             }
                             if (!dragMode) return;
-                            let deltaRatio = -dy / Math.max(120, stageRect.height);
-                            if (dragMode === 'volume') {
+                            if (dragMode === 'seek') {
+                                let v = document.querySelector('.player-video');
+                                if (!v) return;
+                                let deltaSec = (dx / Math.max(180, stageRect.width)) * 90;
+                                let maxT = startDur > 0 ? startDur : startTime + 90;
+                                let nextT = Math.max(0, Math.min(maxT, startTime + deltaSec));
+                                v.currentTime = nextT;
+                                self.syncScrubberUi(nextT, startDur);
+                                let dRounded = Math.round(nextT - startTime);
+                                let sign = dRounded >= 0 ? '+' : '-';
+                                self.showGestureHud(sign + fmtSeek(Math.abs(dRounded)) + ' (' + fmtSeek(nextT) + ')');
+                            } else if (dragMode === 'volume') {
+                                let deltaRatio = -dy / Math.max(120, stageRect.height);
                                 let nextVol = Math.max(0, Math.min(200, Math.round(startVol + deltaRatio * 200)));
                                 self.setVolume(nextVol);
                                 self.showGestureHud('Volume ' + nextVol + '%');
                             } else {
+                                let deltaRatio = -dy / Math.max(120, stageRect.height);
                                 let nextBright = Math.max(0.05, Math.min(1.0, startBright + deltaRatio));
                                 self.setBrightness(nextBright);
                                 self.showGestureHud('Brightness ' + Math.round(nextBright * 100) + '%');
