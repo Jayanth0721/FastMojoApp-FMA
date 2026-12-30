@@ -200,6 +200,14 @@ pub fn AppShell() -> Element {
             is_refresh: false,
         },
         CmdEntry {
+            label: "Cleaner / Space Analyzer",
+            hint: "Folder sizes, large files, junk & duplicates",
+            icon: IconKind::Sliders,
+            route: Some(Route::Cleaner {}),
+            is_theme: false,
+            is_refresh: false,
+        },
+        CmdEntry {
             label: "Settings & Server",
             hint: "Appearance, NAS & Diagnostics",
             icon: IconKind::Settings,
@@ -368,16 +376,12 @@ pub fn AppShell() -> Element {
                         Icon { kind: IconKind::Vault, size: 17 }
                         span { "Vault" }
                     }
-                    button {
-                        class: "sidebar-link",
-                        r#type: "button",
-                        onclick: move |_| {
-                            mobile_open.set(false);
-                            upcoming_modal.set(Some("cleaner"));
-                        },
+                    Link {
+                        class: if matches!(current_route, Route::Cleaner {}) { "sidebar-link active" } else { "sidebar-link" },
+                        to: Route::Cleaner {},
+                        onclick: move |_| mobile_open.set(false),
                         Icon { kind: IconKind::Sliders, size: 17 }
-                        span { style: "flex: 1; text-align: left;", "Cleaner" }
-                        span { class: "sidebar-soon-badge", "Soon" }
+                        span { "Cleaner" }
                     }
                     button {
                         class: "sidebar-link",
@@ -975,7 +979,7 @@ pub fn AppShell() -> Element {
                 }
             }
 
-            if let Some(kind) = upcoming_modal() {
+            if upcoming_modal().is_some() {
                 div {
                     class: "fma-upcoming-backdrop",
                     onclick: move |_| upcoming_modal.set(None),
@@ -986,20 +990,11 @@ pub fn AppShell() -> Element {
                         onclick: move |e: MouseEvent| e.stop_propagation(),
                         div { class: "fma-upcoming-head",
                             div { class: "fma-upcoming-icon",
-                                Icon {
-                                    kind: if kind == "cleaner" { IconKind::Sliders } else { IconKind::Speedometer },
-                                    size: 22,
-                                }
+                                Icon { kind: IconKind::Speedometer, size: 22 }
                             }
                             div { style: "min-width: 0; flex: 1;",
                                 div { class: "fma-upcoming-pill", "UPCOMING" }
-                                h3 { class: "fma-upcoming-title",
-                                    if kind == "cleaner" {
-                                        "Storage Cleaner"
-                                    } else {
-                                        "Performance Monitor"
-                                    }
-                                }
+                                h3 { class: "fma-upcoming-title", "Performance Monitor" }
                             }
                             button {
                                 class: "icon-button sm",
@@ -1009,24 +1004,13 @@ pub fn AppShell() -> Element {
                                 Icon { kind: IconKind::Close, size: 16 }
                             }
                         }
-                        if kind == "cleaner" {
-                            p { class: "fma-upcoming-desc",
-                                "TreeSize-style folder space explorer and Revo-inspired safe leftover/junk cleaner — 100% local and offline."
-                            }
-                            ul { class: "fma-upcoming-list",
-                                li { "Visual folder & file size breakdown (find huge APKs, caches, downloads fast)" }
-                                li { "Duplicate photo/video/PDF detector (size + partial hash)" }
-                                li { "Windows leftover & uninstall scan; Android safe cache/orphan folder scan" }
-                            }
-                        } else {
-                            p { class: "fma-upcoming-desc",
-                                "Cross-platform Rust Task Manager — live CPU, RAM, disk, network, temps, and running process insights."
-                            }
-                            ul { class: "fma-upcoming-list",
-                                li { "Windows: inspired by RustWTM (process tree, GPU/disk/net timelines, port & lock inspector)" }
-                                li { "Android: inspired by android-rust-taskmanager (Basic Mode built-in + optional Shizuku / Wireless Debugging for per-app CPU & temps)" }
-                                li { "Zero background telemetry — all metrics stay on your device" }
-                            }
+                        p { class: "fma-upcoming-desc",
+                            "Cross-platform Rust Task Manager - live CPU, RAM, disk, network, temps, and running process insights."
+                        }
+                        ul { class: "fma-upcoming-list",
+                            li { "Windows: inspired by RustWTM (process tree, GPU/disk/net timelines, port & lock inspector)" }
+                            li { "Android: inspired by android-rust-taskmanager (Basic Mode built-in + optional Shizuku / Wireless Debugging for per-app CPU & temps)" }
+                            li { "Zero background telemetry - all metrics stay on your device" }
                         }
                         div { class: "fma-upcoming-foot",
                             button {

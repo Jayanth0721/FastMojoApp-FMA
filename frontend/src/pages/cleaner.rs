@@ -1,0 +1,986 @@
+use std::collections::HashSet;
+
+use dioxus::prelude::*;
+
+use crate::api::types::{
+    CleanerDuplicatesResponse, CleanerJunkSummary, CleanerScanResponse, FsRoot,
+};
+use crate::api::{use_api_client, ApiClient};
+use crate::components::icons::{Icon, IconKind};
+use crate::components::toast::{use_toast, ToastState};
+
+const SCAN_LIMIT: usize = 60;
+
+fn fmt_bytes(bytes: u64) -> String {
+    if bytes == 0 {
+        return "0 B".to_string();
+    }
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else if bytes < 1024 * 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes < 1024u64 * 1024 * 1024 * 1024 {
+        format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    } else {
+        format!(
+            "{:.2} TB",
+            bytes as f64 / (1024.0 * 1024.0 * 1024.0 * 1024.0)
+        )
+    }
+}
+
+fn junk_counts(summary: &CleanerJunkSummary, key: &str) -> (usize, u64) {
+    match key {
+        "apk" => (summary.apk.count, summary.apk.bytes),
+        "installers" => (summary.installers.count, summary.installers.bytes),
+        "archives" => (summary.archives.count, summary.archives.bytes),
+        "temp" => (summary.temp.count, summary.temp.bytes),
+        "screen_recordings" => (
+            summary.screen_recordings.count,
+            summary.screen_recordings.bytes,
+        ),
+        _ => (0, 0),
+    }
+}
+
+fn junk_total(summary: &CleanerJunkSummary) -> u64 {
+    ["apk", "installers", "archives", "temp", "screen_recordings"]
+        .iter()
+        .map(|k| junk_counts(summary, k).1)
+        .sum()
+}
+
+fn junk_label(key: &str) -> &'static str {
+    match key {
+        "apk" => "APK bundles",
+        "installers" => "Installers",
+        "archives" => "Archives",
+        "temp" => "Temp & logs",
+        "screen_recordings" => "Screen recordings",
+        _ => "Other",
+    }
+}
+
+fn file_icon(kind: &str, ext: &str) -> IconKind {
+    match kind {
+        "video" => IconKind::Video,
+        "audio" => IconKind::Music,
+        "image" => IconKind::Image,
+        "archive" => IconKind::Archive,
+        "pdf" => IconKind::File,
+        _ if matches!(ext, "apk" | "xapk" | "apks" | "exe" | "msi" | "dmg" | "pkg") => {
+            IconKind::Download
+        }
+        _ => IconKind::File,
+    }
+}
+
+fn parent_of(path: &str) -> String {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    match trimmed.rfind(['/', '\\']) {
+        Some(0) => trimmed[..1].to_string(),
+        Some(idx) => trimmed[..idx].to_string(),
+        None => String::new(),
+    }
+}
+
+fn file_name_of(path: &str) -> String {
+    path.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+        .to_string()
+}
+
+fn toggle_selected(path: &str, mut selected: Signal<HashSet<String>>) {
+    let mut set = selected.write();
+    if !set.remove(path) {
+        set.insert(path.to_string());
+    }
+}
+
+async fn run_scan(
+    api: ApiClient,
+    path: String,
+    hidden: bool,
+    mut scan: Signal<Option<CleanerScanResponse>>,
+    mut scanning: Signal<bool>,
+    mut selected: Signal<HashSet<String>>,
+    mut duplicates: Signal<Option<CleanerDuplicatesResponse>>,
+    mut toast: ToastState,
+) {
+    if path.trim().is_empty() {
+        return;
+    }
+    scanning.set(true);
+    selected.write().clear();
+    duplicates.set(None);
+    match api.cleaner_scan(&path, SCAN_LIMIT, hidden).await {
+        Ok(res) => scan.set(Some(res)),
+        Err(e) => toast.error(e),
+    }
+    scanning.set(false);
+}
+
+async fn run_duplicates(
+    api: ApiClient,
+    path: String,
+    min_size: u64,
+    hidden: bool,
+    mut duplicates: Signal<Option<CleanerDuplicatesResponse>>,
+    mut dup_loading: Signal<bool>,
+    mut toast: ToastState,
+) {
+    if path.trim().is_empty() {
+        return;
+    }
+    dup_loading.set(true);
+    match api.cleaner_duplicates(&path, min_size, hidden).await {
+        Ok(res) => duplicates.set(Some(res)),
+        Err(e) => toast.error(e),
+    }
+    dup_loading.set(false);
+}
+
+async fn init_cleaner(
+    api: ApiClient,
+    mut roots: Signal<Vec<FsRoot>>,
+    mut current_path: Signal<String>,
+    scan: Signal<Option<CleanerScanResponse>>,
+    scanning: Signal<bool>,
+    selected: Signal<HashSet<String>>,
+    duplicates: Signal<Option<CleanerDuplicatesResponse>>,
+    mut toast: ToastState,
+) {
+    match api.fs_roots().await {
+        Ok(res) => {
+            let list: Vec<FsRoot> = res
+                .roots
+                .into_iter()
+                .filter(|r| !r.path.to_ascii_lowercase().starts_with("nas://"))
+                .collect();
+            let default_is_local = !res.default_path.trim().is_empty()
+                && !res.default_path.to_ascii_lowercase().starts_with("nas://");
+            let initial = if default_is_local {
+                res.default_path
+            } else {
+                list.first().map(|r| r.path.clone()).unwrap_or_default()
+            };
+            roots.set(list);
+            current_path.set(initial.clone());
+            if !initial.is_empty() {
+                run_scan(
+                    api,
+                    initial,
+                    false,
+                    scan,
+                    scanning,
+                    selected,
+                    duplicates,
+                    toast,
+                )
+                .await;
+            }
+        }
+        Err(e) => toast.error(e),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn delete_paths_async(
+    api: ApiClient,
+    paths: Vec<String>,
+    hidden: bool,
+    dup_min: u64,
+    current_path: String,
+    mut selected: Signal<HashSet<String>>,
+    mut confirm_trash: Signal<bool>,
+    mut deleting: Signal<bool>,
+    mut scan: Signal<Option<CleanerScanResponse>>,
+    mut scanning: Signal<bool>,
+    mut duplicates: Signal<Option<CleanerDuplicatesResponse>>,
+    mut dup_loading: Signal<bool>,
+    mut toast: ToastState,
+) {
+    if paths.is_empty() {
+        confirm_trash.set(false);
+        return;
+    }
+    deleting.set(true);
+    match api.fs_delete(&paths, true).await {
+        Ok(res) => {
+            let n = if res.count > 0 { res.count } else { paths.len() };
+            toast.success(format!("Moved {n} item(s) to Trash"));
+            selected.write().clear();
+            confirm_trash.set(false);
+            let api_scan = api.clone();
+            scanning.set(true);
+            match api_scan
+                .cleaner_scan(&current_path, SCAN_LIMIT, hidden)
+                .await
+            {
+                Ok(res) => scan.set(Some(res)),
+                Err(e) => toast.error(e),
+            }
+            scanning.set(false);
+            if duplicates().is_some() {
+                dup_loading.set(true);
+                match api.cleaner_duplicates(&current_path, dup_min, hidden).await {
+                    Ok(d) => duplicates.set(Some(d)),
+                    Err(e) => toast.error(e),
+                }
+                dup_loading.set(false);
+            }
+        }
+        Err(e) => {
+            toast.error(e);
+            confirm_trash.set(false);
+        }
+    }
+    deleting.set(false);
+}
+
+#[component]
+pub fn Cleaner() -> Element {
+    let api = use_api_client();
+    let toast = use_toast();
+
+    let roots = use_signal(Vec::<FsRoot>::new);
+    let mut current_path = use_signal(String::new);
+    let scan = use_signal(|| Option::<CleanerScanResponse>::None);
+    let scanning = use_signal(|| false);
+    let mut tab = use_signal(|| "folders".to_string());
+    let mut include_hidden = use_signal(|| false);
+    let mut dup_min_size = use_signal(|| 1024u64 * 1024u64);
+    let duplicates = use_signal(|| Option::<CleanerDuplicatesResponse>::None);
+    let dup_loading = use_signal(|| false);
+    let mut selected = use_signal(HashSet::<String>::new);
+    let mut confirm_trash = use_signal(|| false);
+    let deleting = use_signal(|| false);
+    let mut initialized = use_signal(|| false);
+
+    let api_init = api.clone();
+    use_effect(move || {
+        if initialized() {
+            return;
+        }
+        initialized.set(true);
+        let api = api_init.clone();
+        spawn(async move {
+            init_cleaner(
+                api,
+                roots,
+                current_path,
+                scan,
+                scanning,
+                selected,
+                duplicates,
+                toast,
+            )
+            .await;
+        });
+    });
+
+    let roots_list = roots();
+    let current_scan = scan();
+    let dup_data = duplicates();
+    let cur_path = current_path();
+    let active_tab = tab();
+    let hidden_now = include_hidden();
+    let scanning_now = scanning();
+    let dup_loading_now = dup_loading();
+    let deleting_now = deleting();
+    let sel_count = selected.read().len();
+    let min_size_now = dup_min_size();
+    let root_known = roots_list.iter().any(|r| r.path == cur_path);
+    let api_rescan = api.clone();
+    let api_root = api.clone();
+    let api_hidden = api.clone();
+    let api_dup_min = api.clone();
+    let api_dup_btn = api.clone();
+    let api_trash = api.clone();
+
+    rsx! {
+        section { class: "cleaner-page",
+            div { class: "page-header-bar cleaner-header",
+                div { class: "page-header-left",
+                    h1 { "Cleaner" }
+                    p { "Space analyzer - find large folders, big files, junk and duplicates. Review before moving to Trash." }
+                }
+                div { class: "workspace-hero-actions",
+                    button {
+                        class: "btn-primary cleaner-rescan-btn",
+                        r#type: "button",
+                        disabled: scanning_now || cur_path.trim().is_empty(),
+                        onclick: move |_| {
+                            let p = current_path();
+                            if p.trim().is_empty() {
+                                return;
+                            }
+                            let api = api_rescan.clone();
+                            spawn(async move {
+                                run_scan(
+                                    api,
+                                    p,
+                                    include_hidden(),
+                                    scan,
+                                    scanning,
+                                    selected,
+                                    duplicates,
+                                    toast,
+                                )
+                                .await;
+                            });
+                        },
+                        Icon { kind: IconKind::Refresh, size: 15 }
+                        span { if scanning_now { "Scanning." } else { "Rescan" } }
+                    }
+                }
+            }
+
+            div { class: "cleaner-root-bar",
+                div { class: "cleaner-root-select-wrap",
+                    Icon { kind: IconKind::Folder, size: 16 }
+                    select {
+                        class: "cleaner-select",
+                        value: "{cur_path}",
+                        disabled: scanning_now,
+                        aria_label: "Folder to scan",
+                        onchange: move |evt| {
+                            let p = evt.value();
+                            current_path.set(p.clone());
+                            let api = api_root.clone();
+                            spawn(async move {
+                                run_scan(
+                                    api,
+                                    p,
+                                    include_hidden(),
+                                    scan,
+                                    scanning,
+                                    selected,
+                                    duplicates,
+                                    toast,
+                                )
+                                .await;
+                            });
+                        },
+                        if !cur_path.is_empty() && !root_known {
+                            option { value: "{cur_path}", "{cur_path}" }
+                        }
+                        for r in roots_list.iter() {
+                            option {
+                                key: "{r.id}",
+                                value: "{r.path}",
+                                "{r.name}  {r.path}"
+                            }
+                        }
+                    }
+                }
+                label { class: "cleaner-hidden-toggle",
+                    input {
+                        r#type: "checkbox",
+                        checked: hidden_now,
+                        onchange: move |evt| {
+                            let checked = evt.checked();
+                            include_hidden.set(checked);
+                            let p = current_path();
+                            if p.trim().is_empty() {
+                                return;
+                            }
+                            let api = api_hidden.clone();
+                            spawn(async move {
+                                run_scan(
+                                    api,
+                                    p,
+                                    checked,
+                                    scan,
+                                    scanning,
+                                    selected,
+                                    duplicates,
+                                    toast,
+                                )
+                                .await;
+                            });
+                        },
+                    }
+                    span { "Include hidden files" }
+                }
+            }
+
+            if scanning_now && current_scan.is_none() {
+                div { class: "empty-panel", style: "margin: 24px 0;",
+                    p { "Scanning folder." }
+                }
+            } else if let Some(ref sc) = current_scan {
+                div { class: "cleaner-summary-grid",
+                    div { class: "cleaner-stat-card",
+                        span { class: "cleaner-stat-label", "Total size" }
+                        strong { class: "cleaner-stat-value", "{fmt_bytes(sc.total_bytes)}" }
+                        span { class: "cleaner-stat-sub", "{sc.name}" }
+                    }
+                    div { class: "cleaner-stat-card",
+                        span { class: "cleaner-stat-label", "Files" }
+                        strong { class: "cleaner-stat-value", "{sc.file_count}" }
+                        span { class: "cleaner-stat-sub", "{sc.dir_count} folders" }
+                    }
+                    div { class: "cleaner-stat-card",
+                        span { class: "cleaner-stat-label", "Junk candidates" }
+                        strong { class: "cleaner-stat-value", "{fmt_bytes(junk_total(&sc.junk))}" }
+                        span { class: "cleaner-stat-sub", "review before deleting" }
+                    }
+                    div { class: "cleaner-stat-card",
+                        span { class: "cleaner-stat-label", "Scan time" }
+                        strong { class: "cleaner-stat-value", "{sc.scan_ms} ms" }
+                        span { class: "cleaner-stat-sub", "{sc.scanned_entries} entries scanned" }
+                    }
+                }
+
+                if sc.truncated {
+                    div { class: "cleaner-notice",
+                        Icon { kind: IconKind::Alert, size: 15 }
+                        span { "Large folder - scan stopped at the entry limit. Open a smaller folder for a complete report." }
+                    }
+                }
+
+                div { class: "cleaner-tabs",
+                    for (id, label) in [
+                        ("folders", "Folders"),
+                        ("files", "Large files"),
+                        ("duplicates", "Duplicates"),
+                        ("junk", "Junk"),
+                    ] {
+                        {
+                            let api_tab = api.clone();
+                            let is_active = active_tab == id;
+                            rsx! {
+                                button {
+                                    key: "{id}",
+                                    class: if is_active { "cleaner-tab is-active" } else { "cleaner-tab" },
+                                    r#type: "button",
+                                    onclick: move |_| {
+                                        tab.set(id.to_string());
+                                        if id == "duplicates"
+                                            && duplicates().is_none()
+                                            && !dup_loading()
+                                        {
+                                            let p = current_path();
+                                            let api = api_tab.clone();
+                                            let min_sz = dup_min_size();
+                                            let hid = include_hidden();
+                                            spawn(async move {
+                                                run_duplicates(
+                                                    api,
+                                                    p,
+                                                    min_sz,
+                                                    hid,
+                                                    duplicates,
+                                                    dup_loading,
+                                                    toast,
+                                                )
+                                                .await;
+                                            });
+                                        }
+                                    },
+                                    "{label}"
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if active_tab == "folders" {
+                    div { class: "cleaner-panel",
+                        if sc.top_folders.is_empty() {
+                            div { class: "cleaner-empty",
+                                Icon { kind: IconKind::Folder, size: 28 }
+                                p { "No subfolders in this location." }
+                            }
+                        } else {
+                            div { class: "cleaner-list-head",
+                                span { "Folder" }
+                                span { "Size" }
+                            }
+                            for f in sc.top_folders.iter() {
+                                {
+                                    let path_sel = f.path.clone();
+                                    let path_open = f.path.clone();
+                                    let name = f.name.clone();
+                                    let is_sel = selected.read().contains(&path_sel);
+                                    let pct = if sc.total_bytes > 0 {
+                                        ((f.size as f64 / sc.total_bytes as f64) * 100.0).min(100.0)
+                                    } else {
+                                        0.0
+                                    };
+                                    let pct_style = format!("width: {:.1}%;", pct);
+                                    let pct_label = format!("{:.1}%", pct);
+                                    let api_open = api.clone();
+                                    rsx! {
+                                        div {
+                                            key: "{path_sel}",
+                                            class: if is_sel { "cleaner-row is-selected" } else { "cleaner-row" },
+                                            onclick: move |_| toggle_selected(&path_sel, selected),
+                                            span {
+                                                class: if is_sel { "cleaner-check is-checked" } else { "cleaner-check" },
+                                                if is_sel {
+                                                    Icon { kind: IconKind::Check, size: 12 }
+                                                }
+                                            }
+                                            div { class: "cleaner-row-main",
+                                                div { class: "cleaner-row-title",
+                                                    Icon { kind: IconKind::Folder, size: 16 }
+                                                    span { class: "cleaner-row-name", "{name}" }
+                                                }
+                                                div { class: "cleaner-bar-track",
+                                                    div { class: "cleaner-bar-fill", style: "{pct_style}" }
+                                                }
+                                                span { class: "cleaner-row-sub",
+                                                    "{f.file_count} files - {f.dir_count} folders - {pct_label}"
+                                                }
+                                            }
+                                            div { class: "cleaner-row-side",
+                                                strong { class: "cleaner-row-size", "{fmt_bytes(f.size)}" }
+                                                button {
+                                                    class: "cleaner-open-btn",
+                                                    r#type: "button",
+                                                    title: "Scan this folder",
+                                                    onclick: move |e| {
+                                                        e.stop_propagation();
+                                                        let p = path_open.clone();
+                                                        current_path.set(p.clone());
+                                                        let api = api_open.clone();
+                                                        spawn(async move {
+                                                            run_scan(
+                                                                api,
+                                                                p,
+                                                                include_hidden(),
+                                                                scan,
+                                                                scanning,
+                                                                selected,
+                                                                duplicates,
+                                                                toast,
+                                                            )
+                                                            .await;
+                                                        });
+                                                    },
+                                                    Icon { kind: IconKind::ChevronRight, size: 15 }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if !sc.empty_folders.is_empty() {
+                            div { class: "cleaner-section-head",
+                                span { "Empty folders" }
+                                span { "{sc.empty_folders_total}" }
+                            }
+                            for p in sc.empty_folders.iter() {
+                                {
+                                    let path_sel = p.clone();
+                                    let name = file_name_of(p);
+                                    let parent = parent_of(p);
+                                    let is_sel = selected.read().contains(&path_sel);
+                                    rsx! {
+                                        div {
+                                            key: "empty-{path_sel}",
+                                            class: if is_sel { "cleaner-row is-selected" } else { "cleaner-row" },
+                                            onclick: move |_| toggle_selected(&path_sel, selected),
+                                            span {
+                                                class: if is_sel { "cleaner-check is-checked" } else { "cleaner-check" },
+                                                if is_sel {
+                                                    Icon { kind: IconKind::Check, size: 12 }
+                                                }
+                                            }
+                                            div { class: "cleaner-row-main",
+                                                div { class: "cleaner-row-title",
+                                                    Icon { kind: IconKind::Folder, size: 16 }
+                                                    span { class: "cleaner-row-name", "{name}" }
+                                                }
+                                                span { class: "cleaner-row-sub", "{parent}" }
+                                            }
+                                            div { class: "cleaner-row-side",
+                                                strong { class: "cleaner-row-size", "Empty" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if active_tab == "files" {
+                    div { class: "cleaner-panel",
+                        if sc.top_files.is_empty() {
+                            div { class: "cleaner-empty",
+                                Icon { kind: IconKind::File, size: 28 }
+                                p { "No files found in this location." }
+                            }
+                        } else {
+                            div { class: "cleaner-list-head",
+                                span { "Largest files" }
+                                span { "Size" }
+                            }
+                            for f in sc.top_files.iter() {
+                                {
+                                    let path_sel = f.path.clone();
+                                    let name = f.name.clone();
+                                    let parent = parent_of(&f.path);
+                                    let kind = file_icon(&f.kind, &f.ext);
+                                    let ext_label = if f.ext.is_empty() { "file".to_string() } else { f.ext.to_uppercase() };
+                                    let is_sel = selected.read().contains(&path_sel);
+                                    rsx! {
+                                        div {
+                                            key: "{path_sel}",
+                                            class: if is_sel { "cleaner-row is-selected" } else { "cleaner-row" },
+                                            onclick: move |_| toggle_selected(&path_sel, selected),
+                                            span {
+                                                class: if is_sel { "cleaner-check is-checked" } else { "cleaner-check" },
+                                                if is_sel {
+                                                    Icon { kind: IconKind::Check, size: 12 }
+                                                }
+                                            }
+                                            div { class: "cleaner-row-main",
+                                                div { class: "cleaner-row-title",
+                                                    Icon { kind, size: 16 }
+                                                    span { class: "cleaner-row-name", "{name}" }
+                                                    span { class: "cleaner-badge", "{ext_label}" }
+                                                }
+                                                span { class: "cleaner-row-sub", "{parent}" }
+                                            }
+                                            div { class: "cleaner-row-side",
+                                                strong { class: "cleaner-row-size", "{fmt_bytes(f.size)}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if active_tab == "duplicates" {
+                    div { class: "cleaner-panel",
+                        div { class: "cleaner-dup-bar",
+                            span { class: "cleaner-dup-hint", "Same-size files checked with a fast SHA-256 fingerprint." }
+                            div { class: "cleaner-dup-controls",
+                                select {
+                                    class: "cleaner-select small",
+                                    value: "{min_size_now}",
+                                    disabled: dup_loading_now,
+                                    aria_label: "Minimum duplicate file size",
+                                    onchange: move |evt| {
+                                        let v = evt.value().parse::<u64>().unwrap_or(1024 * 1024);
+                                        dup_min_size.set(v);
+                                        let p = current_path();
+                                        let api = api_dup_min.clone();
+                                        let hid = include_hidden();
+                                        spawn(async move {
+                                            run_duplicates(
+                                                api,
+                                                p,
+                                                v,
+                                                hid,
+                                                duplicates,
+                                                dup_loading,
+                                                toast,
+                                            )
+                                            .await;
+                                        });
+                                    },
+                                    option { value: "1", "Any size" }
+                                    option { value: "102400", "100 KB+" }
+                                    option { value: "1048576", "1 MB+" }
+                                    option { value: "10485760", "10 MB+" }
+                                    option { value: "104857600", "100 MB+" }
+                                }
+                                button {
+                                    class: "btn-secondary cleaner-dup-btn",
+                                    r#type: "button",
+                                    disabled: dup_loading_now,
+                                    onclick: move |_| {
+                                        let p = current_path();
+                                        let api = api_dup_btn.clone();
+                                        let hid = include_hidden();
+                                        let min_sz = dup_min_size();
+                                        spawn(async move {
+                                            run_duplicates(
+                                                api,
+                                                p,
+                                                min_sz,
+                                                hid,
+                                                duplicates,
+                                                dup_loading,
+                                                toast,
+                                            )
+                                            .await;
+                                        });
+                                    },
+                                    if dup_loading_now { "Scanning." } else { "Find duplicates" }
+                                }
+                            }
+                        }
+
+                        if dup_loading_now {
+                            div { class: "cleaner-empty",
+                                p { "Scanning for duplicates." }
+                            }
+                        } else if let Some(ref d) = dup_data {
+                            if d.truncated {
+                                div { class: "cleaner-notice",
+                                    Icon { kind: IconKind::Alert, size: 15 }
+                                    span { "Duplicate scan stopped at the file limit - open a smaller folder for complete results." }
+                                }
+                            }
+                            if d.groups.is_empty() {
+                                div { class: "cleaner-empty",
+                                    Icon { kind: IconKind::Check, size: 28 }
+                                    p { "No duplicate files found ({d.scanned_files} files scanned)." }
+                                }
+                            } else {
+                                div { class: "cleaner-dup-summary",
+                                    strong { "{d.total_groups} duplicate group(s)" }
+                                    span { "Potential savings: {fmt_bytes(d.total_wasted_bytes)} - {d.candidate_files} candidates from {d.scanned_files} files" }
+                                }
+                                for (gi, g) in d.groups.iter().enumerate() {
+                                    {
+                                        let extras: Vec<String> = g
+                                            .items
+                                            .iter()
+                                            .skip(1)
+                                            .map(|it| it.path.clone())
+                                            .collect();
+                                        let extras_for_click = extras.clone();
+                                        let group_wasted = g.wasted_bytes;
+                                        let group_size = g.size;
+                                        let group_count = g.count;
+                                        rsx! {
+                                            div { key: "grp-{gi}", class: "cleaner-dup-group",
+                                                div { class: "cleaner-dup-group-head",
+                                                    div { class: "cleaner-dup-group-title",
+                                                        strong { "{group_count} copies" }
+                                                        span { "{fmt_bytes(group_size)} each - {fmt_bytes(group_wasted)} wasted" }
+                                                    }
+                                                    if extras.len() > 0 {
+                                                        button {
+                                                            class: "cleaner-link-btn",
+                                                            r#type: "button",
+                                                            onclick: move |_| {
+                                                                let mut s = selected.write();
+                                                                for p in &extras_for_click {
+                                                                    s.insert(p.clone());
+                                                                }
+                                                            },
+                                                            "Select extras"
+                                                        }
+                                                    }
+                                                }
+                                                for it in g.items.iter() {
+                                                    {
+                                                        let path_sel = it.path.clone();
+                                                        let name = it.name.clone();
+                                                        let parent = parent_of(&it.path);
+                                                        let is_sel = selected.read().contains(&path_sel);
+                                                        rsx! {
+                                                            div {
+                                                                key: "{path_sel}",
+                                                                class: if is_sel { "cleaner-row is-selected compact" } else { "cleaner-row compact" },
+                                                                onclick: move |_| toggle_selected(&path_sel, selected),
+                                                                span {
+                                                                    class: if is_sel { "cleaner-check is-checked" } else { "cleaner-check" },
+                                                                    if is_sel {
+                                                                        Icon { kind: IconKind::Check, size: 12 }
+                                                                    }
+                                                                }
+                                                                div { class: "cleaner-row-main",
+                                                                    span { class: "cleaner-row-name", "{name}" }
+                                                                    span { class: "cleaner-row-sub", "{parent}" }
+                                                                }
+                                                                span { class: "cleaner-row-size", "{fmt_bytes(it.size)}" }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            div { class: "cleaner-empty",
+                                Icon { kind: IconKind::Layers, size: 28 }
+                                p { "Run Find duplicates to look for identical files in this folder." }
+                            }
+                        }
+                    }
+                } else if active_tab == "junk" {
+                    div { class: "cleaner-panel",
+                        div { class: "cleaner-junk-grid",
+                            for (key, label) in [
+                                ("apk", "APK bundles"),
+                                ("installers", "Installers"),
+                                ("archives", "Archives"),
+                                ("temp", "Temp & logs"),
+                                ("screen_recordings", "Screen recordings"),
+                            ] {
+                                {
+                                    let (cnt, byt) = junk_counts(&sc.junk, key);
+                                    rsx! {
+                                        div { key: "{key}", class: "cleaner-junk-card",
+                                            span { class: "cleaner-stat-label", "{label}" }
+                                            strong { class: "cleaner-stat-value", "{fmt_bytes(byt)}" }
+                                            span { class: "cleaner-stat-sub", "{cnt} file(s)" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if sc.junk_files.is_empty() {
+                            div { class: "cleaner-empty",
+                                Icon { kind: IconKind::Check, size: 28 }
+                                p { "No junk candidates found in this location." }
+                            }
+                        } else {
+                            div { class: "cleaner-list-head",
+                                span { "Largest junk candidates" }
+                                span { "Size" }
+                            }
+                            for f in sc.junk_files.iter() {
+                                {
+                                    let path_sel = f.path.clone();
+                                    let name = f.name.clone();
+                                    let parent = parent_of(&f.path);
+                                    let cat_label = junk_label(&f.category);
+                                    let kind = file_icon("", &f.ext);
+                                    let is_sel = selected.read().contains(&path_sel);
+                                    rsx! {
+                                        div {
+                                            key: "{path_sel}",
+                                            class: if is_sel { "cleaner-row is-selected" } else { "cleaner-row" },
+                                            onclick: move |_| toggle_selected(&path_sel, selected),
+                                            span {
+                                                class: if is_sel { "cleaner-check is-checked" } else { "cleaner-check" },
+                                                if is_sel {
+                                                    Icon { kind: IconKind::Check, size: 12 }
+                                                }
+                                            }
+                                            div { class: "cleaner-row-main",
+                                                div { class: "cleaner-row-title",
+                                                    Icon { kind, size: 16 }
+                                                    span { class: "cleaner-row-name", "{name}" }
+                                                    span { class: "cleaner-badge", "{cat_label}" }
+                                                }
+                                                span { class: "cleaner-row-sub", "{parent}" }
+                                            }
+                                            div { class: "cleaner-row-side",
+                                                strong { class: "cleaner-row-size", "{fmt_bytes(f.size)}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if !scanning_now {
+                div { class: "empty-panel", style: "margin: 24px 0;",
+                    Icon { kind: IconKind::Sliders, size: 36 }
+                    p { "Choose a folder to analyze its space usage." }
+                }
+            }
+
+            if sel_count > 0 {
+                div { class: "cleaner-float-bar",
+                    span { class: "cleaner-float-count",
+                        if sel_count == 1 {
+                            "1 item selected"
+                        } else {
+                            "{sel_count} items selected"
+                        }
+                    }
+                    div { class: "cleaner-float-actions",
+                        button {
+                            class: "btn-secondary",
+                            r#type: "button",
+                            disabled: deleting_now,
+                            onclick: move |_| {
+                                selected.write().clear();
+                            },
+                            "Clear"
+                        }
+                        button {
+                            class: "btn-primary cleaner-trash-btn",
+                            r#type: "button",
+                            disabled: deleting_now,
+                            onclick: move |_| confirm_trash.set(true),
+                            Icon { kind: IconKind::Trash, size: 15 }
+                            span { "Move to Trash" }
+                        }
+                    }
+                }
+            }
+
+            if confirm_trash() {
+                div {
+                    class: "fma-del-backdrop",
+                    role: "dialog",
+                    aria_modal: "true",
+                    onclick: move |_| {
+                        if !deleting() {
+                            confirm_trash.set(false);
+                        }
+                    },
+                    div {
+                        class: "fma-del-sheet",
+                        onclick: move |e| e.stop_propagation(),
+                        h3 { class: "fma-del-title", "Move to Trash?" }
+                        p { class: "fma-del-body",
+                            "Move {sel_count} selected item(s) to FastMojo Trash? You can restore them from Trash later."
+                        }
+                        div { class: "fma-del-actions",
+                            button {
+                                class: "fma-del-btn is-cancel",
+                                r#type: "button",
+                                disabled: deleting_now,
+                                onclick: move |_| confirm_trash.set(false),
+                                "Cancel"
+                            }
+                            button {
+                                class: "fma-del-btn is-delete",
+                                r#type: "button",
+                                disabled: deleting_now,
+                                onclick: move |_| {
+                                    let paths: Vec<String> =
+                                        selected.read().iter().cloned().collect();
+                                    let api = api_trash.clone();
+                                    let hidden = include_hidden();
+                                    let min_sz = dup_min_size();
+                                    let p = current_path();
+                                    spawn(async move {
+                                        delete_paths_async(
+                                            api,
+                                            paths,
+                                            hidden,
+                                            min_sz,
+                                            p,
+                                            selected,
+                                            confirm_trash,
+                                            deleting,
+                                            scan,
+                                            scanning,
+                                            duplicates,
+                                            dup_loading,
+                                            toast,
+                                        )
+                                        .await;
+                                    });
+                                },
+                                if deleting_now { "Moving." } else { "Move to Trash" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

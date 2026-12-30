@@ -2495,6 +2495,48 @@ impl ApiClient {
         fs_parse_json(resp).await
     }
 
+    pub async fn cleaner_scan(
+        &self,
+        path: &str,
+        limit: usize,
+        include_hidden: bool,
+    ) -> Result<CleanerScanResponse, String> {
+        let url = format!(
+            "/api/cleaner/scan?path={}&limit={}&include_hidden={}",
+            encode_uri_component(path),
+            limit,
+            if include_hidden { "true" } else { "false" }
+        );
+        let resp = self
+            .client
+            .get(self.url(&url))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn cleaner_duplicates(
+        &self,
+        path: &str,
+        min_size: u64,
+        include_hidden: bool,
+    ) -> Result<CleanerDuplicatesResponse, String> {
+        let url = format!(
+            "/api/cleaner/duplicates?path={}&min_size={}&include_hidden={}",
+            encode_uri_component(path),
+            min_size,
+            if include_hidden { "true" } else { "false" }
+        );
+        let resp = self
+            .client
+            .get(self.url(&url))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
     pub async fn fs_category_counts(&self) -> Result<FsCategoryCountsResponse, String> {
         let resp = self
             .client

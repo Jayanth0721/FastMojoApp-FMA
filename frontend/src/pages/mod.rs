@@ -1,4 +1,5 @@
 mod about;
+mod cleaner;
 mod convert;
 mod converted;
 mod files;
@@ -17,6 +18,7 @@ mod vault;
 mod watch_party;
 
 pub use about::About;
+pub use cleaner::Cleaner;
 pub use convert::Convert;
 pub use converted::Converted;
 pub use files::Files;

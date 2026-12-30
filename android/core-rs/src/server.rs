@@ -13,7 +13,7 @@ use serde_json::json;
 use tokio_util::io::ReaderStream;
 
 use crate::config::safe_resolve;
-use crate::{cloud, convert_docs_media, fs_archives, fs_index, fs_jobs, fs_manager, media, party, pdf_core, pdf_edit, transfer, vault};
+use crate::{cleaner, cloud, convert_docs_media, fs_archives, fs_index, fs_jobs, fs_manager, media, party, pdf_core, pdf_edit, transfer, vault};
 use crate::system::{self, AppState};
 
 /// Restricts non-loopback LAN clients (and requests without peer address) to stream/watch/party/asset routes.
@@ -353,6 +353,8 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/pdf/standards", post(pdf_edit::pdf_standards).layer(DefaultBodyLimit::disable()))
         .route("/api/pdf/guided-pipeline", post(pdf_edit::pdf_guided_pipeline).layer(DefaultBodyLimit::disable()))
         // Phase A File Manager routes (local-only via lan_privacy_guard)
+        .route("/api/cleaner/scan", get(cleaner::cleaner_scan))
+        .route("/api/cleaner/duplicates", get(cleaner::cleaner_duplicates))
         .route("/api/fs/roots", get(fs_manager::fs_roots))
         .route("/api/fs/category-counts", get(fs_manager::fs_category_counts))
         .route("/api/fs/list", get(fs_manager::fs_list))

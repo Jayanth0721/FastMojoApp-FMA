@@ -1,5 +1,6 @@
 //! FastMojoApp Android native core library entrypoint and JNI bindings.
 
+pub mod cleaner;
 pub mod cloud;
 pub mod config;
 pub mod convert_data;

@@ -1879,3 +1879,157 @@ pub struct FsArchiveExtractResponse {
     #[serde(default)]
     pub archive: String,
 }
+
+// ---------------------------------------------------------------------------
+// Cleaner (Space Analyzer) types
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct CleanerJunkCategory {
+    #[serde(default)]
+    pub count: usize,
+    #[serde(default)]
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct CleanerJunkSummary {
+    #[serde(default)]
+    pub apk: CleanerJunkCategory,
+    #[serde(default)]
+    pub installers: CleanerJunkCategory,
+    #[serde(default)]
+    pub archives: CleanerJunkCategory,
+    #[serde(default)]
+    pub temp: CleanerJunkCategory,
+    #[serde(default)]
+    pub screen_recordings: CleanerJunkCategory,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct CleanerFolderSize {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub file_count: usize,
+    #[serde(default)]
+    pub dir_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct CleanerFileEntry {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub ext: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub modified_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct CleanerJunkFile {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub ext: String,
+    #[serde(default)]
+    pub modified_ms: u64,
+    #[serde(default)]
+    pub category: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct CleanerScanResponse {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub file_count: usize,
+    #[serde(default)]
+    pub dir_count: usize,
+    #[serde(default)]
+    pub scanned_entries: usize,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub scan_ms: u64,
+    #[serde(default)]
+    pub top_folders: Vec<CleanerFolderSize>,
+    #[serde(default)]
+    pub top_files: Vec<CleanerFileEntry>,
+    #[serde(default)]
+    pub junk: CleanerJunkSummary,
+    #[serde(default)]
+    pub junk_files: Vec<CleanerJunkFile>,
+    #[serde(default)]
+    pub empty_folders: Vec<String>,
+    #[serde(default)]
+    pub empty_folders_total: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct CleanerDuplicateItem {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub ext: String,
+    #[serde(default)]
+    pub modified_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct CleanerDuplicateGroup {
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub hash: String,
+    #[serde(default)]
+    pub wasted_bytes: u64,
+    #[serde(default)]
+    pub count: usize,
+    #[serde(default)]
+    pub items: Vec<CleanerDuplicateItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct CleanerDuplicatesResponse {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub min_size: u64,
+    #[serde(default)]
+    pub scanned_files: usize,
+    #[serde(default)]
+    pub candidate_files: usize,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub scan_ms: u64,
+    #[serde(default)]
+    pub groups: Vec<CleanerDuplicateGroup>,
+    #[serde(default)]
+    pub total_groups: usize,
+    #[serde(default)]
+    pub total_wasted_bytes: u64,
+}

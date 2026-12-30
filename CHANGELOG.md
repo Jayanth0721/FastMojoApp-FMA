@@ -2,6 +2,16 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.53]
+### Added
+- **Cleaner Phase 1 - Space Analyzer** - new sidebar **Cleaner** page with folder-size breakdown, largest files, empty folders, a junk-candidate summary (APKs, archives, installers, temp files and screen recordings) and a duplicate finder using size grouping plus partial/full SHA-256 fingerprints.
+- **Review-before-delete cleanup** - select folders, files, empty folders or duplicate extras and move them to FastMojo Trash through the existing `/api/fs/delete` flow; restore anytime from Trash.
+- **Cleaner API parity** - added `GET /api/cleaner/scan` and `GET /api/cleaner/duplicates` to both the Python FastAPI backend and the native Rust `core-rs` server, local-only and bounded with scan limits.
+- **Command palette entry** - jump straight to **Cleaner / Space Analyzer** with `Ctrl+K`.
+
+### Improved
+- **Cleaner sidebar entry** - replaced the **Soon** preview button with a live route to `/cleaner`; the Performance preview popup remains.
+
 ## [v0.9.52]
 ### Added
 - **Device Favourites sync (Android 11+)** - Gallery, lightbox viewer and Video Player favourites now read/write MediaStore `IS_FAVORITE`, merging device favourites into **Favourites** while keeping `localStorage` as fallback.
