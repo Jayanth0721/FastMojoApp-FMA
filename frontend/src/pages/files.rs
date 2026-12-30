@@ -2185,7 +2185,7 @@ pub fn Files() -> Element {
                     r#type: "button",
                     aria_label: "Back to Home",
                     onclick: move |_| {
-                        nav_back_home.push(Route::Home {});
+                        nav_back_home.push(crate::app::Route::Home {});
                     },
                     Icon { kind: IconKind::ChevronLeft, size: 20 }
                 }
