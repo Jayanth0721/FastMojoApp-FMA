@@ -231,7 +231,6 @@ pub fn FsQuickLook(
     let raw_url = api.fs_raw_url(&entry.path);
 
     let api_effect = api.clone();
-    let effect_name = entry.name.clone();
     let effect_path = entry.path.clone();
     let effect_kind = entry.kind.clone();
     let effect_is_pdf = is_pdf;
@@ -240,7 +239,6 @@ pub fn FsQuickLook(
 
     use_effect(move || {
         let path = effect_path.clone();
-        let name = effect_name.clone();
         let kind = effect_kind.clone();
         text_res.set(None);
         office_res.set(None);

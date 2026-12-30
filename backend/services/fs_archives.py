@@ -305,6 +305,7 @@ def _entry_dict(
         "is_dir": bool(is_dir),
         "is_symlink": False,
         "size": 0 if is_dir else int(size),
+        "child_count": 0,
         "modified_ms": int(modified_ms),
         "created_ms": int(modified_ms),
         "ext": ext,
@@ -392,15 +393,16 @@ def list_archive(
         if not show_hidden and name.startswith("."):
             continue
         child_inner = f"{inner}/{name}" if inner else name
-        entries.append(
-            _entry_dict(
-                f"{root_virtual}{child_inner}",
-                name,
-                bool(item["is_dir"]),
-                int(item["size"]),
-                int(item["modified_ms"]),
-            )
+        entry = _entry_dict(
+            f"{root_virtual}{child_inner}",
+            name,
+            bool(item["is_dir"]),
+            int(item["size"]),
+            int(item["modified_ms"]),
         )
+        if entry["is_dir"]:
+            entry["child_count"] = len(_children(members, child_inner))
+        entries.append(entry)
     sorted_entries = _sort_entries(entries, sort, order)
     total = len(sorted_entries)
     page = sorted_entries[offset: offset + limit]

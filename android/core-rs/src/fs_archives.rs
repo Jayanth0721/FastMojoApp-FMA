@@ -608,6 +608,7 @@ fn entry_dict(
         "is_dir": is_dir,
         "is_symlink": false,
         "size": if is_dir { 0 } else { size },
+        "child_count": 0,
         "modified_ms": modified_ms,
         "created_ms": modified_ms,
         "ext": ext,
@@ -704,13 +705,20 @@ pub fn list_archive(
         } else {
             format!("{inner}/{name}")
         };
-        entries.push(entry_dict(
+        let mut entry = entry_dict(
             &format!("{archive_root}{child_inner}"),
             &name,
             item.is_dir,
             item.size,
             item.modified_ms,
-        ));
+        );
+        if item.is_dir {
+            let count = children_map(&members, &child_inner).len();
+            if let Some(obj) = entry.as_object_mut() {
+                obj.insert("child_count".to_string(), json!(count));
+            }
+        }
+        entries.push(entry);
     }
     let sort_key = sort.to_ascii_lowercase();
     let descending = order.eq_ignore_ascii_case("desc");

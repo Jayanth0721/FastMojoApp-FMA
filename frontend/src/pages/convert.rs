@@ -528,7 +528,7 @@ pub fn Convert() -> Element {
 
     let mut studio_tab = use_signal(|| StudioTab::Convert);
     let mut queue = use_signal(Vec::<QueueItem>::new);
-    let mut next_id = use_signal(|| 1usize);
+    let next_id = use_signal(|| 1usize);
     let mut dragging = use_signal(|| false);
     let mut active_category = use_signal(|| "All");
     let mut quality_opt = use_signal(|| 85u32);
@@ -951,7 +951,6 @@ pub fn Convert() -> Element {
                                     let it = item.clone();
                                     let item_id = it.id;
                                     let avail_targets = get_available_targets(&it.name);
-                                    let cat_icon = get_file_category_icon(&it.name);
                                     let ext_label = it.name.rsplit('.').next().unwrap_or("").to_uppercase();
 
                                     rsx! {
@@ -1182,7 +1181,7 @@ pub fn Convert() -> Element {
                                     let quality = quality_opt();
                                     let scale = scale_opt();
                                     let bitrate = bitrate_opt();
-                                    let mut toast = toast.clone();
+                                    let toast = toast.clone();
                                     move |_| {
                                         let items = queue.read().clone();
                                         if items.is_empty() { return; }
@@ -1420,7 +1419,7 @@ pub fn Convert() -> Element {
                                                     title: "Delete from server",
                                                     onclick: {
                                                         let api = api.clone();
-                                                        let mut toast = toast.clone();
+                                                        let toast = toast.clone();
                                                         move |_| {
                                                             let target = fname_del.clone();
                                                             let api = api.clone();

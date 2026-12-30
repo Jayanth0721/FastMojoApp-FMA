@@ -115,6 +115,7 @@ pub struct FsEntry {
     pub is_dir: bool,
     pub is_symlink: bool,
     pub size: u64,
+    pub child_count: u64,
     pub modified_ms: u64,
     pub created_ms: u64,
     pub ext: String,
@@ -226,6 +227,7 @@ fn entry_from_meta(path: &Path, meta: Option<&fs::Metadata>, is_dir: bool, is_sy
         is_dir,
         is_symlink,
         size,
+        child_count: 0,
         modified_ms: meta.map(|m| ms_from_time(m.modified())).unwrap_or(0),
         created_ms: meta.map(|m| ms_from_time(m.created())).unwrap_or(0),
         ext,
@@ -365,9 +367,12 @@ pub fn list_directory_sync(
             file_type.is_dir()
         };
         let meta = fs::metadata(&entry_path).ok();
-        let entry = entry_from_meta(&entry_path, meta.as_ref(), is_dir, is_link);
+        let mut entry = entry_from_meta(&entry_path, meta.as_ref(), is_dir, is_link);
         if !show_hidden && entry.hidden {
             continue;
+        }
+        if is_dir {
+            entry.child_count = direct_child_count(&entry_path);
         }
         if is_dir {
             folders.push(entry);
@@ -403,6 +408,22 @@ pub fn list_directory_sync(
         "sort": if sort_key.is_empty() { "name".to_string() } else { sort_key },
         "order": if descending { "desc" } else { "asc" },
     }))
+}
+
+fn direct_child_count(path: &Path) -> u64 {
+    let Ok(rd) = fs::read_dir(path) else {
+        return 0;
+    };
+    let mut child_count: u64 = 0;
+    let mut seen: usize = 0;
+    for _ in rd.flatten() {
+        seen += 1;
+        if seen >= MAX_FOLDER_SIZE_ENTRIES {
+            return child_count;
+        }
+        child_count += 1;
+    }
+    child_count
 }
 
 fn folder_stats(path: &Path, recursive: bool) -> (u64, u64) {
@@ -2377,6 +2398,8 @@ mod tests {
         assert_eq!(names[0], "Folder");
         assert_eq!(names[1], "a.md");
         assert_eq!(names[2], "b.txt");
+        assert_eq!(v["entries"][0]["child_count"], 0);
+        assert_eq!(v["entries"][1]["child_count"], 0);
 
         let hidden = list_directory_sync(root.to_str().unwrap(), "name", "asc", true, None, 500).unwrap();
         assert_eq!(hidden["total"], 4);
@@ -2411,6 +2434,11 @@ mod tests {
         let file = stat_path_sync(root.join("sub").join("f.bin").to_str().unwrap(), false).unwrap();
         assert_eq!(file["size"], 10);
         assert_eq!(file["is_dir"], false);
+
+        let listed = list_directory_sync(root.to_str().unwrap(), "name", "asc", false, None, 500).unwrap();
+        let entries = listed["entries"].as_array().unwrap();
+        let sub = entries.iter().find(|e| e["name"] == "sub").unwrap();
+        assert_eq!(sub["child_count"], 1);
     }
 
     #[test]

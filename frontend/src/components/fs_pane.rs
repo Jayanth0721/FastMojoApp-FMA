@@ -2937,7 +2937,14 @@ pub fn render_pane(
                                     };
                                     let sub_mobile = {
                                         let mut parts: Vec<String> = Vec::new();
-                                        if size_txt != "—" && !size_txt.is_empty() {
+                                        if entry.is_dir {
+                                            let n = entry.child_count;
+                                            parts.push(format!(
+                                                "{n} item{}",
+                                                if n == 1 { "" } else { "s" }
+                                            ));
+                                        }
+                                        if size_txt != "-" && !size_txt.is_empty() {
                                             parts.push(size_txt.clone());
                                         }
                                         if !dmy_txt.is_empty() {

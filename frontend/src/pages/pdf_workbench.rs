@@ -412,7 +412,7 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
     let mut canvas_fit_width = use_signal(|| true);
     let mut canvas_rotate = use_signal(|| 0i32);
     let mut page_image = use_signal(String::new);
-    let mut page_rendering = use_signal(|| false);
+    let page_rendering = use_signal(|| false);
     let mut thumbs = use_signal(HashMap::<usize, String>::new);
     let mut hidden_layers = use_signal(Vec::<String>::new);
     let mut thumb_zoom = use_signal(|| 100i32);
@@ -468,7 +468,7 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
     let mut cmp_page_idx = use_signal(|| 0usize);
 
     // Prepare & Fill Form State
-    let mut form_fields = use_signal(Vec::<PdfFormWidget>::new);
+    let form_fields = use_signal(Vec::<PdfFormWidget>::new);
     let mut fill_map = use_signal(HashMap::<String, String>::new);
     let mut new_fields = use_signal(Vec::<PdfNewFormField>::new);
     let mut new_f_name = use_signal(|| "full_name".to_string());
@@ -479,7 +479,7 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
     let mut new_f_h = use_signal(|| 4.5_f64);
     let mut new_f_val = use_signal(String::new);
     let mut form_flatten = use_signal(|| false);
-    let mut forms_loading = use_signal(|| false);
+    let forms_loading = use_signal(|| false);
 
     // Canvas & Form Rubber-Band Marquee Drag State
     let mut canvas_drag_active = use_signal(|| false);
@@ -493,7 +493,7 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
     let mut form_drag_cur = use_signal(|| None::<(f64, f64)>);
 
     // Certificate Signing State
-    let mut cert_sigs = use_signal(Vec::<PdfSignatureInfo>::new);
+    let cert_sigs = use_signal(Vec::<PdfSignatureInfo>::new);
     let mut cert_pfx_name = use_signal(String::new);
     let mut cert_pfx_bytes = use_signal(|| None::<Vec<u8>>);
     let mut cert_pfx_pwd = use_signal(String::new);

@@ -1101,6 +1101,7 @@ def _nas_fs_entry(provider: str, item: dict[str, Any]) -> dict[str, Any]:
         "is_dir": is_dir,
         "is_symlink": False,
         "size": 0 if is_dir else int(item.get("size") or 0),
+        "child_count": 0,
         "modified_ms": modified_ms,
         "created_ms": modified_ms,
         "ext": ext,

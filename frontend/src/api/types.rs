@@ -118,6 +118,7 @@ pub struct StorageUpdateRequest {
     pub permissions: StoragePermissions,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize)]
 pub struct StorageUpdateResponse {
     pub success: bool,
@@ -135,6 +136,7 @@ pub struct PickFolderResponse {
     pub error: Option<String>,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize)]
 pub struct PickFileResponse {
     pub success: bool,
@@ -146,6 +148,7 @@ pub struct PickFileResponse {
     pub error: Option<String>,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize)]
 pub struct PickFilesResponse {
     pub success: bool,
@@ -284,6 +287,7 @@ pub struct CloudImportResponse {
     pub offline: Option<bool>,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CloudTransferResult {
     pub success: bool,
@@ -301,6 +305,7 @@ pub struct CloudTransferResult {
     pub offline: bool,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CloudTransferResponse {
     pub success: bool,
@@ -1314,6 +1319,8 @@ pub struct FsEntry {
     pub is_symlink: bool,
     #[serde(default)]
     pub size: u64,
+    #[serde(default)]
+    pub child_count: u64,
     #[serde(default)]
     pub modified_ms: u64,
     #[serde(default)]

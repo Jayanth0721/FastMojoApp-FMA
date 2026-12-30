@@ -17,7 +17,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Rust (with wasm32-unknown-unknown)
         uses: dtolnay/rust-toolchain@stable

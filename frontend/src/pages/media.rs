@@ -4,7 +4,7 @@ use crate::api::types::{
     LocalFolderItem, LocalMediaFolder, MediaAudioTrack, MediaSubtitleTrack,
     NormalStreamEnableResponse, PartyCreateResponse, TransferCreateResponse, TransferFileEntry,
 };
-use crate::api::{use_api_client, ApiClient, MediaFile, MediaListResponse};
+use crate::api::{use_api_client, ApiClient, MediaListResponse};
 use crate::app::{HandoffState, Route, ThemeState, UpdateState};
 use crate::components::blueprint::{BlueprintGraphic, BlueprintKind};
 use crate::components::icons::{Icon, IconKind};
@@ -1693,7 +1693,7 @@ pub fn Media() -> Element {
             }
 
             // Frosted bottom-sheet delete confirmation for Gallery / Photo Viewer
-            if let Some((del_id, del_name, del_path, del_kind)) = gv_delete_confirm.read().clone() {
+            if let Some((del_id, _del_name, del_path, del_kind)) = gv_delete_confirm.read().clone() {
                 div {
                     class: "fma-del-backdrop",
                     role: "dialog",
@@ -1722,7 +1722,6 @@ pub fn Media() -> Element {
                                         gv_delete_confirm.set(None);
                                         let api_del = api_del.clone();
                                         let del_id = del_id.clone();
-                                        let del_name = del_name.clone();
                                         if let Some(path) = del_path.clone().filter(|p| !p.trim().is_empty()) {
                                             spawn(async move {
                                                 match api_del.fs_delete(&[path], true).await {
@@ -1912,7 +1911,6 @@ pub fn Media() -> Element {
                         })
                         .collect();
                     sort_local_items(&mut filtered_items, &prefs.sort_by, prefs.ascending);
-                    let api_refresh = api.clone();
                     let api_perm = api.clone();
                     let api_add = api.clone();
                     let api_folder = api.clone();
@@ -5478,7 +5476,7 @@ fn MediaPlayerModal(
     let mut rotation = use_signal(|| 0_i32);
     let mut mirror_mode = use_signal(|| false);
     let mut night_mode = use_signal(|| false);
-    let mut loop_mode = use_signal(|| false);
+    let loop_mode = use_signal(|| false);
     let mut is_muted = use_signal(|| false);
     let size_badge_text = item
         .size
@@ -9260,7 +9258,7 @@ fn MediaPlayerModal(
                                             let api = api.clone();
                                             let fname = filename.clone();
                                             let src_url = url.clone();
-                                            let mut ts = toast.clone();
+                                            let ts = toast.clone();
                                             move |_| {
                                                 let api = api.clone();
                                                 let fname = fname.clone();

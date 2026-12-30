@@ -141,8 +141,8 @@ pub fn Vault() -> Element {
     let mut handoff = use_context::<HandoffState>();
     let api_handoff = api.clone();
     let api_open_handoff = api.clone();
-    let mut toast_handoff = toast.clone();
-    let mut toast_open_handoff = toast.clone();
+    let toast_handoff = toast.clone();
+    let toast_open_handoff = toast.clone();
     use_effect(move || {
         let pending = handoff.pending.read().clone();
         if let Some(open_path) = pending.vault_open_path {

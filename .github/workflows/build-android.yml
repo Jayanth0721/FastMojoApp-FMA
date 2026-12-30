@@ -28,7 +28,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Guard Unsupported Universal Multi-ABI Build
         if: github.event.inputs.build_universal == 'true'

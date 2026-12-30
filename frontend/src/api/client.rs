@@ -13,6 +13,8 @@ pub struct ApiClient {
     client: Rc<Client>,
 }
 
+// Some endpoints are kept on the client for API parity even when no current view calls them yet.
+#[allow(dead_code)]
 impl ApiClient {
     pub fn new(base_url: String) -> Self {
         #[cfg(target_arch = "wasm32")]

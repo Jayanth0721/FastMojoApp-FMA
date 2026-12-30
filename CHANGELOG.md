@@ -2,6 +2,16 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.51]
+### Added
+- **File Manager folder item counts** - `FsEntry` now includes `child_count` on both Rust and Python list APIs (plus archive/NAS entries), and mobile folder rows show `N items | Size | DD/MM/YYYY`.
+
+### Fixed
+- **File Manager `+` → Add files** - Wired a dedicated hidden file input inside `files.rs` that uploads selected files to the Uploads folder and opens it, so the action works reliably on every File Manager subview.
+
+### Improved
+- **Cleaner builds & CI** - Removed all frontend compiler warnings and bumped `actions/checkout` and `actions/setup-python` to v7 to clear Node 20 deprecation warnings.
+
 ## [v0.9.50]
 ### Fixed
 - **Desktop PDF viewer blurry pages** - Removed the global full-width PDF sheet stretch on desktop (kept edge-to-edge only on mobile) and scaled rendered pages by device pixel ratio so pages stay crisp at fit-width and zoom levels.

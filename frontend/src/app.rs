@@ -1,3 +1,6 @@
+// The Dioxus Routable derive emits an unreachable-code warning for the catch-all route.
+#![allow(unreachable_code)]
+
 use dioxus::prelude::*;
 
 use crate::api::types::FsEntry;

@@ -2,6 +2,7 @@
 //! drawer, batch rename, file shelf, per-folder view persistence and Quick Look.
 
 use dioxus::html::input_data::MouseButton;
+use dioxus::html::FileData;
 use dioxus::prelude::*;
 
 use crate::api::types::{FsBatchRenameRequest, FsEntry, FsJob, FsRoot};
@@ -186,7 +187,7 @@ pub fn Files() -> Element {
     let api = use_api_client();
     let mut toast = use_toast();
     let mut handoff = use_context::<crate::app::HandoffState>();
-    let mut docs_cache = use_context::<crate::app::DocsCacheState>();
+    let docs_cache = use_context::<crate::app::DocsCacheState>();
 
     let mut state = use_signal(ExplorerState::default);
     let mut ui = use_signal(UiState::default);
@@ -2262,7 +2263,9 @@ pub fn Files() -> Element {
                             r#type: "button",
                             onclick: move |_| {
                                 plus_menu_open.set(false);
-                                let _ = document::eval("var inp=document.querySelector('input[type=\"file\"]');if(inp)inp.click();");
+                                let _ = document::eval(
+                                    "var inp=document.getElementById('fs-add-files-input');if(inp)inp.click();",
+                                );
                             },
                             "Add files"
                         }
@@ -3163,6 +3166,61 @@ pub fn Files() -> Element {
                         }
                     }
                 }
+            }
+
+            // Dedicated hidden upload input used by the `+` -> "Add files" action.
+            input {
+                id: "fs-add-files-input",
+                class: "sr-only",
+                r#type: "file",
+                multiple: true,
+                tabindex: "-1",
+                aria_hidden: "true",
+                onchange: move |ev| {
+                    let files: Vec<FileData> = ev.files();
+                    if files.is_empty() {
+                        return;
+                    }
+                    let api = api.clone();
+                    let mut toast = toast;
+                    spawn(async move {
+                        let mut payload = Vec::with_capacity(files.len());
+                        for f in files {
+                            if let Ok(bytes) = f.read_bytes().await {
+                                payload.push((f.name(), bytes.to_vec()));
+                            }
+                        }
+                        let _ = document::eval(
+                            "var el=document.getElementById('fs-add-files-input');if(el)el.value='';",
+                        );
+                        if payload.is_empty() {
+                            toast.error("Could not read selected files");
+                            return;
+                        }
+                        let count = payload.len();
+                        match api.upload_media_files(payload).await {
+                            Ok(_) => {
+                                toast.success(format!(
+                                    "Added {count} file{} to Uploads",
+                                    if count == 1 { "" } else { "s" }
+                                ));
+                                let uploads_path = state
+                                    .read()
+                                    .roots
+                                    .iter()
+                                    .find(|r| r.id == "workspace:uploads")
+                                    .map(|r| r.path.clone());
+                                if let Some(path) = uploads_path {
+                                    navigate_active.call(path);
+                                } else {
+                                    let (ti, pi) = active_indices(state);
+                                    refresh_pane(state, api.clone(), ti, pi);
+                                }
+                            }
+                            Err(err) => toast.error(format!("Add files failed: {err}")),
+                        }
+                    });
+                },
             }
 
             // Hidden back-navigation intercept button (triggered by Android <| or top-left <)

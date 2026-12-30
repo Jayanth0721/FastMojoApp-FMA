@@ -173,6 +173,7 @@ def _entry_dict(path: Path, st: os.stat_result | None, is_dir: bool, is_symlink:
         "is_dir": bool(is_dir),
         "is_symlink": bool(is_symlink),
         "size": 0 if is_dir or st is None else int(st.st_size),
+        "child_count": 0,
         "modified_ms": modified_ms,
         "created_ms": created_ms,
         "ext": ext,
@@ -512,7 +513,10 @@ def list_directory(
                     is_link = de.is_symlink()
                 except OSError:
                     pass
-                entries.append(_entry_dict(Path(de.path), st, is_dir, is_link))
+                entry = _entry_dict(Path(de.path), st, is_dir, is_link)
+                if is_dir:
+                    entry["child_count"] = _folder_stats(Path(de.path), recursive=False)[0]
+                entries.append(entry)
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail="Permission denied") from exc
     except FileNotFoundError as exc:

@@ -57,7 +57,7 @@ pub fn WatchStream(filename: String) -> Element {
     let decoded_name = decode_uri_lossy(&filename);
     let api = use_api_client();
     let nav = use_navigator();
-    let mut toast = use_toast();
+    let toast = use_toast();
 
     let mut info = use_signal(|| None::<WatchStreamInfo>);
     let mut err_msg = use_signal(|| None::<String>);

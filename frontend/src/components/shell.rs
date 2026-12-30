@@ -10,26 +10,6 @@ use crate::components::toast::{use_toast, ToastViewport};
 use crate::components::update_modal::{now_epoch_ms, stamp_last_check, UpdateModal};
 use crate::pages::LostAtSeaView;
 
-fn route_display_name(route: &Route) -> &'static str {
-    match route {
-        Route::Home {} => "Home",
-        Route::Media {} => "Media Library",
-        Route::Files {} => "File Manager",
-        Route::Convert {} => "Convert & PDF Studio",
-        Route::Converted {} => "Converted Files",
-        Route::Vault {} => "Knowledge Vault",
-        Route::Settings {} => "Settings",
-        Route::Tutorial {} => "Studio Guide",
-        Route::Roadmap {} => "Future Work",
-        Route::About {} => "About",
-        Route::Trash {} => "Trash",
-        Route::WatchStream { .. } => "Media Library",
-        Route::MoviePartyView { .. } => "Home",
-        Route::TransferView { .. } => "Home",
-        Route::NotFound { .. } => "Home",
-    }
-}
-
 #[component]
 pub fn AppShell() -> Element {
     let mut theme = use_context::<ThemeState>();
@@ -71,15 +51,6 @@ pub fn AppShell() -> Element {
     let show_topbar_back = !matches!(current_route, Route::Home {});
     let hide_shell_topbar = matches!(current_route, Route::Trash {} | Route::Files {});
     let fullscreen_content = matches!(current_route, Route::Trash {} | Route::Files {});
-    let back_target_label = {
-        let trail = route_trail.read();
-        let target = if trail.len() >= 2 {
-            trail[trail.len() - 2].clone()
-        } else {
-            Route::Home {}
-        };
-        format!("Back to {}", route_display_name(&target))
-    };
 
     // Global Ctrl+K / Cmd+K shortcut & Escape close
     use_effect(move || {
