@@ -203,6 +203,9 @@ pub fn Files() -> Element {
     let mut docs_sort_mode = use_signal(|| "date_desc".to_string());
     let mut docs_view_menu_open = use_signal(|| false);
     let mut docs_more_menu_open = use_signal(|| false);
+    let mut docs_select_mode = use_signal(|| false);
+    let mut docs_selected = use_signal(std::collections::HashSet::<String>::new);
+    let mut docs_confirm_delete = use_signal(|| false);
     let mut mobile_tools_open = use_signal(|| false);
     let mut mobile_tools_cat = use_signal(|| "create".to_string());
     let mut address_bar_open = use_signal(|| false);
@@ -237,22 +240,41 @@ pub fn Files() -> Element {
                 docs_search_open.set(false);
                 let mut docs_cache_c = docs_cache;
                 spawn(async move {
-                    let scan_root = match api_c.fs_roots().await {
-                        Ok(r) => r
-                            .roots
-                            .iter()
-                            .find(|rt| rt.id == "drive:internal" || rt.path == "/storage/emulated/0" || rt.path == "/sdcard")
-                            .or_else(|| r.roots.iter().find(|rt| rt.kind == "drive" && !rt.path.trim().is_empty()))
-                            .map(|rt| rt.path.clone())
-                            .filter(|p| !p.trim().is_empty())
-                            .or_else(|| (!r.home.trim().is_empty()).then_some(r.home))
-                            .or_else(|| (!r.default_path.trim().is_empty()).then_some(r.default_path)),
-                        Err(_) => None,
+                    let (scan_root, conv_root) = match api_c.fs_roots().await {
+                        Ok(r) => {
+                            let primary = r
+                                .roots
+                                .iter()
+                                .find(|rt| rt.id == "drive:internal" || rt.path == "/storage/emulated/0" || rt.path == "/sdcard")
+                                .or_else(|| r.roots.iter().find(|rt| rt.kind == "drive" && !rt.path.trim().is_empty()))
+                                .map(|rt| rt.path.clone())
+                                .filter(|p| !p.trim().is_empty())
+                                .or_else(|| (!r.home.trim().is_empty()).then_some(r.home.clone()))
+                                .or_else(|| (!r.default_path.trim().is_empty()).then_some(r.default_path.clone()));
+                            let conv = r
+                                .roots
+                                .iter()
+                                .find(|rt| rt.id == "workspace:converted" && !rt.path.trim().is_empty())
+                                .map(|rt| rt.path.clone());
+                            (primary, conv)
+                        }
+                        Err(_) => (None, None),
                     };
                     match api_c.fs_search("type:document", scan_root.as_deref(), 1000, false).await {
                         Ok(r) => {
                             let mut entries = r.entries;
                             entries.retain(|e| !e.is_dir);
+                            let mut seen: std::collections::HashSet<String> =
+                                entries.iter().map(|e| e.path.to_lowercase()).collect();
+                            if let Some(cr) = conv_root.as_deref() {
+                                if let Ok(cr_res) = api_c.fs_search("type:document", Some(cr), 300, false).await {
+                                    for e in cr_res.entries {
+                                        if !e.is_dir && seen.insert(e.path.to_lowercase()) {
+                                            entries.push(e);
+                                        }
+                                    }
+                                }
+                            }
                             entries.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
                             docs_items.set(entries.clone());
                             docs_cache_c.cache.set(crate::app::DocsCache {
@@ -384,7 +406,7 @@ pub fn Files() -> Element {
                 if (window.__fma_fs_lp_bound) return;
                 window.__fma_fs_lp_bound = true;
                 var timer = null, startX = 0, startY = 0, activeRow = null, fired = false, blockNextClick = false;
-                var SEL = '.fs-row, .fs-list-row, .fs-tile';
+                var SEL = '.fs-row, .fs-list-row, .fs-tile, .docs-row, .docs-card';
                 function clear(){ if (timer) { clearTimeout(timer); timer = null; } activeRow = null; }
                 document.addEventListener('pointerdown', function(e){
                     if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
@@ -400,9 +422,13 @@ pub fn Files() -> Element {
                         fired = true;
                         blockNextClick = true;
                         try { if (navigator.vibrate) navigator.vibrate(18); } catch(_){}
-                        var ev = new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true });
-                        ev.__fmaLpSynth = true;
-                        activeRow.dispatchEvent(ev);
+                        if (activeRow.classList && (activeRow.classList.contains('docs-row') || activeRow.classList.contains('docs-card'))) {
+                            activeRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+                        } else {
+                            var ev = new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true });
+                            ev.__fmaLpSynth = true;
+                            activeRow.dispatchEvent(ev);
+                        }
                     }, 420);
                 }, { passive: true });
                 document.addEventListener('pointermove', function(e){
@@ -3958,6 +3984,47 @@ pub fn Files() -> Element {
                         div {
                             class: "docs-overlay",
                             div { class: "docs-topbar",
+                                if docs_select_mode() {
+                                    button {
+                                        class: "trash-pill-btn",
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            docs_select_mode.set(false);
+                                            docs_selected.write().clear();
+                                        },
+                                        "Cancel"
+                                    }
+                                    span { class: "trash-sel-count",
+                                        {
+                                            let sc = docs_selected.read().len();
+                                            if sc == 1 { "1 selected".to_string() } else { format!("{sc} selected") }
+                                        }
+                                    }
+                                    button {
+                                        class: "trash-pill-btn",
+                                        r#type: "button",
+                                        onclick: {
+                                            let all_doc_paths: Vec<String> = docs_items.read().iter().map(|e| e.path.clone()).collect();
+                                            move |_| {
+                                                let cur_len = docs_selected.read().len();
+                                                let mut s = docs_selected.write();
+                                                if !all_doc_paths.is_empty() && cur_len == all_doc_paths.len() {
+                                                    s.clear();
+                                                } else {
+                                                    s.clear();
+                                                    for p in &all_doc_paths {
+                                                        s.insert(p.clone());
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        if !docs_items.read().is_empty() && docs_selected.read().len() == docs_items.read().len() {
+                                            "Clear"
+                                        } else {
+                                            "Select all"
+                                        }
+                                    }
+                                } else {
                                 button {
                                     class: "docs-circle-btn",
                                     r#type: "button",
@@ -4075,22 +4142,41 @@ pub fn Files() -> Element {
                                                         docs_loading.set(true);
                                                         docs_error.set(None);
                                                         spawn(async move {
-                                                            let scan_root = match api_c.fs_roots().await {
-                                                                Ok(r) => r
-                                                                    .roots
-                                                                    .iter()
-                                                                    .find(|rt| rt.id == "drive:internal" || rt.path == "/storage/emulated/0" || rt.path == "/sdcard")
-                                                                    .or_else(|| r.roots.iter().find(|rt| rt.kind == "drive" && !rt.path.trim().is_empty()))
-                                                                    .map(|rt| rt.path.clone())
-                                                                    .filter(|p| !p.trim().is_empty())
-                                                                    .or_else(|| (!r.home.trim().is_empty()).then_some(r.home))
-                                                                    .or_else(|| (!r.default_path.trim().is_empty()).then_some(r.default_path)),
-                                                                Err(_) => None,
+                                                            let (scan_root, conv_root) = match api_c.fs_roots().await {
+                                                                Ok(r) => {
+                                                                    let primary = r
+                                                                        .roots
+                                                                        .iter()
+                                                                        .find(|rt| rt.id == "drive:internal" || rt.path == "/storage/emulated/0" || rt.path == "/sdcard")
+                                                                        .or_else(|| r.roots.iter().find(|rt| rt.kind == "drive" && !rt.path.trim().is_empty()))
+                                                                        .map(|rt| rt.path.clone())
+                                                                        .filter(|p| !p.trim().is_empty())
+                                                                        .or_else(|| (!r.home.trim().is_empty()).then_some(r.home.clone()))
+                                                                        .or_else(|| (!r.default_path.trim().is_empty()).then_some(r.default_path.clone()));
+                                                                    let conv = r
+                                                                        .roots
+                                                                        .iter()
+                                                                        .find(|rt| rt.id == "workspace:converted" && !rt.path.trim().is_empty())
+                                                                        .map(|rt| rt.path.clone());
+                                                                    (primary, conv)
+                                                                }
+                                                                Err(_) => (None, None),
                                                             };
                                                             match api_c.fs_search("type:document", scan_root.as_deref(), 1000, false).await {
                                                                 Ok(r) => {
                                                                     let mut entries = r.entries;
                                                                     entries.retain(|e| !e.is_dir);
+                                                                    let mut seen: std::collections::HashSet<String> =
+                                                                        entries.iter().map(|e| e.path.to_lowercase()).collect();
+                                                                    if let Some(cr) = conv_root.as_deref() {
+                                                                        if let Ok(cr_res) = api_c.fs_search("type:document", Some(cr), 300, false).await {
+                                                                            for e in cr_res.entries {
+                                                                                if !e.is_dir && seen.insert(e.path.to_lowercase()) {
+                                                                                    entries.push(e);
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
                                                                     entries.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
                                                                     docs_items.set(entries.clone());
                                                                     docs_cache_c.cache.set(crate::app::DocsCache {
@@ -4109,6 +4195,7 @@ pub fn Files() -> Element {
                                             }
                                         }
                                     }
+                                }
                                 }
                             }
 
@@ -4172,12 +4259,34 @@ pub fn Files() -> Element {
                                                         let size_txt = format_doc_size(entry.size);
                                                         let date_txt = format_doc_short_date(entry.modified_ms);
                                                         let entry_open = entry.clone();
+                                                        let doc_path_sel = entry.path.clone();
+                                                        let doc_path_ctx = entry.path.clone();
+                                                        let is_doc_sel = docs_selected.read().contains(&entry.path);
+                                                        let is_docs_sel_mode = docs_select_mode();
                                                         rsx! {
                                                             button {
                                                                 key: "docrow-{entry.path}",
-                                                                class: if is_grid || is_waterfall { "docs-card" } else { "docs-row" },
+                                                                class: if is_grid || is_waterfall {
+                                                                    if is_doc_sel { "docs-card is-selected" } else { "docs-card" }
+                                                                } else if is_doc_sel {
+                                                                    "docs-row is-selected"
+                                                                } else {
+                                                                    "docs-row"
+                                                                },
                                                                 r#type: "button",
+                                                                oncontextmenu: move |e| {
+                                                                    e.prevent_default();
+                                                                    docs_select_mode.set(true);
+                                                                    docs_selected.write().insert(doc_path_ctx.clone());
+                                                                },
                                                                 onclick: move |_| {
+                                                                    if docs_select_mode() {
+                                                                        let mut s = docs_selected.write();
+                                                                        if !s.remove(&doc_path_sel) {
+                                                                            s.insert(doc_path_sel.clone());
+                                                                        }
+                                                                        return;
+                                                                    }
                                                                     state.write().quick_look = Some(entry_open.clone());
                                                                 },
                                                                 div { class: "docs-badge is-{badge_cls}", "{badge_txt}" }
@@ -4185,11 +4294,81 @@ pub fn Files() -> Element {
                                                                     span { class: "docs-row-name", "{entry.name}" }
                                                                     span { class: "docs-row-sub", "{size_txt} | {date_txt}" }
                                                                 }
+                                                                if is_docs_sel_mode {
+                                                                    span {
+                                                                        class: if is_doc_sel { "fs-row-check is-checked" } else { "fs-row-check" },
+                                                                        if is_doc_sel {
+                                                                            Icon { kind: IconKind::Check, size: 13 }
+                                                                        }
+                                                                    }
+                                                                }
                                                             }
                                                         }
                                                     }
                                                 }
                                             }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if docs_select_mode() && !docs_selected.read().is_empty() {
+                            div { class: "trash-float-wrap",
+                                div { class: "trash-float-pill",
+                                    button {
+                                        class: "trash-float-btn is-danger",
+                                        r#type: "button",
+                                        onclick: move |_| docs_confirm_delete.set(true),
+                                        Icon { kind: IconKind::Trash, size: 20 }
+                                        span { "Delete ({docs_selected.read().len()})" }
+                                    }
+                                }
+                            }
+                        }
+                        if docs_confirm_delete() {
+                            div {
+                                class: "fma-del-backdrop",
+                                role: "dialog",
+                                aria_modal: "true",
+                                onclick: move |_| docs_confirm_delete.set(false),
+                                div {
+                                    class: "fma-del-sheet",
+                                    onclick: move |e| e.stop_propagation(),
+                                    h3 { class: "fma-del-title",
+                                        "Delete {docs_selected.read().len()} document(s)?"
+                                    }
+                                    p { class: "fma-del-body",
+                                        "Selected documents will be moved to \"Trash\", where you can restore them anytime or permanently delete them."
+                                    }
+                                    div { class: "fma-del-actions",
+                                        button {
+                                            class: "fma-del-btn is-cancel",
+                                            r#type: "button",
+                                            onclick: move |_| docs_confirm_delete.set(false),
+                                            "Cancel"
+                                        }
+                                        button {
+                                            class: "fma-del-btn is-delete",
+                                            r#type: "button",
+                                            onclick: {
+                                                let api_del = api.clone();
+                                                move |_| {
+                                                    docs_confirm_delete.set(false);
+                                                    let sel: Vec<String> = docs_selected.read().iter().cloned().collect();
+                                                    let api_del = api_del.clone();
+                                                    spawn(async move {
+                                                        match api_del.fs_delete(&sel, true).await {
+                                                            Ok(_) => {
+                                                                docs_items.write().retain(|e| !sel.contains(&e.path));
+                                                                docs_selected.write().clear();
+                                                                docs_select_mode.set(false);
+                                                            }
+                                                            Err(err) => toast.error(format!("Could not move to Trash: {err}")),
+                                                        }
+                                                    });
+                                                }
+                                            },
+                                            "Delete"
                                         }
                                     }
                                 }

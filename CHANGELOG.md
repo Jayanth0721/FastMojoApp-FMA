@@ -2,6 +2,18 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.43]
+### Added
+- **Long-press multi-select everywhere** — Long-press any item in **Photos, Videos, Audio, Documents, and Converted** to select multiple files with visible checkboxes, a top `Cancel | N selected | Select all` bar, floating frosted **Delete** pill, and confirmation sheet.
+- **Scanned & converted docs in Documents** — Recently scanned PDFs and converted documents now automatically appear at the top of the **Documents** section alongside device files.
+
+### Fixed
+- **Trash single clean header** — Actually removed the global search bar header on Trash so **Recently deleted** (`<` · Title + count/size · `⋮` menu) renders cleanly at the top with no overlapping bar.
+
+### Improved
+- **Cleaner File & PDF Studio header** — Removed redundant green status pills (`PDF ↔ Word`, `PDF Editor`, `Offline OCR`, `FFmpeg`) below the description.
+- **Balanced mobile File Manager fonts** — Restored previous crisp font sizes (`0.96rem` names, `0.86rem` sizes) while keeping the edge-to-edge full-width layout.
+
 ## [v0.9.42]
 ### Added
 - **File Manager selection checkboxes** — Every row in Details and List views now displays a right-side checkbox when selection mode is active so you can easily tick or untick multiple files.

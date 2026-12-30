@@ -209,6 +209,9 @@ pub fn Media() -> Element {
     let mut lf_more_menu_open = use_signal(|| false);
     let mut lf_sort_submenu_open = use_signal(|| false);
     let mut lf_layout_mode = use_signal(|| "grid".to_string()); // "grid" | "waterfall" | "list"
+    let mut lf_select_mode = use_signal(|| false);
+    let mut lf_selected = use_signal(std::collections::HashSet::<String>::new);
+    let mut lf_confirm_delete_sel = use_signal(|| false);
     let mut lf_opened_from_home = use_signal(|| false);
     let nav_lf = use_navigator();
     let mut gallery_viewer_items = use_signal(Vec::<LocalFolderItem>::new);
@@ -345,6 +348,43 @@ pub fn Media() -> Element {
             music_player.play_track(clicked, queue);
         });
     }
+
+    // One-time delegated long-press handler for Photos / Videos / Audio tiles & rows.
+    use_effect(move || {
+        let _ = document::eval(
+            r#"(function(){
+                if (window.__fma_media_lp_bound) return;
+                window.__fma_media_lp_bound = true;
+                var timer = null, startX = 0, startY = 0, activeEl = null, blockNext = false;
+                var SEL = '.lf-gallery-tile, .lf-audio-card, .lf-folder-row';
+                function clear(){ if (timer) { clearTimeout(timer); timer = null; } activeEl = null; }
+                document.addEventListener('pointerdown', function(e){
+                    if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
+                    var el = e.target && e.target.closest ? e.target.closest(SEL) : null;
+                    if (!el) return;
+                    clear();
+                    activeEl = el;
+                    startX = e.clientX;
+                    startY = e.clientY;
+                    timer = setTimeout(function(){
+                        if (!activeEl) return;
+                        blockNext = true;
+                        try { if (navigator.vibrate) navigator.vibrate(18); } catch(_){}
+                        activeEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+                    }, 420);
+                }, { passive: true });
+                document.addEventListener('pointermove', function(e){
+                    if (!timer) return;
+                    if (Math.abs(e.clientX - startX) > 10 || Math.abs(e.clientY - startY) > 10) clear();
+                }, { passive: true });
+                document.addEventListener('pointerup', clear, { passive: true });
+                document.addEventListener('pointercancel', function(){ clear(); blockNext = false; }, { passive: true });
+                document.addEventListener('click', function(e){
+                    if (blockNext) { blockNext = false; e.stopPropagation(); e.preventDefault(); }
+                }, true);
+            })();"#,
+        );
+    });
 
     let api_init = api.clone();
     use_effect(move || {
@@ -1845,25 +1885,66 @@ pub fn Media() -> Element {
                                     lf_sort_submenu_open.set(false);
                                 },
                                 div { class: "lf-topbar",
-                                    div { class: "lf-topbar-left",
+                                    if lf_select_mode() {
                                         button {
-                                            class: "docs-circle-btn",
+                                            class: "trash-pill-btn",
                                             r#type: "button",
-                                            aria_label: if active_f.is_some() { "Back to folders" } else { "Back" },
                                             onclick: move |_| {
-                                                if local_active_folder.read().is_some() {
-                                                    local_active_folder.set(None);
-                                                    local_browser_query.set(String::new());
-                                                } else {
-                                                    local_browser_open.set(false);
-                                                    if lf_opened_from_home() {
-                                                        lf_opened_from_home.set(false);
-                                                        nav_lf.replace(crate::app::Route::Home {});
+                                                lf_select_mode.set(false);
+                                                lf_selected.write().clear();
+                                            },
+                                            "Cancel"
+                                        }
+                                        span { class: "trash-sel-count",
+                                            {
+                                                let sc = lf_selected.read().len();
+                                                if sc == 1 { "1 selected".to_string() } else { format!("{sc} selected") }
+                                            }
+                                        }
+                                        button {
+                                            class: "trash-pill-btn",
+                                            r#type: "button",
+                                            onclick: {
+                                                let all_ids: Vec<String> = filtered_items.iter().map(|i| i.id.clone()).collect();
+                                                move |_| {
+                                                    let cur_len = lf_selected.read().len();
+                                                    let mut s = lf_selected.write();
+                                                    if !all_ids.is_empty() && cur_len == all_ids.len() {
+                                                        s.clear();
+                                                    } else {
+                                                        s.clear();
+                                                        for id in &all_ids {
+                                                            s.insert(id.clone());
+                                                        }
                                                     }
                                                 }
                                             },
-                                            Icon { kind: IconKind::ChevronLeft, size: 20 }
+                                            if !filtered_items.is_empty() && lf_selected.read().len() == filtered_items.len() {
+                                                "Clear"
+                                            } else {
+                                                "Select all"
+                                            }
                                         }
+                                    } else {
+                                        div { class: "lf-topbar-left",
+                                            button {
+                                                class: "docs-circle-btn",
+                                                r#type: "button",
+                                                aria_label: if active_f.is_some() { "Back to folders" } else { "Back" },
+                                                onclick: move |_| {
+                                                    if local_active_folder.read().is_some() {
+                                                        local_active_folder.set(None);
+                                                        local_browser_query.set(String::new());
+                                                    } else {
+                                                        local_browser_open.set(false);
+                                                        if lf_opened_from_home() {
+                                                            lf_opened_from_home.set(false);
+                                                            nav_lf.replace(crate::app::Route::Home {});
+                                                        }
+                                                    }
+                                                },
+                                                Icon { kind: IconKind::ChevronLeft, size: 20 }
+                                            }
                                         div { class: "docs-title-block",
                                             h2 { class: "lf-title",
                                                 if let Some((_, ref fname)) = active_f {
@@ -2051,6 +2132,7 @@ pub fn Media() -> Element {
                                                 }
                                             }
                                         }
+                                    }
                                     }
                                 }
 
@@ -2428,14 +2510,30 @@ pub fn Media() -> Element {
                                                                 let item_w = item.width;
                                                                 let item_h = item.height;
                                                                 let item_path = item.path.clone();
+                                                                let item_id_sel = item.id.clone();
+                                                                let item_id_ctx = item.id.clone();
+                                                                let is_sel = lf_selected.read().contains(&item.id);
+                                                                let is_lf_sel_mode = lf_select_mode();
                                                                 let thumb_url = format!("/api/media/local-thumb/{}", item.id);
                                                                 rsx! {
                                                                     button {
                                                                         key: "lfag-{item.id}",
-                                                                        class: "lf-audio-card",
+                                                                        class: if is_sel { "lf-audio-card is-selected" } else { "lf-audio-card" },
                                                                         r#type: "button",
                                                                         title: "{display_name}",
+                                                                        oncontextmenu: move |e| {
+                                                                            e.prevent_default();
+                                                                            lf_select_mode.set(true);
+                                                                            lf_selected.write().insert(item_id_ctx.clone());
+                                                                        },
                                                                         onclick: move |_| {
+                                                                            if lf_select_mode() {
+                                                                                let mut s = lf_selected.write();
+                                                                                if !s.remove(&item_id_sel) {
+                                                                                    s.insert(item_id_sel.clone());
+                                                                                }
+                                                                                return;
+                                                                            }
                                                                             active_player_item.set(Some(ActivePlayItem {
                                                                                 name: item_name.clone(),
                                                                                 url: stream_url.clone(),
@@ -2463,6 +2561,14 @@ pub fn Media() -> Element {
                                                                             }
                                                                             if is_waterfall {
                                                                                 span { class: "lf-audio-ext-badge", "{ext_badge}" }
+                                                                            }
+                                                                            if is_lf_sel_mode {
+                                                                                span {
+                                                                                    class: if is_sel { "trash-check is-checked" } else { "trash-check" },
+                                                                                    if is_sel {
+                                                                                        Icon { kind: IconKind::Check, size: 13 }
+                                                                                    }
+                                                                                }
                                                                             }
                                                                         }
                                                                         span { class: "lf-audio-card-title", "{display_name}" }
@@ -2577,13 +2683,35 @@ pub fn Media() -> Element {
                                                                             let click_id = item.id.clone();
                                                                             let is_folder_active = active_f.is_some();
                                                                             let cat_f_click = lf_category_filter().clone();
+                                                                            let item_id_sel_g = item.id.clone();
+                                                                            let item_id_ctx_g = item.id.clone();
+                                                                            let is_sel_g = lf_selected.read().contains(&item.id);
+                                                                            let is_lf_sel_g = lf_select_mode();
                                                                             rsx! {
                                                                                 button {
                                                                                     key: "lfgi-{item.id}",
-                                                                                    class: if is_vid { "lf-gallery-tile is-video-tile" } else { "lf-gallery-tile" },
+                                                                                    class: if is_vid {
+                                                                                        if is_sel_g { "lf-gallery-tile is-video-tile is-selected" } else { "lf-gallery-tile is-video-tile" }
+                                                                                    } else if is_sel_g {
+                                                                                        "lf-gallery-tile is-selected"
+                                                                                    } else {
+                                                                                        "lf-gallery-tile"
+                                                                                    },
                                                                                     r#type: "button",
                                                                                     title: "{display_name}",
+                                                                                    oncontextmenu: move |e| {
+                                                                                        e.prevent_default();
+                                                                                        lf_select_mode.set(true);
+                                                                                        lf_selected.write().insert(item_id_ctx_g.clone());
+                                                                                    },
                                                                                     onclick: move |_| {
+                                                                                        if lf_select_mode() {
+                                                                                            let mut s = lf_selected.write();
+                                                                                            if !s.remove(&item_id_sel_g) {
+                                                                                                s.insert(item_id_sel_g.clone());
+                                                                                            }
+                                                                                            return;
+                                                                                        }
                                                                                         if is_img {
                                                                                             let src = if is_folder_active {
                                                                                                 local_folder_items.read().clone()
@@ -2660,6 +2788,14 @@ pub fn Media() -> Element {
                                                                                             span { class: "lf-gallery-audio-name", "{display_name}" }
                                                                                         }
                                                                                     }
+                                                                                    if is_lf_sel_g {
+                                                                                        span {
+                                                                                            class: if is_sel_g { "trash-check is-checked" } else { "trash-check" },
+                                                                                            if is_sel_g {
+                                                                                                Icon { kind: IconKind::Check, size: 13 }
+                                                                                            }
+                                                                                        }
+                                                                                    }
                                                                                 }
                                                                             }
                                                                         }
@@ -2710,14 +2846,30 @@ pub fn Media() -> Element {
                                                                         "jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "heif" | "bmp" | "avif"
                                                                     );
                                                                 let click_id_l = item.id.clone();
+                                                                let item_id_sel_l = item.id.clone();
+                                                                let item_id_ctx_l = item.id.clone();
+                                                                let is_sel_l = lf_selected.read().contains(&item.id);
+                                                                let is_lf_sel_l = lf_select_mode();
                                                                 let is_folder_active_l = active_f.is_some();
                                                                 let cat_f_click_l = lf_category_filter().clone();
                                                                 rsx! {
                                                                     button {
                                                                         key: "lfi-{item.id}",
-                                                                        class: "lf-folder-row",
+                                                                        class: if is_sel_l { "lf-folder-row is-selected" } else { "lf-folder-row" },
                                                                         r#type: "button",
+                                                                        oncontextmenu: move |e| {
+                                                                            e.prevent_default();
+                                                                            lf_select_mode.set(true);
+                                                                            lf_selected.write().insert(item_id_ctx_l.clone());
+                                                                        },
                                                                         onclick: move |_| {
+                                                                            if lf_select_mode() {
+                                                                                let mut s = lf_selected.write();
+                                                                                if !s.remove(&item_id_sel_l) {
+                                                                                    s.insert(item_id_sel_l.clone());
+                                                                                }
+                                                                                return;
+                                                                            }
                                                                             if is_img_l {
                                                                                 let src = if is_folder_active_l {
                                                                                     local_folder_items.read().clone()
@@ -2802,11 +2954,104 @@ pub fn Media() -> Element {
                                                                                 }
                                                                             }
                                                                         }
+                                                                        if is_lf_sel_l {
+                                                                            span {
+                                                                                class: if is_sel_l { "fs-row-check is-checked" } else { "fs-row-check" },
+                                                                                if is_sel_l {
+                                                                                    Icon { kind: IconKind::Check, size: 13 }
+                                                                                }
+                                                                            }
+                                                                        }
                                                                     }
                                                                 }
                                                             }
                                                         }
                                                     }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Floating bottom frosted Delete pill for Photos / Videos / Audio multi-select
+                                if lf_select_mode() && !lf_selected.read().is_empty() {
+                                    div { class: "trash-float-wrap",
+                                        div { class: "trash-float-pill",
+                                            button {
+                                                class: "trash-float-btn is-danger",
+                                                r#type: "button",
+                                                onclick: move |_| lf_confirm_delete_sel.set(true),
+                                                Icon { kind: IconKind::Trash, size: 20 }
+                                                span { "Delete ({lf_selected.read().len()})" }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if lf_confirm_delete_sel() {
+                                    div {
+                                        class: "fma-del-backdrop",
+                                        role: "dialog",
+                                        aria_modal: "true",
+                                        onclick: move |_| lf_confirm_delete_sel.set(false),
+                                        div {
+                                            class: "fma-del-sheet",
+                                            onclick: move |e| e.stop_propagation(),
+                                            h3 { class: "fma-del-title",
+                                                "Delete {lf_selected.read().len()} item(s)?"
+                                            }
+                                            p { class: "fma-del-body",
+                                                "Selected items will be moved to \"Trash\", where you can restore them anytime or permanently delete them."
+                                            }
+                                            div { class: "fma-del-actions",
+                                                button {
+                                                    class: "fma-del-btn is-cancel",
+                                                    r#type: "button",
+                                                    onclick: move |_| lf_confirm_delete_sel.set(false),
+                                                    "Cancel"
+                                                }
+                                                button {
+                                                    class: "fma-del-btn is-delete",
+                                                    r#type: "button",
+                                                    onclick: {
+                                                        let api_del = api.clone();
+                                                        move |_| {
+                                                            lf_confirm_delete_sel.set(false);
+                                                            let sel_ids = lf_selected.read().clone();
+                                                            let paths: Vec<String> = lf_all_files
+                                                                .read()
+                                                                .iter()
+                                                                .chain(local_folder_items.read().iter())
+                                                                .filter(|it| sel_ids.contains(&it.id))
+                                                                .filter_map(|it| it.path.clone())
+                                                                .filter(|p| !p.trim().is_empty())
+                                                                .collect();
+                                                            let mut uniq_paths = Vec::new();
+                                                            let mut seen = std::collections::HashSet::new();
+                                                            for p in paths {
+                                                                if seen.insert(p.clone()) {
+                                                                    uniq_paths.push(p);
+                                                                }
+                                                            }
+                                                            if uniq_paths.is_empty() {
+                                                                toast.error("File paths unavailable — delete from File Manager.");
+                                                                return;
+                                                            }
+                                                            let api_del = api_del.clone();
+                                                            spawn(async move {
+                                                                match api_del.fs_delete(&uniq_paths, true).await {
+                                                                    Ok(_) => {
+                                                                        lf_all_files.write().retain(|it| !sel_ids.contains(&it.id));
+                                                                        local_folder_items.write().retain(|it| !sel_ids.contains(&it.id));
+                                                                        lf_selected.write().clear();
+                                                                        lf_select_mode.set(false);
+                                                                    }
+                                                                    Err(e) => toast.error(format!("Could not move to Trash: {e}")),
+                                                                }
+                                                            });
+                                                        }
+                                                    },
+                                                    "Delete"
                                                 }
                                             }
                                         }
@@ -7377,427 +7622,6 @@ fn MediaPlayerModal(
                                                                 sub_visible.set(false);
                                                                 spawn(async move {
                                                                     let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.querySelectorAll('track').forEach(t => { if (t.track) t.track.mode = 'disabled'; });");
-                                                                });
-                                                            } else {
-                                                                selected_sub_track.set(Some(s_idx));
-                                                                sub_filename.set(Some(lbl_for_track.clone()));
-                                                                sub_visible.set(true);
-                                                                let vurl_json = serde_json::to_string(&vtt_url).unwrap_or_else(|_| "\"\"".to_string());
-                                                                let lbl_json = serde_json::to_string(&lbl_for_track).unwrap_or_else(|_| "\"Subtitles\"".to_string());
-                                                                let lang_json = serde_json::to_string(&srclang).unwrap_or_else(|_| "\"en\"".to_string());
-                                                                let sz = sub_size();
-                                                                let col = sub_color();
-                                                                let bg_op = sub_bg_opacity();
-                                                                let outl = sub_outline();
-                                                                let wt = sub_weight();
-                                                                spawn(async move {
-                                                                    let _ = document::eval(&format!(
-                                                                        "(function(){{ \
-                                                                            const v = document.querySelector('.player-video'); \
-                                                                            if (!v) return; \
-                                                                            v.querySelectorAll('track').forEach(t => t.remove()); \
-                                                                            const t = document.createElement('track'); \
-                                                                            t.kind = 'subtitles'; \
-                                                                            t.label = {lbl_json}; \
-                                                                            t.srclang = {lang_json}; \
-                                                                            t.src = {vurl_json}; \
-                                                                            t.default = true; \
-                                                                            v.appendChild(t); \
-                                                                            if (t.track) t.track.mode = 'showing'; \
-                                                                        }})();"
-                                                                    ));
-                                                                    apply_sub_style(sz, col, bg_op, outl, wt);
-                                                                });
-                                                            }
-                                                        },
-                                                    }
-                                                    span { class: "mx-sub-filename", "{title_lbl}" }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if let Some(sub_name) = sub_filename.read().clone() {
-                                label { class: "mx-sub-active-card",
-                                    input {
-                                        r#type: "checkbox",
-                                        checked: sub_visible(),
-                                        aria_label: "Show loaded subtitle track",
-                                        onchange: move |e| {
-                                            let show = e.checked();
-                                            sub_visible.set(show);
-                                            let mode_js = if show { "showing" } else { "disabled" };
-                                            spawn(async move {
-                                                let _ = document::eval(&format!(
-                                                    "let v = document.querySelector('.player-video'); if (v) {{ v.querySelectorAll('track').forEach(t => {{ if (t.track) t.track.mode = '{mode_js}'; }}); }}"
-                                                ));
-                                            });
-                                        },
-                                    }
-                                    span { class: "mx-sub-filename", "{sub_name}" }
-                                }
-                            }
-
-                            button {
-                                class: "mx-sheet-row mx-sheet-toggle",
-                                r#type: "button",
-                                aria_expanded: sub_settings_open(),
-                                onclick: move |_| sub_settings_open.set(!sub_settings_open()),
-                                span { class: "mx-sheet-row-left",
-                                    Icon { kind: IconKind::Settings, size: 20 }
-                                    span { "Settings" }
-                                }
-                                if sub_settings_open() {
-                                    Icon { kind: IconKind::ChevronUp, size: 18 }
-                                } else {
-                                    Icon { kind: IconKind::ChevronDown, size: 18 }
-                                }
-                            }
-
-                            if sub_settings_open() {
-                                div { class: "mx-sub-settings-group",
-                                    div { class: "mx-stepper-row",
-                                        span { "Synchronization" }
-                                        div { class: "mx-stepper",
-                                            button {
-                                                class: "mx-stepper-btn",
-                                                r#type: "button",
-                                                aria_label: "Decrease subtitle delay by 0.1 seconds",
-                                                onclick: move |_| {
-                                                    let n = (((sub_offset() - 0.1) * 10.0).round() / 10.0).max(-5.0);
-                                                    sub_offset.set(n);
-                                                    spawn(async move {
-                                                        let _ = document::eval(&format!(
-                                                            "if (window.__fastmojo_player && window.__fastmojo_player.setSubOffset) window.__fastmojo_player.setSubOffset({n});"
-                                                        ));
-                                                    });
-                                                },
-                                                Icon { kind: IconKind::Minus, size: 16 }
-                                            }
-                                            span { class: "mx-stepper-val", "{sub_offset():+0.1}s" }
-                                            button {
-                                                class: "mx-stepper-btn",
-                                                r#type: "button",
-                                                aria_label: "Increase subtitle delay by 0.1 seconds",
-                                                onclick: move |_| {
-                                                    let n = (((sub_offset() + 0.1) * 10.0).round() / 10.0).min(5.0);
-                                                    sub_offset.set(n);
-                                                    spawn(async move {
-                                                        let _ = document::eval(&format!(
-                                                            "if (window.__fastmojo_player && window.__fastmojo_player.setSubOffset) window.__fastmojo_player.setSubOffset({n});"
-                                                        ));
-                                                    });
-                                                },
-                                                Icon { kind: IconKind::Plus, size: 16 }
-                                            }
-                                        }
-                                    }
-
-                                    div { class: "mx-stepper-row",
-                                        span { "Text size" }
-                                        div { class: "mx-stepper",
-                                            button {
-                                                class: "mx-stepper-btn",
-                                                r#type: "button",
-                                                aria_label: "Decrease subtitle font size",
-                                                onclick: move |_| {
-                                                    let n = (sub_size() - 2).max(14);
-                                                    sub_size.set(n);
-                                                    apply_sub_style(n, sub_color(), sub_bg_opacity(), sub_outline(), sub_weight());
-                                                },
-                                                Icon { kind: IconKind::Minus, size: 16 }
-                                            }
-                                            span { class: "mx-stepper-val", "{sub_size()}px" }
-                                            button {
-                                                class: "mx-stepper-btn",
-                                                r#type: "button",
-                                                aria_label: "Increase subtitle font size",
-                                                onclick: move |_| {
-                                                    let n = (sub_size() + 2).min(40);
-                                                    sub_size.set(n);
-                                                    apply_sub_style(n, sub_color(), sub_bg_opacity(), sub_outline(), sub_weight());
-                                                },
-                                                Icon { kind: IconKind::Plus, size: 16 }
-                                            }
-                                        }
-                                    }
-
-                                    button {
-                                        class: "mx-sheet-row mx-sheet-toggle",
-                                        r#type: "button",
-                                        aria_expanded: sub_custom_open(),
-                                        onclick: move |_| sub_custom_open.set(!sub_custom_open()),
-                                        span { "Customization" }
-                                        if sub_custom_open() {
-                                            Icon { kind: IconKind::ChevronUp, size: 16 }
-                                        } else {
-                                            Icon { kind: IconKind::ChevronDown, size: 16 }
-                                        }
-                                    }
-
-                                    if sub_custom_open() {
-                                        div { class: "mx-sub-custom-panel",
-                            // Live Interactive Subtitle Preview
-                            div {
-                                div { style: "display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;",
-                                    label { class: "label", style: "margin: 0;", "Live Subtitle Preview" }
-                                    span { class: "sync-readout-pill", "{sub_size()}px • {sub_color()}" }
-                                }
-                                div { class: "sub-preview-stage",
-                                    div {
-                                        class: "sub-preview-text",
-                                        style: "{preview_style}",
-                                        "The journey of a thousand miles begins with a single step."
-                                    }
-                                }
-                            }
-
-                            // Font Size & Background Opacity (Grid row)
-                            div { class: "sub-options-row",
-                                div {
-                                    div { style: "display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;",
-                                        label { class: "label", style: "margin: 0;", "Font Size" }
-                                        span { style: "font-size: 0.78rem; font-weight: 700; color: #93c5fd;", "{sub_size()}px" }
-                                    }
-                                    input {
-                                        class: "input",
-                                        r#type: "range",
-                                        min: "14",
-                                        max: "40",
-                                        step: "1",
-                                        value: "{sub_size()}",
-                                        oninput: move |e| {
-                                            if let Ok(val) = e.value().parse::<i32>() {
-                                                sub_size.set(val);
-                                                apply_sub_style(val, sub_color(), sub_bg_opacity(), sub_outline(), sub_weight());
-                                            }
-                                        },
-                                    }
-                                }
-                                div {
-                                    div { style: "display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;",
-                                        label { class: "label", style: "margin: 0;", "Background Box Opacity" }
-                                        span { style: "font-size: 0.78rem; font-weight: 700; color: #93c5fd;", "{sub_bg_opacity()}%" }
-                                    }
-                                    input {
-                                        class: "input",
-                                        r#type: "range",
-                                        min: "0",
-                                        max: "100",
-                                        step: "5",
-                                        value: "{sub_bg_opacity()}",
-                                        oninput: move |e| {
-                                            if let Ok(val) = e.value().parse::<i32>() {
-                                                sub_bg_opacity.set(val);
-                                                apply_sub_style(sub_size(), sub_color(), val, sub_outline(), sub_weight());
-                                            }
-                                        },
-                                    }
-                                }
-                            }
-
-                            // Subtitle Font Color Palette & Picker
-                            div {
-                                label { class: "label", style: "margin-bottom: 6px;", "Font Color" }
-                                div { class: "sub-color-swatches",
-                                    for &(color_hex, color_name) in &[
-                                        ("#ffffff", "White"),
-                                        ("#ffeb3b", "Cinema Yellow"),
-                                        ("#00e5ff", "Cyan"),
-                                        ("#69f0ae", "Mint"),
-                                        ("#ff80ab", "Pink"),
-                                        ("#ffd180", "Amber"),
-                                    ] {
-                                        button {
-                                            key: "{color_hex}",
-                                            class: if sub_color() == color_hex { "sub-color-swatch active" } else { "sub-color-swatch" },
-                                            style: "background-color: {color_hex};",
-                                            title: "{color_name} ({color_hex})",
-                                            onclick: move |_| {
-                                                let c = color_hex.to_string();
-                                                sub_color.set(c.clone());
-                                                apply_sub_style(sub_size(), c, sub_bg_opacity(), sub_outline(), sub_weight());
-                                            },
-                                        }
-                                    }
-                                    div { class: "sub-custom-color-btn",
-                                        input {
-                                            class: "sub-color-picker-native",
-                                            r#type: "color",
-                                            value: "{sub_color()}",
-                                            onchange: move |e| {
-                                                let c = e.value();
-                                                sub_color.set(c.clone());
-                                                apply_sub_style(sub_size(), c, sub_bg_opacity(), sub_outline(), sub_weight());
-                                            },
-                                        }
-                                        span { "Custom" }
-                                    }
-                                }
-                            }
-
-                            // Text Outline / Stroke & Font Weight (Grid row)
-                            div { class: "sub-options-row",
-                                div {
-                                    label { class: "label", style: "margin-bottom: 6px;", "Text Outline & Shadow" }
-                                    div { class: "sync-button-group",
-                                        for &(out_val, out_name) in &[
-                                            ("shadow", "Drop Shadow"),
-                                            ("outline", "Black Stroke"),
-                                            ("glow", "Dark Glow"),
-                                            ("none", "Flat"),
-                                        ] {
-                                            button {
-                                                key: "{out_val}",
-                                                class: if sub_outline() == out_val { "sync-pill active" } else { "sync-pill" },
-                                                onclick: move |_| {
-                                                    let o = out_val.to_string();
-                                                    sub_outline.set(o.clone());
-                                                    apply_sub_style(sub_size(), sub_color(), sub_bg_opacity(), o, sub_weight());
-                                                },
-                                                "{out_name}"
-                                            }
-                                        }
-                                    }
-                                }
-                                div {
-                                    label { class: "label", style: "margin-bottom: 6px;", "Font Weight" }
-                                    div { class: "sync-button-group",
-                                        for &(wt_val, wt_name) in &[
-                                            ("normal", "Regular"),
-                                            ("bold", "Bold"),
-                                        ] {
-                                            button {
-                                                key: "{wt_val}",
-                                                class: if sub_weight() == wt_val { "sync-pill active" } else { "sync-pill" },
-                                                onclick: move |_| {
-                                                    let w = wt_val.to_string();
-                                                    sub_weight.set(w.clone());
-                                                    apply_sub_style(sub_size(), sub_color(), sub_bg_opacity(), sub_outline(), w);
-                                                },
-                                                "{wt_name}"
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Image 3: Select Decoder Radio Dialog
-            if drawer() == Some("decoder") {
-                div {
-                    class: "player-drawer-backdrop",
-                    onclick: move |_| drawer.set(None),
-                    div {
-                        class: "mx-decoder-dialog",
-                        role: "dialog",
-                        aria_modal: "true",
-                        aria_labelledby: "mx-decoder-heading",
-                        onclick: move |e| e.stop_propagation(),
-                        h3 { id: "mx-decoder-heading", class: "mx-decoder-title", "Select decoder" }
-                        div { class: "mx-decoder-options", role: "radiogroup", aria_label: "Decoder mode",
-                            for (code, label, desc) in [
-                                ("HW", "HW decoder", "System hardware HTML5 playback"),
-                                ("HW+", "HW+ decoder", "Adds contrast & clarity filter"),
-                                ("SW", "SW decoder", "Standard compatibility mode"),
-                            ] {
-                                {
-                                    let is_selected = hw_mode() == code;
-                                    rsx! {
-                                        button {
-                                            key: "dec-{code}",
-                                            class: if is_selected { "mx-radio-row selected" } else { "mx-radio-row" },
-                                            r#type: "button",
-                                            role: "radio",
-                                            "aria-checked": if is_selected { "true" } else { "false" },
-                                            onclick: move |_| {
-                                                hw_mode.set(code);
-                                                drawer.set(None);
-                                            },
-                                            span { class: "mx-radio-ring",
-                                                if is_selected {
-                                                    span { class: "mx-radio-dot" }
-                                                }
-                                            }
-                                            span { class: "mx-radio-text",
-                                                span { class: "mx-radio-label", "{label}" }
-                                                span { class: "mx-radio-desc", "{desc}" }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        p { class: "mx-decoder-note",
-                            "WebView plays via the OS HTML5 video decoder; HW+ applies an image enhancement filter."
-                        }
-                    }
-                }
-            }
-
-            // Image 5 Overflow Menu Sheet (holds Cast, Movie Party, Seekbar Style, Queue, Trim, Info, Keys, Toggles)
-            if drawer() == Some("overflow") {
-                div {
-                    class: "mx-side-backdrop",
-                    onclick: move |_| drawer.set(None),
-                    div {
-                        class: "mx-side-sheet",
-                        role: "dialog",
-                        aria_modal: "true",
-                        aria_label: "More player options",
-                        onclick: move |e| e.stop_propagation(),
-                        div { class: "mx-side-header",
-                            h4 { "Options" }
-                            button {
-                                class: "mx-icon-btn",
-                                r#type: "button",
-                                aria_label: "Close options menu",
-                                onclick: move |_| drawer.set(None),
-                                Icon { kind: IconKind::Close, size: 18 }
-                            }
-                        }
-                        div { class: "mx-side-body",
-                            button {
-                                class: "mx-sheet-row",
-                                r#type: "button",
-                                onclick: move |_| drawer.set(Some("seek_theme")),
-                                Icon { kind: IconKind::Sliders, size: 19 }
-                                span { "Seekbar Style (Bar / F1 / Bus / Photo)" }
-                            }
-                            button {
-                                class: "mx-sheet-row",
-                                r#type: "button",
-                                onclick: move |_| drawer.set(Some("audio_eq")),
-                                Icon { kind: IconKind::Volume, size: 19 }
-                                span { "Audio, 200% Boost & EQ" }
-                            }
-                            button {
-                                class: "mx-sheet-row",
-                                r#type: "button",
-                                onclick: move |_| drawer.set(Some("aspect")),
-                                Icon { kind: IconKind::AspectRatio, size: 19 }
-                                span { "Aspect Ratio Preview" }
-                            }
-                            button {
-                                class: "mx-sheet-row",
-                                r#type: "button",
-                                onclick: move |_| drawer.set(Some("queue")),
-                                Icon { kind: IconKind::Playlist, size: 19 }
-                                span { "Queue ({queue.read().len()})" }
-                            }
-                            if !is_local {
-                                button {
-                                    class: if normal_cast_info.read().is_some() { "mx-sheet-row active" } else { "mx-sheet-row" },
-                                    r#type: "button",
-                                    onclick: {
                                         let api = api.clone();
                                         let fn_cast = filename.clone();
                                         move |_| {

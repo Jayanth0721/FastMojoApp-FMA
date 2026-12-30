@@ -19026,13 +19026,17 @@ video.player-video::-webkit-media-text-track-container {
 }
 
 /* Recently Deleted / Trash grid + multi-select + floating frosted pill */
+.main-content.is-fullscreen-page {
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: 100% !important;
+}
+
 .trash-page {
-    position: fixed;
-    inset: 0;
-    z-index: 50;
     display: flex;
     flex-direction: column;
-    overflow-y: auto;
+    width: 100%;
+    min-height: 100dvh;
     background: #07090d;
     padding-bottom: 108px;
 }
@@ -19040,13 +19044,13 @@ video.player-video::-webkit-media-text-track-container {
 .trash-topbar {
     position: sticky;
     top: 0;
-    z-index: 20;
+    z-index: 30;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
     padding: calc(12px + env(safe-area-inset-top, 0px)) 14px 12px;
-    background: rgba(10, 12, 16, 0.92);
+    background: rgba(10, 12, 16, 0.96);
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
@@ -19511,28 +19515,54 @@ video.player-video::-webkit-media-text-track-container {
     }
     .fs-explorer .fs-row {
         padding-left: 14px !important;
-        min-height: 50px !important;
-        font-size: 1.04rem !important;
+        font-size: 0.96rem !important;
     }
     .fs-explorer .fs-row .fs-col-name,
     .fs-explorer .fs-row .fs-entry-name,
     .fs-explorer .fs-list-name,
     .fs-explorer .fs-list-row .fs-entry-name {
-        font-size: 1.04rem !important;
+        font-size: 0.96rem !important;
         font-weight: 500 !important;
     }
     .fs-explorer .fs-row .fs-col-size,
     .fs-explorer .fs-list-size {
-        font-size: 0.9rem !important;
-    }
-    .fs-explorer .fs-row .fs-col-name svg,
-    .fs-explorer .fs-list-name svg {
-        width: 20px !important;
-        height: 20px !important;
-        flex-shrink: 0 !important;
+        font-size: 0.86rem !important;
     }
     .fs-explorer .fs-list-row {
         padding: 14px 14px !important;
-        min-height: 54px !important;
+        min-height: 52px !important;
     }
+}
+
+/* Long-press multi-select styling across Photos, Videos, Audio, Documents & Converted */
+.lf-gallery-tile,
+.lf-audio-card,
+.lf-folder-row,
+.docs-row,
+.docs-card,
+.conv-sel-item {
+    position: relative;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+}
+
+.lf-gallery-tile.is-selected,
+.lf-audio-card.is-selected .lf-audio-card-art,
+.lf-folder-row.is-selected,
+.docs-row.is-selected,
+.docs-card.is-selected,
+.conv-sel-item.is-selected {
+    outline: 2px solid #8b5cf6;
+    outline-offset: -2px;
+}
+
+.lf-gallery-tile .trash-check,
+.lf-audio-card .trash-check {
+    z-index: 6;
+}
+
+.docs-row,
+.docs-card {
+    padding-right: 40px;
 }

@@ -68,6 +68,7 @@ pub fn AppShell() -> Element {
         }
     }));
     let show_topbar_back = !matches!(current_route, Route::Home {});
+    let hide_shell_topbar = matches!(current_route, Route::Trash {});
     let back_target_label = {
         let trail = route_trail.read();
         let target = if trail.len() >= 2 {
@@ -528,6 +529,7 @@ pub fn AppShell() -> Element {
 
             // Right Workspace Shell (Sticky Search Header + Page Canvas)
             div { class: "workspace-shell",
+                if !hide_shell_topbar {
                 header { class: "topbar",
                     div { class: "topbar-left",
                         if show_topbar_back {
@@ -595,8 +597,9 @@ pub fn AppShell() -> Element {
                         }
                     }
                 }
+                }
 
-                main { class: "main-content",
+                main { class: if hide_shell_topbar { "main-content is-fullscreen-page" } else { "main-content" },
                     ErrorBoundary {
                         handle_error: move |errors: ErrorContext| {
                             rsx! {

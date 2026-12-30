@@ -41,6 +41,45 @@ pub fn Converted() -> Element {
     let mut loading = use_signal(|| true);
     let mut query = use_signal(String::new);
     let mut preview = use_signal(|| Option::<(String, String, u64)>::None);
+    let mut select_mode = use_signal(|| false);
+    let mut selected = use_signal(std::collections::HashSet::<String>::new);
+    let mut confirm_delete = use_signal(|| false);
+
+    // One-time delegated long-press handler on Converted items.
+    use_effect(move || {
+        let _ = document::eval(
+            r#"(function(){
+                if (window.__fma_conv_lp_bound) return;
+                window.__fma_conv_lp_bound = true;
+                var timer = null, startX = 0, startY = 0, activeEl = null, blockNext = false;
+                function clear(){ if (timer) { clearTimeout(timer); timer = null; } activeEl = null; }
+                document.addEventListener('pointerdown', function(e){
+                    if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
+                    var el = e.target && e.target.closest ? e.target.closest('.conv-sel-item') : null;
+                    if (!el) return;
+                    clear();
+                    activeEl = el;
+                    startX = e.clientX;
+                    startY = e.clientY;
+                    timer = setTimeout(function(){
+                        if (!activeEl) return;
+                        blockNext = true;
+                        try { if (navigator.vibrate) navigator.vibrate(18); } catch(_){}
+                        activeEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+                    }, 420);
+                }, { passive: true });
+                document.addEventListener('pointermove', function(e){
+                    if (!timer) return;
+                    if (Math.abs(e.clientX - startX) > 10 || Math.abs(e.clientY - startY) > 10) clear();
+                }, { passive: true });
+                document.addEventListener('pointerup', clear, { passive: true });
+                document.addEventListener('pointercancel', function(){ clear(); blockNext = false; }, { passive: true });
+                document.addEventListener('click', function(e){
+                    if (blockNext) { blockNext = false; e.stopPropagation(); e.preventDefault(); }
+                }, true);
+            })();"#,
+        );
+    });
 
     let api_init = api.clone();
     use_effect(move || {
@@ -171,14 +210,33 @@ pub fn Converted() -> Element {
                                 let pf_name = fname.clone();
                                 let pf_url = dl_url.clone();
                                 let pf_size = item.size;
+                                let fn_sel = fname.clone();
+                                let fn_ctx = fname.clone();
+                                let is_sel = selected.read().contains(&fname);
+                                let is_sm = select_mode();
                                 rsx! {
-                                    div { key: "{fname}", class: "history-item",
+                                    div {
+                                        key: "{fname}",
+                                        class: if is_sel { "history-item conv-sel-item is-selected" } else { "history-item conv-sel-item" },
+                                        style: "position: relative;",
+                                        oncontextmenu: move |e| {
+                                            e.prevent_default();
+                                            select_mode.set(true);
+                                            selected.write().insert(fn_ctx.clone());
+                                        },
                                         div {
                                             class: "history-info",
                                             style: "cursor: pointer; min-width: 0; flex: 1;",
                                             role: "button",
                                             tabindex: "0",
                                             onclick: move |_| {
+                                                if select_mode() {
+                                                    let mut s = selected.write();
+                                                    if !s.remove(&fn_sel) {
+                                                        s.insert(fn_sel.clone());
+                                                    }
+                                                    return;
+                                                }
                                                 preview.set(Some((pf_name.clone(), pf_url.clone(), pf_size)));
                                             },
                                             Icon { kind: icon_k, size: 18 }
@@ -219,9 +277,127 @@ pub fn Converted() -> Element {
                                                 },
                                                 Icon { kind: IconKind::Trash, size: 15 }
                                             }
+                                            if is_sm {
+                                                span {
+                                                    class: if is_sel { "fs-row-check is-checked" } else { "fs-row-check" },
+                                                    style: "position: static; transform: none;",
+                                                    if is_sel {
+                                                        Icon { kind: IconKind::Check, size: 13 }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if select_mode() {
+                div { class: "fs-mob-sel-top",
+                    button {
+                        class: "trash-pill-btn",
+                        r#type: "button",
+                        onclick: move |_| {
+                            select_mode.set(false);
+                            selected.write().clear();
+                        },
+                        "Cancel"
+                    }
+                    span { class: "trash-sel-count",
+                        if selected.read().len() == 1 {
+                            "1 selected"
+                        } else {
+                            "{selected.read().len()} selected"
+                        }
+                    }
+                    button {
+                        class: "trash-pill-btn",
+                        r#type: "button",
+                        onclick: {
+                            let all_names: Vec<String> = all_files.iter().map(|f| f.filename.clone()).collect();
+                            move |_| {
+                                let cur_len = selected.read().len();
+                                let mut s = selected.write();
+                                if !all_names.is_empty() && cur_len == all_names.len() {
+                                    s.clear();
+                                } else {
+                                    s.clear();
+                                    for n in &all_names {
+                                        s.insert(n.clone());
+                                    }
+                                }
+                            }
+                        },
+                        if !all_files.is_empty() && selected.read().len() == all_files.len() {
+                            "Clear"
+                        } else {
+                            "Select all"
+                        }
+                    }
+                }
+            }
+            if select_mode() && !selected.read().is_empty() {
+                div { class: "trash-float-wrap",
+                    div { class: "trash-float-pill",
+                        button {
+                            class: "trash-float-btn is-danger",
+                            r#type: "button",
+                            onclick: move |_| confirm_delete.set(true),
+                            Icon { kind: IconKind::Trash, size: 20 }
+                            span { "Delete ({selected.read().len()})" }
+                        }
+                    }
+                }
+            }
+            if confirm_delete() {
+                div {
+                    class: "fma-del-backdrop",
+                    role: "dialog",
+                    aria_modal: "true",
+                    onclick: move |_| confirm_delete.set(false),
+                    div {
+                        class: "fma-del-sheet",
+                        onclick: move |e| e.stop_propagation(),
+                        h3 { class: "fma-del-title",
+                            "Delete {selected.read().len()} file(s)?"
+                        }
+                        p { class: "fma-del-body",
+                            "Selected converted files will be permanently removed from this device."
+                        }
+                        div { class: "fma-del-actions",
+                            button {
+                                class: "fma-del-btn is-cancel",
+                                r#type: "button",
+                                onclick: move |_| confirm_delete.set(false),
+                                "Cancel"
+                            }
+                            button {
+                                class: "fma-del-btn is-delete",
+                                r#type: "button",
+                                onclick: {
+                                    let api = api.clone();
+                                    move |_| {
+                                        confirm_delete.set(false);
+                                        let targets: Vec<String> = selected.read().iter().cloned().collect();
+                                        let api = api.clone();
+                                        spawn(async move {
+                                            for t in &targets {
+                                                if let Err(err) = api.delete_converted(t).await {
+                                                    toast.error(err);
+                                                }
+                                            }
+                                            if let Ok(resp) = api.list_converted().await {
+                                                files.set(resp.files);
+                                            }
+                                            selected.write().clear();
+                                            select_mode.set(false);
+                                        });
+                                    }
+                                },
+                                "Delete"
                             }
                         }
                     }

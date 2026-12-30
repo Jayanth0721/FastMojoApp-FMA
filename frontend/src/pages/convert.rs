@@ -584,29 +584,8 @@ pub fn Convert() -> Element {
                     h1 { "File & PDF Studio" }
                     p { "Convert files, combine scans into PDF, merge, split, number pages, sign, and run offline OCR." }
                 }
-                div { class: "capability-pills",
-                    span {
-                        class: if caps.pdf_to_docx { "badge badge-success" } else { "badge badge-warning" },
-                        title: if caps.pdf_to_docx { "PyPDF2 & python-docx ready" } else { "Install python-docx / PyPDF2 for PDF ↔ Word" },
-                        "PDF ↔ Word"
-                    }
-                    span {
-                        class: if caps.pdf_editor { "badge badge-success" } else { "badge badge-warning" },
-                        title: if caps.pdf_editor { "pypdf & ReportLab ready" } else { "PDF editing engine unavailable" },
-                        "PDF Editor"
-                    }
-                    span {
-                        class: if caps.ocr { "badge badge-success" } else { "badge badge-warning" },
-                        title: if caps.ocr { "On-device OCR ready" } else { "Install Tesseract or use Windows OCR" },
-                        "Offline OCR"
-                    }
-                    span {
-                        class: if caps.ffmpeg { "badge badge-success" } else { "badge badge-warning" },
-                        title: if caps.ffmpeg { "FFmpeg CLI available" } else { "FFmpeg not found on PATH" },
-                        "FFmpeg"
-                    }
-                }
             }
+            { let _ = &caps; rsx! {} }
 
             // Studio Workspace Mode Switcher
             div { class: "studio-mode-bar",
