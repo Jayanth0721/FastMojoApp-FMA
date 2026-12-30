@@ -13,13 +13,23 @@ import android.graphics.BitmapFactory
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.concurrent.Executors
 
 /**
@@ -113,11 +123,38 @@ class StreamingService : Service() {
         }
     }
 
+    private data class AudioQueueItem(
+        val url: String,
+        val title: String,
+        val artist: String,
+    )
+
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var mediaSession: MediaSession? = null
     private var artworkBitmap: Bitmap? = null
+    private var audioPlayer: ExoPlayer? = null
+    private var audioQueue: List<AudioQueueItem> = emptyList()
+    private var audioQueueIndex: Int = -1
+    private var currentAudioUrl: String = ""
+    private var currentServerPort: Int = -1
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val jniExecutor = Executors.newSingleThreadExecutor()
+
+    private val audioTickRunnable = object : Runnable {
+        override fun run() {
+            val p = audioPlayer ?: return
+            if (isNativeAudioActive && p.isPlaying) {
+                mediaPositionMs = p.currentPosition.coerceAtLeast(0L)
+                val dur = p.duration
+                if (dur > 0L && dur != C.TIME_UNSET) {
+                    mediaDurationMs = dur
+                }
+                emitAudioState(event = "tick")
+                mainHandler.postDelayed(this, 800L)
+            }
+        }
+    }
 
     private val lockTracker = KeepAwakeTracker(
         onAcquire = ::acquireSystemLocks,
@@ -157,23 +194,37 @@ class StreamingService : Service() {
                 }
             }
             ACTION_MEDIA_PREV -> {
-                dispatchMediaCommand("prev", 0L)
+                if (isNativeAudioActive && audioPlayer != null) {
+                    stepNativeAudio(-1)
+                } else {
+                    dispatchMediaCommand("prev", 0L)
+                }
                 START_STICKY
             }
             ACTION_MEDIA_TOGGLE -> {
-                dispatchMediaCommand("toggle", 0L)
+                if (isNativeAudioActive && audioPlayer != null) {
+                    toggleNativeAudio()
+                } else {
+                    dispatchMediaCommand("toggle", 0L)
+                }
                 START_STICKY
             }
             ACTION_MEDIA_NEXT -> {
-                dispatchMediaCommand("next", 0L)
+                if (isNativeAudioActive && audioPlayer != null) {
+                    stepNativeAudio(1)
+                } else {
+                    dispatchMediaCommand("next", 0L)
+                }
                 START_STICKY
             }
             ACTION_MEDIA_STOP -> {
                 val fromNotification = intent.getBooleanExtra(EXTRA_FROM_NOTIFICATION, false)
+                stopNativeAudio(clearQueue = true)
                 mediaActive = false
                 mediaPlaying = false
                 if (fromNotification) {
                     dispatchMediaCommand("stop", 0L)
+                    emitAudioState(event = "stop")
                 }
                 if (!shouldKeepServiceAlive(dispatchState.desiredActive, false)) {
                     stopAndRelease(notifyRustStop = false)
@@ -181,6 +232,15 @@ class StreamingService : Service() {
                 } else {
                     refreshNotification()
                     START_STICKY
+                }
+            }
+            ACTION_NATIVE_AUDIO -> {
+                handleNativeAudioIntent(intent)
+                if (isNativeAudioActive || dispatchState.desiredActive || mediaActive) {
+                    START_STICKY
+                } else {
+                    stopAndRelease(notifyRustStop = false)
+                    START_NOT_STICKY
                 }
             }
             ACTION_UPDATE_MEDIA -> {
@@ -231,7 +291,17 @@ class StreamingService : Service() {
         }
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep foreground playback alive when user swipes the app from Recents.
+        if (!isNativeAudioActive && !dispatchState.desiredActive && !mediaActive) {
+            stopAndRelease(notifyRustStop = false)
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
+        releaseAudioPlayer()
         dispatchState.onServiceDestroyed()
         lockTracker.setKeepAwake(false)
         updateMediaSessionState(playing = false)
@@ -320,27 +390,61 @@ class StreamingService : Service() {
         mediaSession = MediaSession(this, "FastMojoStreamingSession").apply {
             setCallback(object : MediaSession.Callback() {
                 override fun onPlay() {
-                    dispatchMediaCommand("play", 0L)
+                    if (isNativeAudioActive && audioPlayer != null) {
+                        audioPlayer?.play()
+                    } else {
+                        dispatchMediaCommand("play", 0L)
+                    }
                 }
 
                 override fun onPause() {
-                    dispatchMediaCommand("pause", 0L)
+                    if (isNativeAudioActive && audioPlayer != null) {
+                        audioPlayer?.pause()
+                    } else {
+                        dispatchMediaCommand("pause", 0L)
+                    }
                 }
 
                 override fun onSkipToNext() {
-                    dispatchMediaCommand("next", 0L)
+                    if (isNativeAudioActive && audioPlayer != null) {
+                        stepNativeAudio(1)
+                    } else {
+                        dispatchMediaCommand("next", 0L)
+                    }
                 }
 
                 override fun onSkipToPrevious() {
-                    dispatchMediaCommand("prev", 0L)
+                    if (isNativeAudioActive && audioPlayer != null) {
+                        stepNativeAudio(-1)
+                    } else {
+                        dispatchMediaCommand("prev", 0L)
+                    }
                 }
 
                 override fun onSeekTo(pos: Long) {
-                    dispatchMediaCommand("seek", (pos.coerceAtLeast(0L)) / 1000L)
+                    val safeMs = pos.coerceAtLeast(0L)
+                    if (isNativeAudioActive && audioPlayer != null) {
+                        audioPlayer?.seekTo(safeMs)
+                        mediaPositionMs = safeMs
+                        updateMediaSessionState(playing = audioPlayer?.isPlaying == true)
+                        emitAudioState(event = "tick")
+                    } else {
+                        dispatchMediaCommand("seek", safeMs / 1000L)
+                    }
                 }
 
                 override fun onStop() {
-                    dispatchMediaCommand("stop", 0L)
+                    if (isNativeAudioActive && audioPlayer != null) {
+                        stopNativeAudio(clearQueue = true)
+                        mediaActive = false
+                        mediaPlaying = false
+                        emitAudioState(event = "stop")
+                        if (!shouldKeepServiceAlive(dispatchState.desiredActive, false)) {
+                            stopAndRelease(notifyRustStop = false)
+                        }
+                    } else {
+                        dispatchMediaCommand("stop", 0L)
+                    }
                 }
             })
             setMetadata(
@@ -393,6 +497,250 @@ class StreamingService : Service() {
             .build()
         session.setPlaybackState(state)
         session.isActive = playing || mediaActive
+    }
+
+    private fun ensureAudioPlayer(): ExoPlayer {
+        audioPlayer?.let { return it }
+        val attrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+        return ExoPlayer.Builder(applicationContext)
+            .setAudioAttributes(attrs, /* handleAudioFocus = */ true)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+            .also { player ->
+                player.addListener(object : Player.Listener {
+                    override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        mediaPlaying = isPlaying
+                        if (isPlaying) {
+                            mediaActive = true
+                            isNativeAudioActive = true
+                            lockTracker.setKeepAwake(true)
+                            mainHandler.removeCallbacks(audioTickRunnable)
+                            mainHandler.post(audioTickRunnable)
+                        } else {
+                            mainHandler.removeCallbacks(audioTickRunnable)
+                        }
+                        updateMediaSessionState(playing = isPlaying)
+                        refreshNotification()
+                        emitAudioState(event = "state")
+                    }
+
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (playbackState == Player.STATE_READY) {
+                            val dur = player.duration
+                            if (dur > 0L && dur != C.TIME_UNSET) {
+                                mediaDurationMs = dur
+                            }
+                            updateMediaSessionState(playing = player.isPlaying)
+                            emitAudioState(event = "state")
+                        } else if (playbackState == Player.STATE_ENDED) {
+                            if (audioQueue.size > 1) {
+                                stepNativeAudio(1)
+                            } else {
+                                mediaPlaying = false
+                                updateMediaSessionState(playing = false)
+                                refreshNotification()
+                                emitAudioState(event = "ended")
+                            }
+                        }
+                    }
+                })
+                audioPlayer = player
+            }
+    }
+
+    private fun releaseAudioPlayer() {
+        mainHandler.removeCallbacks(audioTickRunnable)
+        audioPlayer?.release()
+        audioPlayer = null
+        isNativeAudioActive = false
+        currentAudioUrl = ""
+        audioQueue = emptyList()
+        audioQueueIndex = -1
+    }
+
+    private fun resolveAudioUri(rawUrl: String): Uri? {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return null
+        // Android local MediaStore audio plays directly via content:// with zero HTTP dependency.
+        val localMarker = "/api/media/local-stream/a_"
+        val localIdx = trimmed.indexOf(localMarker)
+        if (localIdx >= 0) {
+            val idPart = trimmed.substring(localIdx + localMarker.length)
+                .substringBefore('?')
+                .substringBefore('#')
+                .trim()
+            if (idPart.isNotEmpty() && idPart.all { it.isDigit() }) {
+                return Uri.parse("content://media/external/audio/media/$idPart")
+            }
+        }
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("content://") || trimmed.startsWith("file://")) {
+            return Uri.parse(trimmed)
+        }
+        if (trimmed.startsWith("/") && currentServerPort > 0) {
+            return Uri.parse("http://127.0.0.1:$currentServerPort$trimmed")
+        }
+        return Uri.parse(trimmed)
+    }
+
+    private fun parseAudioQueue(rawJson: String?): List<AudioQueueItem> {
+        if (rawJson.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(rawJson)
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val u = obj.optString("url", "").trim()
+                    if (u.isEmpty()) continue
+                    add(
+                        AudioQueueItem(
+                            url = u,
+                            title = obj.optString("title", ""),
+                            artist = obj.optString("artist", ""),
+                        ),
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun handleNativeAudioIntent(intent: Intent) {
+        val cmd = intent.getStringExtra(EXTRA_AUDIO_CMD).orEmpty()
+        val port = intent.getIntExtra(EXTRA_SERVER_PORT, -1)
+        if (port > 0) currentServerPort = port
+
+        when (cmd) {
+            "play" -> {
+                val url = intent.getStringExtra(EXTRA_AUDIO_URL).orEmpty().trim()
+                val title = intent.getStringExtra(EXTRA_MEDIA_TITLE).orEmpty()
+                val artist = intent.getStringExtra(EXTRA_MEDIA_ARTIST).orEmpty()
+                val queueJson = intent.getStringExtra(EXTRA_AUDIO_QUEUE)
+                if (!queueJson.isNullOrBlank()) {
+                    val parsed = parseAudioQueue(queueJson)
+                    if (parsed.isNotEmpty()) {
+                        audioQueue = parsed
+                    }
+                }
+                if (url.isNotEmpty()) {
+                    val idx = audioQueue.indexOfFirst { it.url == url }
+                    if (idx >= 0) {
+                        audioQueueIndex = idx
+                    } else {
+                        audioQueue = listOf(AudioQueueItem(url, title, artist))
+                        audioQueueIndex = 0
+                    }
+                    playNativeTrack(url, title, artist)
+                } else {
+                    ensureAudioPlayer().play()
+                }
+            }
+            "pause" -> {
+                audioPlayer?.pause()
+            }
+            "toggle" -> {
+                toggleNativeAudio()
+            }
+            "seek" -> {
+                val posMs = intent.getLongExtra(EXTRA_MEDIA_POS_MS, 0L).coerceAtLeast(0L)
+                audioPlayer?.seekTo(posMs)
+                mediaPositionMs = posMs
+                updateMediaSessionState(playing = audioPlayer?.isPlaying == true)
+                emitAudioState(event = "tick")
+            }
+            "volume" -> {
+                val pct = intent.getDoubleExtra(EXTRA_AUDIO_VOLUME, 100.0).coerceIn(0.0, 200.0)
+                // ExoPlayer volume clamps cleanly to 0f..1f (OS media volume controls headroom).
+                audioPlayer?.volume = (pct / 100.0).toFloat().coerceIn(0f, 1f)
+            }
+            "next" -> stepNativeAudio(1)
+            "prev" -> stepNativeAudio(-1)
+            "stop" -> {
+                stopNativeAudio(clearQueue = true)
+                mediaActive = false
+                mediaPlaying = false
+                updateMediaSessionState(playing = false)
+                emitAudioState(event = "stop")
+            }
+        }
+    }
+
+    private fun playNativeTrack(url: String, title: String, artist: String) {
+        val uri = resolveAudioUri(url) ?: return
+        val player = ensureAudioPlayer()
+        currentAudioUrl = url
+        mediaActive = true
+        mediaPlaying = true
+        isNativeAudioActive = true
+        mediaTitle = title.ifBlank { getString(R.string.app_name) }
+        mediaArtist = artist
+        mediaPositionMs = 0L
+        mediaDurationMs = 0L
+
+        val notification = buildNotification()
+        ServiceCompat.startForeground(
+            this,
+            NOTIFICATION_ID,
+            notification,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+        )
+        lockTracker.setKeepAwake(true)
+
+        player.setMediaItem(MediaItem.fromUri(uri))
+        player.prepare()
+        player.play()
+        updateMediaSessionState(playing = true)
+        emitAudioState(event = "track")
+    }
+
+    private fun toggleNativeAudio() {
+        val player = audioPlayer ?: return
+        if (player.isPlaying) {
+            player.pause()
+        } else {
+            player.play()
+        }
+    }
+
+    private fun stepNativeAudio(delta: Int) {
+        if (audioQueue.isEmpty()) {
+            dispatchMediaCommand(if (delta >= 0) "next" else "prev", 0L)
+            return
+        }
+        val size = audioQueue.size
+        val curIdx = if (audioQueueIndex in 0 until size) audioQueueIndex else 0
+        val nextIdx = ((curIdx + delta) % size + size) % size
+        audioQueueIndex = nextIdx
+        val item = audioQueue[nextIdx]
+        playNativeTrack(item.url, item.title, item.artist)
+    }
+
+    private fun stopNativeAudio(clearQueue: Boolean) {
+        mainHandler.removeCallbacks(audioTickRunnable)
+        audioPlayer?.stop()
+        audioPlayer?.clearMediaItems()
+        isNativeAudioActive = false
+        currentAudioUrl = ""
+        if (clearQueue) {
+            audioQueue = emptyList()
+            audioQueueIndex = -1
+        }
+    }
+
+    private fun emitAudioState(event: String) {
+        val listener = audioStateListener ?: return
+        val payload = JSONObject()
+            .put("event", event)
+            .put("active", mediaActive)
+            .put("playing", mediaPlaying)
+            .put("url", currentAudioUrl)
+            .put("title", mediaTitle)
+            .put("artist", mediaArtist)
+            .put("positionMs", mediaPositionMs)
+            .put("durationMs", mediaDurationMs)
+            .toString()
+        listener.invoke(payload)
     }
 
     private fun refreshNotification() {
@@ -525,6 +873,7 @@ class StreamingService : Service() {
         const val ACTION_MEDIA_TOGGLE = "com.fastmojo.app.ACTION_MEDIA_TOGGLE"
         const val ACTION_MEDIA_NEXT = "com.fastmojo.app.ACTION_MEDIA_NEXT"
         const val ACTION_MEDIA_STOP = "com.fastmojo.app.ACTION_MEDIA_STOP"
+        const val ACTION_NATIVE_AUDIO = "com.fastmojo.app.ACTION_NATIVE_AUDIO"
         const val EXTRA_MEDIA_ACTIVE = "media_active"
         const val EXTRA_MEDIA_PLAYING = "media_playing"
         const val EXTRA_MEDIA_TITLE = "media_title"
@@ -532,6 +881,11 @@ class StreamingService : Service() {
         const val EXTRA_MEDIA_POS_MS = "media_pos_ms"
         const val EXTRA_MEDIA_DUR_MS = "media_dur_ms"
         const val EXTRA_FROM_NOTIFICATION = "from_notification"
+        const val EXTRA_AUDIO_CMD = "audio_cmd"
+        const val EXTRA_AUDIO_URL = "audio_url"
+        const val EXTRA_AUDIO_QUEUE = "audio_queue"
+        const val EXTRA_AUDIO_VOLUME = "audio_volume"
+        const val EXTRA_SERVER_PORT = "server_port"
 
         private val dispatchState = ServiceDispatchState()
 
@@ -540,6 +894,10 @@ class StreamingService : Service() {
 
         @Volatile
         private var mediaPlaying = false
+
+        @Volatile
+        var isNativeAudioActive: Boolean = false
+            private set
 
         @Volatile
         private var mediaTitle = ""
@@ -556,6 +914,9 @@ class StreamingService : Service() {
         @Volatile
         private var mediaCommandListener: ((String, Long) -> Unit)? = null
 
+        @Volatile
+        private var audioStateListener: ((String) -> Unit)? = null
+
         val isServiceRunning: Boolean
             get() = dispatchState.serviceRunning
 
@@ -568,6 +929,40 @@ class StreamingService : Service() {
 
         fun setMediaCommandListener(listener: ((String, Long) -> Unit)?) {
             mediaCommandListener = listener
+        }
+
+        fun setAudioStateListener(listener: ((String) -> Unit)?) {
+            audioStateListener = listener
+        }
+
+        fun controlNativeAudio(
+            context: Context,
+            cmd: String,
+            url: String = "",
+            title: String = "",
+            artist: String = "",
+            positionMs: Long = 0L,
+            volumePct: Double = 100.0,
+            queueJson: String = "",
+            serverPort: Int = -1,
+        ) {
+            val appCtx = context.applicationContext
+            val intent = Intent(appCtx, StreamingService::class.java).apply {
+                action = ACTION_NATIVE_AUDIO
+                putExtra(EXTRA_AUDIO_CMD, cmd)
+                if (url.isNotEmpty()) putExtra(EXTRA_AUDIO_URL, url)
+                if (title.isNotEmpty()) putExtra(EXTRA_MEDIA_TITLE, title)
+                if (artist.isNotEmpty()) putExtra(EXTRA_MEDIA_ARTIST, artist)
+                putExtra(EXTRA_MEDIA_POS_MS, positionMs.coerceAtLeast(0L))
+                putExtra(EXTRA_AUDIO_VOLUME, volumePct)
+                if (queueJson.isNotEmpty()) putExtra(EXTRA_AUDIO_QUEUE, queueJson)
+                if (serverPort > 0) putExtra(EXTRA_SERVER_PORT, serverPort)
+            }
+            if (cmd == "play" && !dispatchState.serviceRunning) {
+                runCatching { ContextCompat.startForegroundService(appCtx, intent) }
+            } else if (dispatchState.serviceRunning || cmd == "play") {
+                runCatching { appCtx.startService(intent) }
+            }
         }
 
         private fun dispatchMediaCommand(command: String, positionSec: Long) {
@@ -584,6 +979,7 @@ class StreamingService : Service() {
             positionMs: Long,
             durationMs: Long,
         ) {
+            if (isNativeAudioActive) return
             val appCtx = context.applicationContext
             if (!active) {
                 if (!dispatchState.serviceRunning) {

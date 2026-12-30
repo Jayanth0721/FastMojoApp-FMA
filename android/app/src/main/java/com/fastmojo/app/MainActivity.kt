@@ -219,6 +219,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val audioStateListener: (String) -> Unit = { jsonPayload ->
+        runOnUiThread {
+            if (!isDestroyed && !isFinishing && ::webView.isInitialized) {
+                val safeJson = JSONObject.quote(jsonPayload)
+                webView.evaluateJavascript(
+                    "if (window.__fma_music_native_sync) window.__fma_music_native_sync($safeJson);",
+                    null,
+                )
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -298,6 +310,7 @@ class MainActivity : AppCompatActivity() {
 
         CoreBridge.registerKeepAwakeListener(keepAwakeListener)
         StreamingService.setMediaCommandListener(mediaCommandListener)
+        StreamingService.setAudioStateListener(audioStateListener)
         PdfOcrBridge.attach(applicationContext)
         LocalMediaBridge.attach(applicationContext) {
             runOnUiThread {
@@ -349,6 +362,7 @@ class MainActivity : AppCompatActivity() {
         exoPlayer = null
         CoreBridge.unregisterKeepAwakeListener(keepAwakeListener)
         StreamingService.setMediaCommandListener(null)
+        StreamingService.setAudioStateListener(null)
         fileUploadCallback?.onReceiveValue(null)
         fileUploadCallback = null
         synchronized(pendingDownloadLock) {
@@ -366,7 +380,7 @@ class MainActivity : AppCompatActivity() {
 
         if (isFinishing) {
             CoreBridge.setUiAttached(false)
-            if (!CoreBridge.isKeepAwakeActive) {
+            if (!CoreBridge.isKeepAwakeActive && !StreamingService.isNativeAudioActive) {
                 PdfOcrBridge.detach()
                 LocalMediaBridge.detach()
                 StreamingService.setKeepAwake(applicationContext, false)
@@ -524,6 +538,20 @@ class MainActivity : AppCompatActivity() {
                     artist = msg.optString("artist", ""),
                     positionMs = msg.optLong("positionMs", 0L),
                     durationMs = msg.optLong("durationMs", 0L),
+                )
+            }
+            "native_audio" -> {
+                val queueArr = msg.optJSONArray("queue")
+                StreamingService.controlNativeAudio(
+                    applicationContext,
+                    cmd = msg.optString("action", ""),
+                    url = msg.optString("url", ""),
+                    title = msg.optString("title", ""),
+                    artist = msg.optString("artist", ""),
+                    positionMs = msg.optLong("positionMs", 0L),
+                    volumePct = msg.optDouble("volume", 100.0),
+                    queueJson = queueArr?.toString().orEmpty(),
+                    serverPort = serverPort,
                 )
             }
             "share" -> {

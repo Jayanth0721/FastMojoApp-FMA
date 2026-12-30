@@ -16535,6 +16535,8 @@ video.player-video::-webkit-media-text-track-container {
 }
 
 .docs-badge {
+    position: relative;
+    overflow: hidden;
     width: 44px;
     height: 52px;
     border-radius: 8px;
@@ -16546,6 +16548,18 @@ video.player-video::-webkit-media-text-track-container {
     letter-spacing: 0.04em;
     flex-shrink: 0;
     color: #fff;
+}
+
+.docs-thumb-img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: top center;
+    background: #fff;
+    border-radius: inherit;
+    display: block;
 }
 
 .docs-badge.is-pdf { background: linear-gradient(155deg, #ef4444, #b91c1c); }

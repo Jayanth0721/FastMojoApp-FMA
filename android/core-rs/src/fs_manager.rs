@@ -1722,6 +1722,18 @@ pub async fn fs_trash_restore(
     }
 }
 
+/// `POST /api/fs/trash/delete` — permanently removes specific Trash items.
+pub async fn fs_trash_delete(
+    State(state): State<AppState>,
+    Json(payload): Json<Value>,
+) -> Response {
+    match tokio::task::spawn_blocking(move || delete_trash_items_sync(&state, &payload)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err((st, msg))) => json_error(st, &msg),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Filesystem worker failed"),
+    }
+}
+
 /// `POST /api/fs/trash/empty`
 pub async fn fs_trash_empty(State(state): State<AppState>) -> Response {
     match tokio::task::spawn_blocking(move || empty_trash_sync(&state)).await {
@@ -1843,6 +1855,40 @@ fn restore_trash_one_sync(state: &AppState, stored_raw: &str) -> Result<Value, (
     };
     restore_trash(&[ti])?;
     Ok(json!({ "ok": true, "restored_to": target.to_string_lossy().to_string() }))
+}
+
+fn delete_trash_items_sync(state: &AppState, payload: &Value) -> Result<Value, (StatusCode, String)> {
+    let dir = trash_dir(state)?;
+    let canon_dir = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+    let mut removed: u64 = 0;
+    let items: Vec<String> = payload
+        .get("stored")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    for raw in items {
+        let p = PathBuf::from(&raw);
+        let Ok(canon_p) = p.canonicalize() else { continue };
+        // Strictly restrict deletions to direct descendants inside the app Trash directory.
+        if !canon_p.starts_with(&canon_dir) || canon_p == canon_dir {
+            continue;
+        }
+        let res = if canon_p.is_dir() {
+            fs::remove_dir_all(&canon_p)
+        } else {
+            fs::remove_file(&canon_p)
+        };
+        if res.is_ok() {
+            removed += 1;
+        }
+    }
+    Ok(json!({ "ok": true, "removed": removed }))
 }
 
 fn empty_trash_sync(state: &AppState) -> Result<Value, (StatusCode, String)> {

@@ -81,6 +81,8 @@ pub enum IconKind {
     ChevronUp,
     Minus,
     Jobs,
+    Undo,
+    Redo,
 }
 
 #[component]
@@ -453,6 +455,15 @@ pub fn Icon(
                     line { x1: "3", y1: "10", x2: "21", y2: "10" }
                     circle { cx: "18", cy: "18", r: "4" }
                     path { d: "M18 16.3v1.9l1.2.8" }
+                },
+                // Curved Undo / Redo arrows
+                IconKind::Undo => rsx! {
+                    path { d: "M9 14L4 9l5-5" }
+                    path { d: "M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5v0a5.5 5.5 0 0 1-5.5 5.5H11" }
+                },
+                IconKind::Redo => rsx! {
+                    path { d: "M15 14l5-5-5-5" }
+                    path { d: "M20 9H9.5A5.5 5.5 0 0 0 4 14.5v0A5.5 5.5 0 0 0 9.5 20H13" }
                 },
             }
         }

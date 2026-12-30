@@ -399,7 +399,7 @@ pub fn Trash() -> Element {
                                 disabled: busy(),
                                 onclick: move |_| confirm_empty.set(true),
                                 Icon { kind: IconKind::Trash, size: 20 }
-                                span { "Delete all" }
+                                span { "Delete ({sel_count})" }
                             }
                         }
                     } else {
@@ -485,52 +485,83 @@ pub fn Trash() -> Element {
                 }
             }
 
-            // Frosted bottom-sheet confirmation to permanently empty Trash
+            // Frosted bottom-sheet confirmation to permanently delete selected items or empty Trash
             if confirm_empty() {
-                div {
-                    class: "fma-del-backdrop",
-                    role: "dialog",
-                    aria_modal: "true",
-                    onclick: move |_| confirm_empty.set(false),
-                    div {
-                        class: "fma-del-sheet",
-                        onclick: move |e| e.stop_propagation(),
-                        h3 { class: "fma-del-title", "Delete all items?" }
-                        p { class: "fma-del-body",
-                            "All {count} items in Trash ({fmt_bytes(bytes)}) will be permanently deleted from this device. This cannot be undone."
-                        }
-                        div { class: "fma-del-actions",
-                            button {
-                                class: "fma-del-btn is-cancel",
-                                r#type: "button",
-                                onclick: move |_| confirm_empty.set(false),
-                                "Cancel"
-                            }
-                            button {
-                                class: "fma-del-btn is-delete",
-                                r#type: "button",
-                                onclick: {
-                                    let api = api.clone();
-                                    move |_| {
-                                        confirm_empty.set(false);
-                                        let api = api.clone();
-                                        busy.set(true);
-                                        spawn(async move {
-                                            match api.fs_trash_empty().await {
-                                                Ok(_) => {
-                                                    toast.success("Trash emptied");
-                                                    items.set(Vec::new());
-                                                    total_bytes.set(0);
-                                                    selected.write().clear();
-                                                    select_mode.set(false);
-                                                }
-                                                Err(err) => toast.error(err),
-                                            }
-                                            busy.set(false);
-                                        });
+                {
+                    let del_targets: Vec<String> = if is_selecting && sel_count > 0 {
+                        selected.read().iter().cloned().collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let deleting_subset = !del_targets.is_empty();
+                    rsx! {
+                        div {
+                            class: "fma-del-backdrop",
+                            role: "dialog",
+                            aria_modal: "true",
+                            onclick: move |_| confirm_empty.set(false),
+                            div {
+                                class: "fma-del-sheet",
+                                onclick: move |e| e.stop_propagation(),
+                                h3 { class: "fma-del-title",
+                                    if deleting_subset {
+                                        "Delete {del_targets.len()} item(s)?"
+                                    } else {
+                                        "Delete all items?"
                                     }
-                                },
-                                "Delete all"
+                                }
+                                p { class: "fma-del-body",
+                                    if deleting_subset {
+                                        "Selected item(s) will be permanently deleted from this device. This cannot be undone."
+                                    } else {
+                                        "All {count} items in Trash ({fmt_bytes(bytes)}) will be permanently deleted from this device. This cannot be undone."
+                                    }
+                                }
+                                div { class: "fma-del-actions",
+                                    button {
+                                        class: "fma-del-btn is-cancel",
+                                        r#type: "button",
+                                        onclick: move |_| confirm_empty.set(false),
+                                        "Cancel"
+                                    }
+                                    button {
+                                        class: "fma-del-btn is-delete",
+                                        r#type: "button",
+                                        onclick: {
+                                            let api = api.clone();
+                                            let del_targets = del_targets.clone();
+                                            move |_| {
+                                                confirm_empty.set(false);
+                                                let api = api.clone();
+                                                let del_targets = del_targets.clone();
+                                                busy.set(true);
+                                                spawn(async move {
+                                                    let res = if !del_targets.is_empty() {
+                                                        api.fs_trash_delete(&del_targets).await
+                                                    } else {
+                                                        api.fs_trash_empty().await
+                                                    };
+                                                    match res {
+                                                        Ok(_) => {
+                                                            if let Ok(resp) = api.fs_trash_list().await {
+                                                                total_bytes.set(resp.total_bytes);
+                                                                items.set(resp.items);
+                                                            } else {
+                                                                items.set(Vec::new());
+                                                                total_bytes.set(0);
+                                                            }
+                                                            selected.write().clear();
+                                                            select_mode.set(false);
+                                                        }
+                                                        Err(err) => toast.error(err),
+                                                    }
+                                                    busy.set(false);
+                                                });
+                                            }
+                                        },
+                                        if deleting_subset { "Delete" } else { "Delete all" }
+                                    }
+                                }
                             }
                         }
                     }

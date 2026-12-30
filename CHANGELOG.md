@@ -2,6 +2,19 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.46]
+### Added
+- **Native ExoPlayer background audio on Android** — Music playback now runs inside the foreground `StreamingService` so songs keep playing even if you swipe the app away from Recents, with lock-screen & notification Play/Pause, Seek, Previous, Next, auto-advance, audio focus, and headphone-unplug pause.
+- **Per-item permanent delete in Trash** — Selecting items in **Trash** now shows **Delete (N)** to permanently remove only the selected files instead of emptying everything.
+- **PDF page-1 thumbnails in Documents** — PDF files in the **Documents** view now show real page-1 previews with graceful fallback to the red **PDF** badge.
+- **Inline PDF preview in Converted & Recent Files** — Tapping a PDF inside **Converted** or Home **Recent Files** now opens an inline PDF preview instead of only a Download/Open card.
+
+### Improved
+- **Curved Undo / Redo arrows** — Replaced `<` / `>` chevrons on File Manager Undo/Redo buttons with clear curved arrow icons.
+
+### Fixed
+- **Windows Python PPTX template backgrounds** — Added `<p:bg><a:blipFill>` background image extraction across master/layout and slide loops to match Android Rust preview parity.
+
 ## [v0.9.45]
 ### Added
 - **Blueprint isometric Quick Actions icons** — Upgraded all 5 Home Quick Actions cards (**Play Media**, **Convert & PDF**, **Open Vault**, **File Manager**, **Sync Server**) with crisp wireframe isometric icons.

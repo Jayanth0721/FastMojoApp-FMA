@@ -361,6 +361,7 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/fs/journal", get(fs_manager::fs_journal))
         .route("/api/fs/trash", get(fs_manager::fs_trash_list))
         .route("/api/fs/trash/restore", post(fs_manager::fs_trash_restore))
+        .route("/api/fs/trash/delete", post(fs_manager::fs_trash_delete))
         .route("/api/fs/trash/empty", post(fs_manager::fs_trash_empty))
         .route("/api/fs/undo", post(fs_manager::fs_undo))
         .route("/api/fs/redo", post(fs_manager::fs_redo))

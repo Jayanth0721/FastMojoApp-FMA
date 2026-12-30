@@ -410,6 +410,7 @@ pub fn Converted() -> Element {
                     let is_img = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "ico" | "avif" | "heic");
                     let is_vid = matches!(ext.as_str(), "mp4" | "webm" | "mkv" | "mov" | "avi" | "m4v");
                     let is_aud = matches!(ext.as_str(), "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac");
+                    let is_pdf = ext == "pdf";
                     let pv_sz = fmt_bytes(pv_size);
                     rsx! {
                         div {
@@ -454,6 +455,14 @@ pub fn Converted() -> Element {
                                             Icon { kind: IconKind::Music, size: 48 }
                                             p { style: "color:#f1f5f9;font-weight:600;text-align:center;word-break:break-word;", "{pv_name}" }
                                             audio { src: "{pv_url}", controls: true, autoplay: true, style: "width:min(360px,92%);" }
+                                        }
+                                    } else if is_pdf {
+                                        div { class: "fs-quicklook-media is-full-photo", style: "width:100%;height:100%;padding:0;",
+                                            iframe {
+                                                src: "{pv_url}",
+                                                title: "{pv_name}",
+                                                style: "width:100%;height:100%;border:none;background:#fff;",
+                                            }
                                         }
                                     } else {
                                         div { class: "fs-quicklook-media is-full-photo", style: "flex-direction:column;gap:14px;padding:24px;",

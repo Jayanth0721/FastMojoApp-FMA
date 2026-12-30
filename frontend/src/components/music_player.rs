@@ -26,16 +26,19 @@ pub struct MusicPlayerState {
 
 impl MusicPlayerState {
     pub fn play_track(&mut self, track: MusicTrack, queue: Vec<MusicTrack>) {
-        self.queue.set(if queue.is_empty() {
+        let final_queue = if queue.is_empty() {
             vec![track.clone()]
         } else {
             queue
-        });
+        };
+        let vol = *self.volume.peek();
+        self.queue.set(final_queue.clone());
         self.current_time.set(0.0);
         self.duration.set(0.0);
         self.playing.set(true);
-        self.current.set(Some(track));
+        self.current.set(Some(track.clone()));
         self.expanded.set(true);
+        sync_native_audio_play(&track, &final_queue, vol);
     }
 
     pub fn close(&mut self) {
@@ -44,6 +47,7 @@ impl MusicPlayerState {
         self.expanded.set(false);
         self.current_time.set(0.0);
         self.duration.set(0.0);
+        sync_native_audio_stop();
         sync_native_media_state(false, false, "", "", 0.0, 0.0);
     }
 
@@ -59,10 +63,12 @@ impl MusicPlayerState {
         let len = q.len() as isize;
         let next_idx = ((cur_idx as isize + delta).rem_euclid(len)) as usize;
         let next_track = q[next_idx].clone();
+        let vol = *self.volume.peek();
         self.current_time.set(0.0);
         self.duration.set(0.0);
         self.playing.set(true);
-        self.current.set(Some(next_track));
+        self.current.set(Some(next_track.clone()));
+        sync_native_audio_play(&next_track, &q, vol);
     }
 }
 
@@ -118,6 +124,46 @@ fn format_mm_ss(sec: f64) -> String {
     } else {
         format!("{m:02}:{s:02}")
     }
+}
+
+fn sync_native_audio_play(track: &MusicTrack, queue: &[MusicTrack], volume_pct: f64) {
+    let url_j = serde_json::to_string(&track.url).unwrap_or_else(|_| "\"\"".to_string());
+    let title_j = serde_json::to_string(&track.name).unwrap_or_else(|_| "\"\"".to_string());
+    let artist_j = serde_json::to_string(&track.artist).unwrap_or_else(|_| "\"\"".to_string());
+    let queue_items: Vec<serde_json::Value> = queue
+        .iter()
+        .take(500)
+        .map(|t| {
+            serde_json::json!({
+                "url": t.url,
+                "title": t.name,
+                "artist": t.artist,
+            })
+        })
+        .collect();
+    let queue_j = serde_json::to_string(&queue_items).unwrap_or_else(|_| "[]".to_string());
+    let js = format!(
+        "(function(){{ \
+            if (window.FastMojoNative && typeof window.FastMojoNative.postMessage === 'function') {{ \
+                const a = document.getElementById('fma-global-audio'); \
+                if (a) {{ try {{ a.pause(); a.removeAttribute('src'); a.load(); }} catch (_) {{}} }} \
+                try {{ \
+                    window.FastMojoNative.postMessage(JSON.stringify({{ \
+                        type: 'native_audio', action: 'play', url: {url_j}, title: {title_j}, artist: {artist_j}, volume: {volume_pct}, queue: {queue_j} \
+                    }})); \
+                }} catch (_) {{}} \
+            }} \
+        }})();"
+    );
+    let _ = document::eval(&js);
+}
+
+fn sync_native_audio_stop() {
+    let _ = document::eval(
+        "if (window.FastMojoNative && typeof window.FastMojoNative.postMessage === 'function') { \
+            try { window.FastMojoNative.postMessage(JSON.stringify({ type: 'native_audio', action: 'stop' })); } catch (_) {} \
+        }",
+    );
 }
 
 fn sync_native_media_state(
@@ -177,12 +223,24 @@ pub fn MusicPlayerOverlay() -> Element {
                         gain: null,
                         src: null,
                         el: null,
+                        hasNative: function() {
+                            return !!(window.FastMojoNative && typeof window.FastMojoNative.postMessage === 'function');
+                        },
+                        postNative: function(payload) {
+                            try {
+                                window.FastMojoNative.postMessage(JSON.stringify(payload));
+                            } catch (_) {}
+                        },
                         ensureAudio: function() {
                             const a = document.getElementById('fma-global-audio');
                             if (!a) return null;
                             return a;
                         },
                         setVolume: function(pct) {
+                            if (this.hasNative()) {
+                                this.postNative({ type: 'native_audio', action: 'volume', volume: Number(pct) });
+                                return;
+                            }
                             const a = this.ensureAudio();
                             if (!a) return;
                             const val = Math.max(0, Math.min(200, pct)) / 100.0;
@@ -207,20 +265,36 @@ pub fn MusicPlayerOverlay() -> Element {
                             }
                         },
                         toggle: function() {
+                            if (this.hasNative()) {
+                                this.postNative({ type: 'native_audio', action: 'toggle' });
+                                return;
+                            }
                             const a = this.ensureAudio();
                             if (!a) return;
                             if (a.paused) a.play().catch(function(){});
                             else a.pause();
                         },
                         play: function() {
+                            if (this.hasNative()) {
+                                this.postNative({ type: 'native_audio', action: 'play' });
+                                return;
+                            }
                             const a = this.ensureAudio();
                             if (a) a.play().catch(function(){});
                         },
                         pause: function() {
+                            if (this.hasNative()) {
+                                this.postNative({ type: 'native_audio', action: 'pause' });
+                                return;
+                            }
                             const a = this.ensureAudio();
                             if (a) a.pause();
                         },
                         seek: function(sec) {
+                            if (this.hasNative()) {
+                                this.postNative({ type: 'native_audio', action: 'seek', positionMs: Math.max(0, Math.round(Number(sec || 0) * 1000)) });
+                                return;
+                            }
                             const a = this.ensureAudio();
                             if (a && isFinite(sec)) a.currentTime = Math.max(0, sec);
                         },
@@ -241,6 +315,12 @@ pub fn MusicPlayerOverlay() -> Element {
                             dioxus.send(cmd);
                         }
                     };
+                    window.__fma_music_native_sync = function(raw) {
+                        try {
+                            const s = typeof raw === 'string' ? raw : JSON.stringify(raw);
+                            dioxus.send('sync:' + s);
+                        } catch (_) {}
+                    };
                     if ('mediaSession' in navigator) {
                         try {
                             navigator.mediaSession.setActionHandler('play', function() { window.__fma_music.play(); });
@@ -256,6 +336,51 @@ pub fn MusicPlayerOverlay() -> Element {
                 "#,
             );
             while let Ok(cmd) = ev.recv::<String>().await {
+                if let Some(json_str) = cmd.strip_prefix("sync:") {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(json_str) {
+                        let event = v.get("event").and_then(|x| x.as_str()).unwrap_or("");
+                        if event == "stop" {
+                            state.playing.set(false);
+                            state.current.set(None);
+                            state.expanded.set(false);
+                            state.current_time.set(0.0);
+                            state.duration.set(0.0);
+                            continue;
+                        }
+                        if let Some(p) = v.get("playing").and_then(|x| x.as_bool()) {
+                            state.playing.set(p);
+                        }
+                        if let Some(pos_ms) = v.get("positionMs").and_then(|x| x.as_f64()) {
+                            state.current_time.set((pos_ms / 1000.0).max(0.0));
+                        }
+                        if let Some(dur_ms) = v.get("durationMs").and_then(|x| x.as_f64()) {
+                            if dur_ms > 0.0 {
+                                state.duration.set(dur_ms / 1000.0);
+                            }
+                        }
+                        if let Some(url) = v.get("url").and_then(|x| x.as_str()) {
+                            if !url.is_empty() {
+                                let cur_url = state.current.peek().as_ref().map(|t| t.url.clone());
+                                if cur_url.as_deref() != Some(url) {
+                                    let found = state
+                                        .queue
+                                        .peek()
+                                        .iter()
+                                        .find(|t| t.url == url)
+                                        .cloned()
+                                        .unwrap_or_else(|| MusicTrack {
+                                            name: v.get("title").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                                            artist: v.get("artist").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                                            url: url.to_string(),
+                                            is_local: url.contains("/api/media/local-stream/"),
+                                        });
+                                    state.current.set(Some(found));
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
                 match cmd.as_str() {
                     "next" => state.step_track(1),
                     "prev" => state.step_track(-1),
@@ -301,7 +426,7 @@ pub fn MusicPlayerOverlay() -> Element {
         let _ = document::eval("if(!window.__fma_ac_err){window.__fma_ac_err=1;document.addEventListener('error',function(e){if(e.target&&e.target.classList&&e.target.classList.contains('lf-audio-cover'))e.target.style.display='none';},true);}");
         let should_play = *state.playing.peek();
         if should_play {
-            let _ = document::eval("setTimeout(function(){var a=document.getElementById('fma-global-audio');if(a){a.play().catch(function(){});}},60);");
+            let _ = document::eval("if(!(window.FastMojoNative&&typeof window.FastMojoNative.postMessage==='function')){setTimeout(function(){var a=document.getElementById('fma-global-audio');if(a){a.play().catch(function(){});}},60);}");
         }
         if u.contains("/api/media/local-stream/a_") {
             cover_url.set(Some(u.replace("/api/media/local-stream/", "/api/media/local-thumb/")));
@@ -312,12 +437,15 @@ pub fn MusicPlayerOverlay() -> Element {
             let js = format!(
                 "(async function(){{ \
                     try {{ \
+                        const isNative = !!(window.FastMojoNative && typeof window.FastMojoNative.postMessage === 'function'); \
                         const a = document.getElementById('fma-global-audio'); \
                         const targetUrl = {u_json}; \
-                        if (a) {{ \
+                        if (a && !isNative) {{ \
                             if (a.getAttribute('src') !== targetUrl) a.setAttribute('src', targetUrl); \
                             try {{ a.load(); }} catch (_) {{}} \
                             try {{ const p = a.play(); if (p && p.catch) p.catch(()=>{{}}); }} catch (_) {{}} \
+                        }} else if (a && isNative) {{ \
+                            try {{ a.pause(); a.removeAttribute('src'); a.load(); }} catch (_) {{}} \
                         }} \
                         const r = await fetch(targetUrl, {{ headers: {{ Range: 'bytes=0-1572863' }} }}); \
                         if (!r.ok) {{ dioxus.send(''); return; }} \
@@ -365,10 +493,17 @@ pub fn MusicPlayerOverlay() -> Element {
             preload: "auto",
             style: "display: none;",
             onplay: move |_| {
+                let _ = document::eval("if (window.FastMojoNative && typeof window.FastMojoNative.postMessage === 'function') { var a = document.getElementById('fma-global-audio'); if (a) { a.pause(); a.removeAttribute('src'); a.load(); } }");
                 state.playing.set(true);
             },
             onpause: move |_| {
-                state.playing.set(false);
+                let mut state = state;
+                spawn(async move {
+                    let mut ev = document::eval("dioxus.send(!(window.FastMojoNative && typeof window.FastMojoNative.postMessage === 'function'));");
+                    if let Ok(true) = ev.recv::<bool>().await {
+                        state.playing.set(false);
+                    }
+                });
             },
             onloadedmetadata: move |_| {
                 let mut state = state;

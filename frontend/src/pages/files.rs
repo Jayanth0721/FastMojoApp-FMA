@@ -406,6 +406,11 @@ pub fn Files() -> Element {
             r#"(function(){
                 if (window.__fma_fs_lp_bound) return;
                 window.__fma_fs_lp_bound = true;
+                document.addEventListener('error', function(e){
+                    if (e.target && e.target.classList && e.target.classList.contains('docs-thumb-img')) {
+                        e.target.style.display = 'none';
+                    }
+                }, true);
                 var timer = null, startX = 0, startY = 0, activeRow = null, fired = false, blockNextClick = false;
                 var SEL = '.fs-row, .fs-list-row, .fs-tile, .docs-row, .docs-card';
                 function clear(){ if (timer) { clearTimeout(timer); timer = null; } activeRow = null; }
@@ -2202,7 +2207,7 @@ pub fn Files() -> Element {
                         disabled: !journal_now.can_undo,
                         title: journal_now.undo_label.clone().unwrap_or_else(|| "Nothing to undo".to_string()),
                         onclick: move |_| do_undo.call(()),
-                        Icon { kind: IconKind::ChevronLeft, size: 15 }
+                        Icon { kind: IconKind::Undo, size: 15 }
                         span { "Undo" }
                     }
                     button {
@@ -2212,7 +2217,7 @@ pub fn Files() -> Element {
                         title: journal_now.redo_label.clone().unwrap_or_else(|| "Nothing to redo".to_string()),
                         onclick: move |_| do_redo.call(()),
                         span { "Redo" }
-                        Icon { kind: IconKind::ChevronRight, size: 15 }
+                        Icon { kind: IconKind::Redo, size: 15 }
                     }
                     button {
                         class: "btn-primary fs-btn",
@@ -4296,7 +4301,18 @@ pub fn Files() -> Element {
                                                                     }
                                                                     state.write().quick_look = Some(entry_open.clone());
                                                                 },
-                                                                div { class: "docs-badge is-{badge_cls}", "{badge_txt}" }
+                                                                div { class: "docs-badge is-{badge_cls}",
+                                                                    "{badge_txt}"
+                                                                    if ext_raw == "pdf" {
+                                                                        img {
+                                                                            class: "docs-thumb-img",
+                                                                            src: "{api.fs_pdf_page_url(&entry.path, 1, 0.45)}",
+                                                                            alt: "",
+                                                                            loading: "lazy",
+                                                                            decoding: "async",
+                                                                        }
+                                                                    }
+                                                                }
                                                                 div { class: "docs-row-meta",
                                                                     span { class: "docs-row-name", "{entry.name}" }
                                                                     span { class: "docs-row-sub", "{size_txt} | {date_txt}" }

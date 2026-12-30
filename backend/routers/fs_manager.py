@@ -197,6 +197,30 @@ def fs_trash_restore(request: Request, payload: TrashRestoreRequest) -> dict[str
     return {"ok": True, "restored_to": str(dest)}
 
 
+@router.post("/api/fs/trash/delete")
+def fs_trash_delete(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    _require_local(request)
+    import shutil
+    trash_dir = fs_manager._internal_trash_dir().resolve()
+    raw_items = payload.get("stored") or []
+    removed = 0
+    for raw in raw_items:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        p = Path(raw.strip()).resolve()
+        if not p.exists() or trash_dir not in p.parents:
+            continue
+        try:
+            if p.is_dir():
+                shutil.rmtree(p)
+            else:
+                p.unlink()
+            removed += 1
+        except OSError:
+            continue
+    return {"ok": True, "removed": removed}
+
+
 @router.post("/api/fs/trash/empty")
 def fs_trash_empty(request: Request) -> dict[str, Any]:
     _require_local(request)
@@ -675,6 +699,18 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                                 if hh:
                                     bg = hh
                                     break
+                            for sub in el.iter():
+                                if local(sub.tag) == "blip":
+                                    brid = next((v for k, v in sub.attrib.items() if local(k) == "embed"), "")
+                                    if brid and brid in lrmap:
+                                        static_els.insert(0, {
+                                            "kind": "bg_image", "x": 0.0, "y": 0.0, "w": 0.0, "h": 0.0,
+                                            "text": "", "fill": "", "color": "",
+                                            "font_size": 0.0, "bold": False, "align": "left",
+                                            "shape": "", "src": lrmap[brid],
+                                            "font_family": "", "runs": [],
+                                        })
+                                    break
                             break
                     spt = next((el for el in lroot.iter() if local(el.tag) == "spTree"), None)
                     if spt is not None:
@@ -769,6 +805,18 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                             h = resolve_clr(sub)
                             if h:
                                 bg_color = h
+                                break
+                        for sub in el.iter():
+                            if local(sub.tag) == "blip":
+                                brid = next((v for k, v in sub.attrib.items() if local(k) == "embed"), "")
+                                if brid and brid in rid_map:
+                                    elements.insert(0, {
+                                        "kind": "bg_image", "x": 0.0, "y": 0.0, "w": 0.0, "h": 0.0,
+                                        "text": "", "fill": "", "color": "",
+                                        "font_size": 0.0, "bold": False, "align": "left",
+                                        "shape": "", "src": rid_map[brid],
+                                        "font_family": "", "runs": [],
+                                    })
                                 break
                         break
 
