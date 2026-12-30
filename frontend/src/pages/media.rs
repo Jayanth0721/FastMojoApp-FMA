@@ -7622,6 +7622,427 @@ fn MediaPlayerModal(
                                                                 sub_visible.set(false);
                                                                 spawn(async move {
                                                                     let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.querySelectorAll('track').forEach(t => { if (t.track) t.track.mode = 'disabled'; });");
+                                                                });
+                                                            } else {
+                                                                selected_sub_track.set(Some(s_idx));
+                                                                sub_filename.set(Some(lbl_for_track.clone()));
+                                                                sub_visible.set(true);
+                                                                let vurl_json = serde_json::to_string(&vtt_url).unwrap_or_else(|_| "\"\"".to_string());
+                                                                let lbl_json = serde_json::to_string(&lbl_for_track).unwrap_or_else(|_| "\"Subtitles\"".to_string());
+                                                                let lang_json = serde_json::to_string(&srclang).unwrap_or_else(|_| "\"en\"".to_string());
+                                                                let sz = sub_size();
+                                                                let col = sub_color();
+                                                                let bg_op = sub_bg_opacity();
+                                                                let outl = sub_outline();
+                                                                let wt = sub_weight();
+                                                                spawn(async move {
+                                                                    let _ = document::eval(&format!(
+                                                                        "(function(){{ \
+                                                                            const v = document.querySelector('.player-video'); \
+                                                                            if (!v) return; \
+                                                                            v.querySelectorAll('track').forEach(t => t.remove()); \
+                                                                            const t = document.createElement('track'); \
+                                                                            t.kind = 'subtitles'; \
+                                                                            t.label = {lbl_json}; \
+                                                                            t.srclang = {lang_json}; \
+                                                                            t.src = {vurl_json}; \
+                                                                            t.default = true; \
+                                                                            v.appendChild(t); \
+                                                                            if (t.track) t.track.mode = 'showing'; \
+                                                                        }})();"
+                                                                    ));
+                                                                    apply_sub_style(sz, col, bg_op, outl, wt);
+                                                                });
+                                                            }
+                                                        },
+                                                    }
+                                                    span { class: "mx-sub-filename", "{title_lbl}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(sub_name) = sub_filename.read().clone() {
+                                label { class: "mx-sub-active-card",
+                                    input {
+                                        r#type: "checkbox",
+                                        checked: sub_visible(),
+                                        aria_label: "Show loaded subtitle track",
+                                        onchange: move |e| {
+                                            let show = e.checked();
+                                            sub_visible.set(show);
+                                            let mode_js = if show { "showing" } else { "disabled" };
+                                            spawn(async move {
+                                                let _ = document::eval(&format!(
+                                                    "let v = document.querySelector('.player-video'); if (v) {{ v.querySelectorAll('track').forEach(t => {{ if (t.track) t.track.mode = '{mode_js}'; }}); }}"
+                                                ));
+                                            });
+                                        },
+                                    }
+                                    span { class: "mx-sub-filename", "{sub_name}" }
+                                }
+                            }
+
+                            button {
+                                class: "mx-sheet-row mx-sheet-toggle",
+                                r#type: "button",
+                                aria_expanded: sub_settings_open(),
+                                onclick: move |_| sub_settings_open.set(!sub_settings_open()),
+                                span { class: "mx-sheet-row-left",
+                                    Icon { kind: IconKind::Settings, size: 20 }
+                                    span { "Settings" }
+                                }
+                                if sub_settings_open() {
+                                    Icon { kind: IconKind::ChevronUp, size: 18 }
+                                } else {
+                                    Icon { kind: IconKind::ChevronDown, size: 18 }
+                                }
+                            }
+
+                            if sub_settings_open() {
+                                div { class: "mx-sub-settings-group",
+                                    div { class: "mx-stepper-row",
+                                        span { "Synchronization" }
+                                        div { class: "mx-stepper",
+                                            button {
+                                                class: "mx-stepper-btn",
+                                                r#type: "button",
+                                                aria_label: "Decrease subtitle delay by 0.1 seconds",
+                                                onclick: move |_| {
+                                                    let n = (((sub_offset() - 0.1) * 10.0).round() / 10.0).max(-5.0);
+                                                    sub_offset.set(n);
+                                                    spawn(async move {
+                                                        let _ = document::eval(&format!(
+                                                            "if (window.__fastmojo_player && window.__fastmojo_player.setSubOffset) window.__fastmojo_player.setSubOffset({n});"
+                                                        ));
+                                                    });
+                                                },
+                                                Icon { kind: IconKind::Minus, size: 16 }
+                                            }
+                                            span { class: "mx-stepper-val", "{sub_offset():+0.1}s" }
+                                            button {
+                                                class: "mx-stepper-btn",
+                                                r#type: "button",
+                                                aria_label: "Increase subtitle delay by 0.1 seconds",
+                                                onclick: move |_| {
+                                                    let n = (((sub_offset() + 0.1) * 10.0).round() / 10.0).min(5.0);
+                                                    sub_offset.set(n);
+                                                    spawn(async move {
+                                                        let _ = document::eval(&format!(
+                                                            "if (window.__fastmojo_player && window.__fastmojo_player.setSubOffset) window.__fastmojo_player.setSubOffset({n});"
+                                                        ));
+                                                    });
+                                                },
+                                                Icon { kind: IconKind::Plus, size: 16 }
+                                            }
+                                        }
+                                    }
+
+                                    div { class: "mx-stepper-row",
+                                        span { "Text size" }
+                                        div { class: "mx-stepper",
+                                            button {
+                                                class: "mx-stepper-btn",
+                                                r#type: "button",
+                                                aria_label: "Decrease subtitle font size",
+                                                onclick: move |_| {
+                                                    let n = (sub_size() - 2).max(14);
+                                                    sub_size.set(n);
+                                                    apply_sub_style(n, sub_color(), sub_bg_opacity(), sub_outline(), sub_weight());
+                                                },
+                                                Icon { kind: IconKind::Minus, size: 16 }
+                                            }
+                                            span { class: "mx-stepper-val", "{sub_size()}px" }
+                                            button {
+                                                class: "mx-stepper-btn",
+                                                r#type: "button",
+                                                aria_label: "Increase subtitle font size",
+                                                onclick: move |_| {
+                                                    let n = (sub_size() + 2).min(40);
+                                                    sub_size.set(n);
+                                                    apply_sub_style(n, sub_color(), sub_bg_opacity(), sub_outline(), sub_weight());
+                                                },
+                                                Icon { kind: IconKind::Plus, size: 16 }
+                                            }
+                                        }
+                                    }
+
+                                    button {
+                                        class: "mx-sheet-row mx-sheet-toggle",
+                                        r#type: "button",
+                                        aria_expanded: sub_custom_open(),
+                                        onclick: move |_| sub_custom_open.set(!sub_custom_open()),
+                                        span { "Customization" }
+                                        if sub_custom_open() {
+                                            Icon { kind: IconKind::ChevronUp, size: 16 }
+                                        } else {
+                                            Icon { kind: IconKind::ChevronDown, size: 16 }
+                                        }
+                                    }
+
+                                    if sub_custom_open() {
+                                        div { class: "mx-sub-custom-panel",
+                            // Live Interactive Subtitle Preview
+                            div {
+                                div { style: "display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;",
+                                    label { class: "label", style: "margin: 0;", "Live Subtitle Preview" }
+                                    span { class: "sync-readout-pill", "{sub_size()}px • {sub_color()}" }
+                                }
+                                div { class: "sub-preview-stage",
+                                    div {
+                                        class: "sub-preview-text",
+                                        style: "{preview_style}",
+                                        "The journey of a thousand miles begins with a single step."
+                                    }
+                                }
+                            }
+
+                            // Font Size & Background Opacity (Grid row)
+                            div { class: "sub-options-row",
+                                div {
+                                    div { style: "display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;",
+                                        label { class: "label", style: "margin: 0;", "Font Size" }
+                                        span { style: "font-size: 0.78rem; font-weight: 700; color: #93c5fd;", "{sub_size()}px" }
+                                    }
+                                    input {
+                                        class: "input",
+                                        r#type: "range",
+                                        min: "14",
+                                        max: "40",
+                                        step: "1",
+                                        value: "{sub_size()}",
+                                        oninput: move |e| {
+                                            if let Ok(val) = e.value().parse::<i32>() {
+                                                sub_size.set(val);
+                                                apply_sub_style(val, sub_color(), sub_bg_opacity(), sub_outline(), sub_weight());
+                                            }
+                                        },
+                                    }
+                                }
+                                div {
+                                    div { style: "display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;",
+                                        label { class: "label", style: "margin: 0;", "Background Box Opacity" }
+                                        span { style: "font-size: 0.78rem; font-weight: 700; color: #93c5fd;", "{sub_bg_opacity()}%" }
+                                    }
+                                    input {
+                                        class: "input",
+                                        r#type: "range",
+                                        min: "0",
+                                        max: "100",
+                                        step: "5",
+                                        value: "{sub_bg_opacity()}",
+                                        oninput: move |e| {
+                                            if let Ok(val) = e.value().parse::<i32>() {
+                                                sub_bg_opacity.set(val);
+                                                apply_sub_style(sub_size(), sub_color(), val, sub_outline(), sub_weight());
+                                            }
+                                        },
+                                    }
+                                }
+                            }
+
+                            // Subtitle Font Color Palette & Picker
+                            div {
+                                label { class: "label", style: "margin-bottom: 6px;", "Font Color" }
+                                div { class: "sub-color-swatches",
+                                    for &(color_hex, color_name) in &[
+                                        ("#ffffff", "White"),
+                                        ("#ffeb3b", "Cinema Yellow"),
+                                        ("#00e5ff", "Cyan"),
+                                        ("#69f0ae", "Mint"),
+                                        ("#ff80ab", "Pink"),
+                                        ("#ffd180", "Amber"),
+                                    ] {
+                                        button {
+                                            key: "{color_hex}",
+                                            class: if sub_color() == color_hex { "sub-color-swatch active" } else { "sub-color-swatch" },
+                                            style: "background-color: {color_hex};",
+                                            title: "{color_name} ({color_hex})",
+                                            onclick: move |_| {
+                                                let c = color_hex.to_string();
+                                                sub_color.set(c.clone());
+                                                apply_sub_style(sub_size(), c, sub_bg_opacity(), sub_outline(), sub_weight());
+                                            },
+                                        }
+                                    }
+                                    div { class: "sub-custom-color-btn",
+                                        input {
+                                            class: "sub-color-picker-native",
+                                            r#type: "color",
+                                            value: "{sub_color()}",
+                                            onchange: move |e| {
+                                                let c = e.value();
+                                                sub_color.set(c.clone());
+                                                apply_sub_style(sub_size(), c, sub_bg_opacity(), sub_outline(), sub_weight());
+                                            },
+                                        }
+                                        span { "Custom" }
+                                    }
+                                }
+                            }
+
+                            // Text Outline / Stroke & Font Weight (Grid row)
+                            div { class: "sub-options-row",
+                                div {
+                                    label { class: "label", style: "margin-bottom: 6px;", "Text Outline & Shadow" }
+                                    div { class: "sync-button-group",
+                                        for &(out_val, out_name) in &[
+                                            ("shadow", "Drop Shadow"),
+                                            ("outline", "Black Stroke"),
+                                            ("glow", "Dark Glow"),
+                                            ("none", "Flat"),
+                                        ] {
+                                            button {
+                                                key: "{out_val}",
+                                                class: if sub_outline() == out_val { "sync-pill active" } else { "sync-pill" },
+                                                onclick: move |_| {
+                                                    let o = out_val.to_string();
+                                                    sub_outline.set(o.clone());
+                                                    apply_sub_style(sub_size(), sub_color(), sub_bg_opacity(), o, sub_weight());
+                                                },
+                                                "{out_name}"
+                                            }
+                                        }
+                                    }
+                                }
+                                div {
+                                    label { class: "label", style: "margin-bottom: 6px;", "Font Weight" }
+                                    div { class: "sync-button-group",
+                                        for &(wt_val, wt_name) in &[
+                                            ("normal", "Regular"),
+                                            ("bold", "Bold"),
+                                        ] {
+                                            button {
+                                                key: "{wt_val}",
+                                                class: if sub_weight() == wt_val { "sync-pill active" } else { "sync-pill" },
+                                                onclick: move |_| {
+                                                    let w = wt_val.to_string();
+                                                    sub_weight.set(w.clone());
+                                                    apply_sub_style(sub_size(), sub_color(), sub_bg_opacity(), sub_outline(), w);
+                                                },
+                                                "{wt_name}"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Image 3: Select Decoder Radio Dialog
+            if drawer() == Some("decoder") {
+                div {
+                    class: "player-drawer-backdrop",
+                    onclick: move |_| drawer.set(None),
+                    div {
+                        class: "mx-decoder-dialog",
+                        role: "dialog",
+                        aria_modal: "true",
+                        aria_labelledby: "mx-decoder-heading",
+                        onclick: move |e| e.stop_propagation(),
+                        h3 { id: "mx-decoder-heading", class: "mx-decoder-title", "Select decoder" }
+                        div { class: "mx-decoder-options", role: "radiogroup", aria_label: "Decoder mode",
+                            for (code, label, desc) in [
+                                ("HW", "HW decoder", "System hardware HTML5 playback"),
+                                ("HW+", "HW+ decoder", "Adds contrast & clarity filter"),
+                                ("SW", "SW decoder", "Standard compatibility mode"),
+                            ] {
+                                {
+                                    let is_selected = hw_mode() == code;
+                                    rsx! {
+                                        button {
+                                            key: "dec-{code}",
+                                            class: if is_selected { "mx-radio-row selected" } else { "mx-radio-row" },
+                                            r#type: "button",
+                                            role: "radio",
+                                            "aria-checked": if is_selected { "true" } else { "false" },
+                                            onclick: move |_| {
+                                                hw_mode.set(code);
+                                                drawer.set(None);
+                                            },
+                                            span { class: "mx-radio-ring",
+                                                if is_selected {
+                                                    span { class: "mx-radio-dot" }
+                                                }
+                                            }
+                                            span { class: "mx-radio-text",
+                                                span { class: "mx-radio-label", "{label}" }
+                                                span { class: "mx-radio-desc", "{desc}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        p { class: "mx-decoder-note",
+                            "WebView plays via the OS HTML5 video decoder; HW+ applies an image enhancement filter."
+                        }
+                    }
+                }
+            }
+
+            // Image 5 Overflow Menu Sheet (holds Cast, Movie Party, Seekbar Style, Queue, Trim, Info, Keys, Toggles)
+            if drawer() == Some("overflow") {
+                div {
+                    class: "mx-side-backdrop",
+                    onclick: move |_| drawer.set(None),
+                    div {
+                        class: "mx-side-sheet",
+                        role: "dialog",
+                        aria_modal: "true",
+                        aria_label: "More player options",
+                        onclick: move |e| e.stop_propagation(),
+                        div { class: "mx-side-header",
+                            h4 { "Options" }
+                            button {
+                                class: "mx-icon-btn",
+                                r#type: "button",
+                                aria_label: "Close options menu",
+                                onclick: move |_| drawer.set(None),
+                                Icon { kind: IconKind::Close, size: 18 }
+                            }
+                        }
+                        div { class: "mx-side-body",
+                            button {
+                                class: "mx-sheet-row",
+                                r#type: "button",
+                                onclick: move |_| drawer.set(Some("seek_theme")),
+                                Icon { kind: IconKind::Sliders, size: 19 }
+                                span { "Seekbar Style (Bar / F1 / Bus / Photo)" }
+                            }
+                            button {
+                                class: "mx-sheet-row",
+                                r#type: "button",
+                                onclick: move |_| drawer.set(Some("audio_eq")),
+                                Icon { kind: IconKind::Volume, size: 19 }
+                                span { "Audio, 200% Boost & EQ" }
+                            }
+                            button {
+                                class: "mx-sheet-row",
+                                r#type: "button",
+                                onclick: move |_| drawer.set(Some("aspect")),
+                                Icon { kind: IconKind::AspectRatio, size: 19 }
+                                span { "Aspect Ratio Preview" }
+                            }
+                            button {
+                                class: "mx-sheet-row",
+                                r#type: "button",
+                                onclick: move |_| drawer.set(Some("queue")),
+                                Icon { kind: IconKind::Playlist, size: 19 }
+                                span { "Queue ({queue.read().len()})" }
+                            }
+                            if !is_local {
+                                button {
+                                    class: if normal_cast_info.read().is_some() { "mx-sheet-row active" } else { "mx-sheet-row" },
+                                    r#type: "button",
+                                    onclick: {
                                         let api = api.clone();
                                         let fn_cast = filename.clone();
                                         move |_| {
