@@ -2568,7 +2568,7 @@ impl ApiClient {
             .send()
             .await
             .map_err(|e| format!("Network error: {e}"))?;
-        parse_json(resp).await
+        fs_parse_json(resp).await
     }
 
     pub async fn fs_trash_empty(&self) -> Result<serde_json::Value, String> {
