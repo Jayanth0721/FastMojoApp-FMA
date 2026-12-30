@@ -2,6 +2,10 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.49]
+### Fixed
+- **Mobile File Manager overlapping rows** - Increased mobile Details/List row heights (`56px`) in virtualization and CSS so the second metadata line (`Size | DD/MM/YYYY`) no longer overlaps the next folder row, and clipped row overflow cleanly.
+
 ## [v0.9.48]
 ### Added
 - **Photos | Albums | Create bottom bar & smart Albums view** — Browse pinned smart albums (**Recent**, **Camera**, **Videos**, **Screenshots**, **Favourites**) plus **More albums** grouped automatically from device folders.

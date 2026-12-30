@@ -21,6 +21,9 @@ use crate::path_display::{
 
 pub const DETAILS_ROW_H: f64 = 30.0;
 pub const LIST_ROW_H: f64 = 38.0;
+// Mobile rows show a second metadata line under the name, so they need extra height.
+pub const DETAILS_ROW_H_MOBILE: f64 = 56.0;
+pub const LIST_ROW_H_MOBILE: f64 = 56.0;
 pub const ICON_CELL_W: f64 = 118.0;
 pub const ICON_CELL_H: f64 = 108.0;
 pub const OVERSCAN: usize = 8;
@@ -2333,17 +2336,21 @@ pub fn render_pane(
     });
 
     // ---- virtualization window ----
-    let details_start = (((scroll_y / DETAILS_ROW_H).floor() as isize) - OVERSCAN as isize)
+    // On narrow (mobile) viewports each row shows name + metadata sub-line, so use taller rows.
+    let is_mobile_ws = vw > 0.0 && vw < 760.0;
+    let details_row_h = if is_mobile_ws { DETAILS_ROW_H_MOBILE } else { DETAILS_ROW_H };
+    let list_row_h = if is_mobile_ws { LIST_ROW_H_MOBILE } else { LIST_ROW_H };
+    let details_start = (((scroll_y / details_row_h).floor() as isize) - OVERSCAN as isize)
         .max(0) as usize;
-    let details_count = ((vh / DETAILS_ROW_H).ceil() as usize).max(1) + OVERSCAN * 2;
+    let details_count = ((vh / details_row_h).ceil() as usize).max(1) + OVERSCAN * 2;
     let details_end = (details_start + details_count).min(loaded);
-    let details_height = loaded as f64 * DETAILS_ROW_H;
+    let details_height = loaded as f64 * details_row_h;
 
     let list_start =
-        (((scroll_y / LIST_ROW_H).floor() as isize) - OVERSCAN as isize).max(0) as usize;
-    let list_count = ((vh / LIST_ROW_H).ceil() as usize).max(1) + OVERSCAN * 2;
+        (((scroll_y / list_row_h).floor() as isize) - OVERSCAN as isize).max(0) as usize;
+    let list_count = ((vh / list_row_h).ceil() as usize).max(1) + OVERSCAN * 2;
     let list_end = (list_start + list_count).min(loaded);
-    let list_height = loaded as f64 * LIST_ROW_H;
+    let list_height = loaded as f64 * list_row_h;
 
     let icon_cols = ((vw.max(ICON_CELL_W) / ICON_CELL_W).floor() as usize).max(1);
     let icon_rows = (loaded + icon_cols - 1) / icon_cols;
@@ -2788,7 +2795,7 @@ pub fn render_pane(
                                         let idx = *idx;
                                         let entry = entries_snapshot[idx].clone();
                                         let cls = row_class(&entry, "fs-row fs-row-static");
-                                        let row_style = format!("height: {DETAILS_ROW_H}px; {cols_style}");
+                                        let row_style = format!("height: {details_row_h}px; {cols_style}");
                                         let size_txt = entry_size_label(&entry, &folder_sizes_snap, "—");
                                         let type_txt = type_label(&entry);
                                         let modified_txt = format_modified(entry.modified_ms);
@@ -2829,7 +2836,7 @@ pub fn render_pane(
                                         let idx = *idx;
                                         let entry = entries_snapshot[idx].clone();
                                         let cls = row_class(&entry, "fs-list-row fs-row-static");
-                                        let row_style = format!("height: {LIST_ROW_H}px;");
+                                        let row_style = format!("height: {list_row_h}px;");
                                         let size_txt = entry_size_label(&entry, &folder_sizes_snap, "—");
                                         let modified_txt = format_modified(entry.modified_ms);
                                         rsx! {
@@ -2905,8 +2912,8 @@ pub fn render_pane(
                                     let entry = entries_snapshot[idx].clone();
                                     let cls = row_class(&entry, "fs-row");
                                     let row_style = format!(
-                                        "transform: translateY({}px); height: {DETAILS_ROW_H}px; {cols_style}",
-                                        idx as f64 * DETAILS_ROW_H
+                                        "transform: translateY({}px); height: {details_row_h}px; {cols_style}",
+                                        idx as f64 * details_row_h
                                     );
                                     let size_txt = entry_size_label(&entry, &folder_sizes_snap, "—");
                                     let type_txt = type_label(&entry);
@@ -2989,8 +2996,8 @@ pub fn render_pane(
                                     let entry = entries_snapshot[idx].clone();
                                     let cls = row_class(&entry, "fs-list-row");
                                     let row_style = format!(
-                                        "transform: translateY({}px); height: {LIST_ROW_H}px;",
-                                        idx as f64 * LIST_ROW_H
+                                        "transform: translateY({}px); height: {list_row_h}px;",
+                                        idx as f64 * list_row_h
                                     );
                                     let size_txt = entry_size_label(&entry, &folder_sizes_snap, "—");
                                     let modified_txt = format_modified(entry.modified_ms);

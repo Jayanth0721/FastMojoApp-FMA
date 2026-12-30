@@ -20103,6 +20103,12 @@ video.player-video::-webkit-media-text-track-container {
         padding: 6px 12px !important;
         gap: 10px !important;
         grid-template-columns: none !important;
+        overflow: hidden !important;
+    }
+
+    .fs-entry-text-stack {
+        overflow: hidden;
+        gap: 2px;
     }
 
     .fs-row .fs-col-name {
@@ -20116,11 +20122,12 @@ video.player-video::-webkit-media-text-track-container {
     .fs-entry-sub-mobile {
         display: block;
         font-size: 0.72rem;
+        line-height: 1.25;
         color: var(--text-muted, #94a3b8);
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
-        margin-top: 2px;
+        margin-top: 0;
     }
 }
 
