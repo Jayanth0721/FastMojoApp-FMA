@@ -132,7 +132,9 @@ class StreamingService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var mediaSession: MediaSession? = null
+    private var appLogoBitmap: Bitmap? = null
     private var artworkBitmap: Bitmap? = null
+    private var artworkRequestKey: String = ""
     private var audioPlayer: ExoPlayer? = null
     private var audioQueue: List<AudioQueueItem> = emptyList()
     private var audioQueueIndex: Int = -1
@@ -377,13 +379,45 @@ class StreamingService : Service() {
         }
     }
 
-    private fun getArtworkBitmap(): Bitmap? {
-        if (artworkBitmap == null) {
-            artworkBitmap = runCatching {
+    private fun getFallbackLogoBitmap(): Bitmap? {
+        if (appLogoBitmap == null) {
+            appLogoBitmap = runCatching {
                 BitmapFactory.decodeResource(resources, R.drawable.ic_launcher_foreground)
             }.getOrNull()
         }
-        return artworkBitmap
+        return appLogoBitmap
+    }
+
+    private fun getArtworkBitmap(): Bitmap? = artworkBitmap ?: getFallbackLogoBitmap()
+
+    /**
+     * Loads embedded cover art for the currently playing local MediaStore audio item off the
+     * main thread and refreshes the notification + MediaSession once available. Falls back to
+     * the app logo while loading or when the file has no embedded picture.
+     */
+    private fun requestArtworkForCurrentTrack() {
+        val url = currentAudioUrl
+        val itemId = LocalMediaBridge.itemIdFromLocalStreamUrl(url)
+        if (itemId == null) {
+            artworkBitmap = null
+            artworkRequestKey = ""
+            return
+        }
+        if (artworkRequestKey == itemId) return
+        artworkRequestKey = itemId
+        artworkBitmap = null
+        jniExecutor.execute {
+            val bmp = runCatching { LocalMediaBridge.embeddedArtworkBitmap(itemId) }.getOrNull()
+            mainHandler.post {
+                if (currentAudioUrl == url && artworkRequestKey == itemId) {
+                    artworkBitmap = bmp
+                    if (mediaActive) {
+                        refreshNotification()
+                        updateMediaSessionState(playing = mediaPlaying)
+                    }
+                }
+            }
+        }
     }
 
     private fun initMediaSession() {
@@ -677,6 +711,7 @@ class StreamingService : Service() {
         mediaArtist = artist
         mediaPositionMs = 0L
         mediaDurationMs = 0L
+        requestArtworkForCurrentTrack()
 
         val notification = buildNotification()
         ServiceCompat.startForeground(
@@ -722,6 +757,8 @@ class StreamingService : Service() {
         audioPlayer?.clearMediaItems()
         isNativeAudioActive = false
         currentAudioUrl = ""
+        artworkBitmap = null
+        artworkRequestKey = ""
         if (clearQueue) {
             audioQueue = emptyList()
             audioQueueIndex = -1

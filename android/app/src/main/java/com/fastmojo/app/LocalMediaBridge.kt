@@ -1,19 +1,32 @@
 package com.fastmojo.app
 
 import android.Manifest
+import android.app.PendingIntent
+import android.content.ContentResolver
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.media.ThumbnailUtils
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.util.Log
 import android.util.Size
 import androidx.core.content.ContextCompat
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -56,13 +69,17 @@ object LocalMediaBridge {
             },
             listSidecars = { itemId -> ctxListSidecarSubtitles(itemId) },
             getThumb = { itemId -> ctxGetThumbBytes(itemId) },
+            setFavorite = { itemId, favorite -> ctxSetFavorite(itemId, favorite) },
+            listSystemTrash = { ctxListSystemTrash() },
+            trashAction = { action, idsJson -> ctxSystemTrashAction(action, idsJson) },
+            notifyPaths = { pathsJson -> ctxNotifyPathsChanged(pathsJson) },
         )
     }
 
     fun detach() {
         permissionRequester = null
         appContext = null
-        CoreBridge.registerLocalMediaHandlers(null, null, null, null, null, null)
+        CoreBridge.registerLocalMediaHandlers(null, null, null, null, null, null, null, null, null, null)
     }
 
     /** Required runtime permissions for scanning local video/audio folders on the current API level. */
@@ -355,6 +372,10 @@ object LocalMediaBridge {
             projection.add(MediaStore.MediaColumns.WIDTH)
             projection.add(MediaStore.MediaColumns.HEIGHT)
         }
+        val favoritesSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        if (favoritesSupported) {
+            projection.add(MediaStore.MediaColumns.IS_FAVORITE)
+        }
 
         val items = JSONArray()
         var folderName = ""
@@ -376,6 +397,7 @@ object LocalMediaBridge {
                 val dataCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
                 val wCol = if (isVideo || isImage) cursor.getColumnIndex(MediaStore.MediaColumns.WIDTH) else -1
                 val hCol = if (isVideo || isImage) cursor.getColumnIndex(MediaStore.MediaColumns.HEIGHT) else -1
+                val favCol = if (favoritesSupported) cursor.getColumnIndex(MediaStore.MediaColumns.IS_FAVORITE) else -1
 
                 var seen = 0
                 while (cursor.moveToNext() && seen < MAX_ITEMS_PER_QUERY) {
@@ -389,6 +411,7 @@ object LocalMediaBridge {
                     val mime = if (mimeCol >= 0) cursor.getString(mimeCol).orEmpty() else ""
                     val mod = if (modCol >= 0 && !cursor.isNull(modCol)) cursor.getLong(modCol).toDouble() else null
                     val durMs = if (durCol >= 0 && !cursor.isNull(durCol)) cursor.getLong(durCol) else -1L
+                    val isFav = favCol >= 0 && !cursor.isNull(favCol) && cursor.getInt(favCol) != 0
                     if (folderName.isEmpty() && bNameCol >= 0) {
                         folderName = cursor.getString(bNameCol).orEmpty()
                     }
@@ -399,6 +422,7 @@ object LocalMediaBridge {
                         .put("category", category)
                         .put("mime", mime.ifBlank { if (isVideo) "video/mp4" else if (isImage) "image/jpeg" else "audio/mpeg" })
                         .put("url", "/api/media/local-stream/$itemId")
+                        .put("favorite", isFav)
                     if (mod != null) obj.put("modified", mod)
                     if (durMs > 0L) obj.put("duration", durMs / 1000.0)
                     if (dataCol >= 0) {
@@ -421,6 +445,7 @@ object LocalMediaBridge {
         return JSONObject()
             .put("folder_id", folderId)
             .put("folder_name", folderName.ifBlank { "Media Folder" })
+            .put("favorite_supported", favoritesSupported)
             .put("items", items)
             .toString()
     }
@@ -627,6 +652,274 @@ object LocalMediaBridge {
             bitmap.recycle()
             out.toByteArray()
         }.getOrDefault(ByteArray(0))
+    }
+
+    private val LOCAL_STREAM_ID_RE = Regex("/api/media/local-stream/([vai]_\\d+)(?:$|[?#])")
+
+    /** Extracts a MediaStore item id (`v_/a_/i_<rowId>`) from a local stream URL. */
+    fun itemIdFromLocalStreamUrl(url: String): String? =
+        LOCAL_STREAM_ID_RE.find(url.trim())?.groupValues?.getOrNull(1)
+
+    /**
+     * Decodes embedded cover art for a local MediaStore audio item for the native notification.
+     * Returns null when unavailable so callers can keep the app logo fallback.
+     */
+    fun embeddedArtworkBitmap(rawItemId: String): Bitmap? {
+        val ctx = appContext ?: return null
+        val itemId = rawItemId.trim()
+        if (!isValidItemId(itemId)) return null
+        val prefix = itemId.substringBefore('_')
+        if (prefix != "a") return null
+        if (!hasMediaPermission(ctx) || !hasPermissionForPrefix(ctx, prefix)) return null
+        val uri = mediaUriForItemId(itemId) ?: return null
+        val bytes = runCatching {
+            val mmr = MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(ctx, uri)
+                mmr.embeddedPicture
+            } finally {
+                runCatching { mmr.release() }
+            }
+        }.getOrNull()
+        if (bytes == null || bytes.isEmpty()) return null
+        return runCatching {
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+            val maxDim = maxOf(decoded.width, decoded.height)
+            if (maxDim <= 1024) {
+                decoded
+            } else {
+                val scale = 1024f / maxDim.toFloat()
+                val w = (decoded.width * scale).toInt().coerceAtLeast(1)
+                val h = (decoded.height * scale).toInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(decoded, w, h, true)
+                if (scaled !== decoded) decoded.recycle()
+                scaled
+            }
+        }.getOrNull()
+    }
+
+    private fun mediaUriForItemId(itemId: String): Uri? {
+        if (!isValidItemId(itemId)) return null
+        val prefix = itemId.substringBefore('_')
+        val rawId = itemId.substringAfter('_').toLongOrNull() ?: return null
+        if (rawId < 0L) return null
+        val collection = when (prefix) {
+            "v" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            "i" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            "a" -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            else -> return null
+        }
+        return ContentUris.withAppendedId(collection, rawId)
+    }
+
+    private fun runOnMainSync(block: () -> Boolean): Boolean {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return runCatching(block).getOrDefault(false)
+        }
+        val latch = CountDownLatch(1)
+        val result = AtomicBoolean(false)
+        Handler(Looper.getMainLooper()).post {
+            result.set(runCatching(block).getOrDefault(false))
+            latch.countDown()
+        }
+        return if (latch.await(3, TimeUnit.SECONDS)) result.get() else false
+    }
+
+    /**
+     * Writes `IS_FAVORITE` back to Android MediaStore on API 30+. Falls back to the system
+     * `createFavoriteRequest` confirmation dialog when direct update is not permitted.
+     */
+    private fun ctxSetFavorite(itemId: String, favorite: Boolean): String {
+        val empty = JSONObject()
+            .put("ok", false)
+            .put("favorite", favorite)
+            .put("supported", false)
+            .put("confirmation_required", false)
+        val ctx = appContext ?: return empty.put("error", "Unavailable").toString()
+        if (!isValidItemId(itemId)) return empty.put("error", "Invalid item id").toString()
+        val prefix = itemId.substringBefore('_')
+        if (prefix != "v" && prefix != "i" && prefix != "a") {
+            return empty.put("error", "Invalid item id").toString()
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return empty.put("ok", true).toString()
+        }
+        if (!hasMediaPermission(ctx) || !hasPermissionForPrefix(ctx, prefix)) {
+            return empty.put("supported", true).put("error", "Media permission not granted").toString()
+        }
+        val uri = mediaUriForItemId(itemId) ?: return empty.put("error", "Invalid item id").toString()
+        val res = JSONObject()
+            .put("favorite", favorite)
+            .put("supported", true)
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.IS_FAVORITE, if (favorite) 1 else 0)
+        }
+        val updated = runCatching { ctx.contentResolver.update(uri, values, null, null) }
+        val updatedOk = updated.getOrNull() != null && (updated.getOrNull() ?: 0) > 0
+        if (updatedOk) {
+            return res.put("ok", true).put("confirmation_required", false).toString()
+        }
+        val launched = runOnMainSync {
+            val pi = MediaStore.createFavoriteRequest(ctx.contentResolver, listOf(uri), favorite)
+            pi.send()
+            true
+        }
+        if (launched) {
+            return res.put("ok", true).put("confirmation_required", true).toString()
+        }
+        val err = updated.exceptionOrNull()?.message ?: "Could not update favourite"
+        return res.put("ok", false).put("confirmation_required", false).put("error", err).toString()
+    }
+
+    /** Lists MediaStore items trashed by Android's "Recently deleted" (API 30+). */
+    private fun ctxListSystemTrash(): String {
+        val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        val ctx = appContext ?: return JSONObject().put("supported", false).put("items", JSONArray()).toString()
+        if (!supported) {
+            return JSONObject().put("supported", false).put("items", JSONArray()).toString()
+        }
+        if (!hasMediaPermission(ctx)) {
+            return JSONObject().put("supported", true).put("items", JSONArray()).toString()
+        }
+        val items = JSONArray()
+        val collections = listOf(
+            Triple("v", MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video"),
+            Triple("i", MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image"),
+            Triple("a", MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "audio"),
+        )
+        for ((prefix, collection, category) in collections) {
+            if (!hasPermissionForPrefix(ctx, prefix)) continue
+            runCatching {
+                val projection = mutableListOf(
+                    MediaStore.MediaColumns._ID,
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    MediaStore.MediaColumns.SIZE,
+                    MediaStore.MediaColumns.MIME_TYPE,
+                    MediaStore.MediaColumns.DATE_MODIFIED,
+                )
+                if (prefix != "i") projection.add(MediaStore.MediaColumns.DURATION)
+                val args = Bundle().apply {
+                    putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_ONLY)
+                    putString(
+                        ContentResolver.QUERY_ARG_SQL_SORT_ORDER,
+                        "${MediaStore.MediaColumns.DATE_MODIFIED} DESC",
+                    )
+                }
+                ctx.contentResolver.query(
+                    collection,
+                    projection.toTypedArray(),
+                    args,
+                    null,
+                )?.use { cursor ->
+                    val idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                    val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                    val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                    val mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                    val modCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                    val durCol = if (prefix != "i") cursor.getColumnIndex(MediaStore.MediaColumns.DURATION) else -1
+                    var seen = 0
+                    while (cursor.moveToNext() && seen < MAX_ITEMS_PER_QUERY) {
+                        seen++
+                        if (idCol < 0) continue
+                        val rawId = cursor.getLong(idCol)
+                        if (rawId < 0L) continue
+                        val itemId = "${prefix}_$rawId"
+                        val name = if (nameCol >= 0) cursor.getString(nameCol).orEmpty().ifBlank { "media_$rawId" } else "media_$rawId"
+                        val size = if (sizeCol >= 0) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
+                        val mime = if (mimeCol >= 0) cursor.getString(mimeCol).orEmpty() else ""
+                        val obj = JSONObject()
+                            .put("id", itemId)
+                            .put("name", name)
+                            .put("size", size)
+                            .put("category", category)
+                            .put("mime", mime.ifBlank {
+                                if (prefix == "v") "video/mp4" else if (prefix == "i") "image/jpeg" else "audio/mpeg"
+                            })
+                            .put("url", "/api/media/local-stream/$itemId")
+                        if (modCol >= 0 && !cursor.isNull(modCol)) {
+                            obj.put("modified", cursor.getLong(modCol).toDouble())
+                        }
+                        if (durCol >= 0 && !cursor.isNull(durCol)) {
+                            val durMs = cursor.getLong(durCol)
+                            if (durMs > 0L) obj.put("duration", durMs / 1000.0)
+                        }
+                        items.put(obj)
+                    }
+                }
+            }.onFailure { ex ->
+                Log.w(TAG, "system-trash $category: ${ex.javaClass.simpleName}: ${ex.message.orEmpty()}", ex)
+            }
+        }
+        return JSONObject().put("supported", true).put("items", items).toString()
+    }
+
+    /**
+     * Restores a system-trashed item or trashes local MediaStore items through the Android 11+
+     * `createTrashRequest` confirmation flow.
+     */
+    private fun ctxSystemTrashAction(action: String, idsJson: String): String {
+        val res = JSONObject()
+            .put("ok", false)
+            .put("supported", false)
+            .put("confirmation_required", false)
+        val ctx = appContext ?: return res.put("error", "Unavailable").toString()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return res.put("error", "Requires Android 11+").toString()
+        }
+        val trash = when (action.trim().lowercase()) {
+            "restore" -> false
+            "trash" -> true
+            else -> return res.put("error", "Unknown action").toString()
+        }
+        val ids = mutableListOf<String>()
+        runCatching {
+            val arr = JSONArray(idsJson)
+            for (i in 0 until arr.length()) {
+                arr.optString(i, "").trim().let { if (it.isNotEmpty()) ids.add(it) }
+            }
+        }
+        val uris = ids.distinct()
+            .mapNotNull { id ->
+                val prefix = id.substringBefore('_')
+                if (prefix != "v" && prefix != "i" && prefix != "a") return@mapNotNull null
+                mediaUriForItemId(id)
+            }
+            .take(100)
+        if (uris.isEmpty()) {
+            return res.put("error", "No valid media items").toString()
+        }
+        res.put("supported", true).put("count", uris.size)
+        val launched = runOnMainSync {
+            val pi: PendingIntent = MediaStore.createTrashRequest(ctx.contentResolver, uris, trash)
+            pi.send()
+            true
+        }
+        return if (launched) {
+            res.put("ok", true).put("confirmation_required", true).toString()
+        } else {
+            res.put("ok", false).put("error", "Could not open system confirmation dialog").toString()
+        }
+    }
+
+    /** Asks Android's media scanner to refresh or drop stale MediaStore rows after a file move/delete. */
+    private fun ctxNotifyPathsChanged(pathsJson: String): String {
+        val ctx = appContext ?: return JSONObject().put("ok", false).toString()
+        val paths = mutableListOf<String>()
+        runCatching {
+            val arr = JSONArray(pathsJson)
+            for (i in 0 until arr.length()) {
+                val p = arr.optString(i, "").trim()
+                if (p.startsWith("/") && p.length <= 4096) paths.add(p)
+            }
+        }
+        if (paths.isEmpty()) return JSONObject().put("ok", true).put("count", 0).toString()
+        runCatching {
+            MediaScannerConnection.scanFile(ctx, paths.distinct().take(200).toTypedArray(), null, null)
+        }.onFailure { ex ->
+            Log.w(TAG, "scanFile failed: ${ex.javaClass.simpleName}: ${ex.message.orEmpty()}", ex)
+            return JSONObject().put("ok", false).put("error", ex.message.orEmpty()).toString()
+        }
+        return JSONObject().put("ok", true).put("count", paths.size).toString()
     }
 
     private fun unavailableJson(): String =

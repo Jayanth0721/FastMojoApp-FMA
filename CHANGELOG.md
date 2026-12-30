@@ -2,6 +2,17 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.52]
+### Added
+- **Device Favourites sync (Android 11+)** - Gallery, lightbox viewer and Video Player favourites now read/write MediaStore `IS_FAVORITE`, merging device favourites into **Favourites** while keeping `localStorage` as fallback.
+- **Android Recently deleted in Trash** - Trash now lists MediaStore-trashed photos, videos and audio under **On this device** and restores them through the system confirmation dialog.
+- **Native notification cover art** - ExoPlayer notifications and MediaSession show embedded song artwork for local audio instead of the app logo.
+
+### Fixed
+- **Trash / MediaStore drift** - Deleting, restoring and permanently removing FastMojo Trash items now triggers `MediaScannerConnection.scanFile()` so Gallery apps drop stale thumbnails.
+- **Trash without All Files Access** - When raw delete is denied on Android 11+, FastMojo opens the `MediaStore.createTrashRequest()` confirmation flow instead.
+- **Native audio queue cap** - Removed the 500-track limit when forwarding the playback queue to Android ExoPlayer.
+
 ## [v0.9.51]
 ### Added
 - **File Manager folder item counts** - `FsEntry` now includes `child_count` on both Rust and Python list APIs (plus archive/NAS entries), and mobile folder rows show `N items | Size | DD/MM/YYYY`.

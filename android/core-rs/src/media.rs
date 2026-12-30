@@ -2570,6 +2570,42 @@ pub struct LocalMediaHook {
     pub request_permission: Arc<dyn Fn() + Send + Sync>,
     pub list_sidecars: Arc<dyn Fn(&str) -> String + Send + Sync>,
     pub get_thumb: Arc<dyn Fn(&str) -> Vec<u8> + Send + Sync>,
+    pub set_favorite: Arc<dyn Fn(&str, bool) -> String + Send + Sync>,
+    pub system_trash_list: Arc<dyn Fn() -> String + Send + Sync>,
+    pub system_trash_action: Arc<dyn Fn(&str, &str) -> String + Send + Sync>,
+    pub notify_paths: Arc<dyn Fn(&str) -> String + Send + Sync>,
+}
+
+/// Asks the platform media scanner (if any) to refresh MediaStore rows for changed paths.
+pub(crate) fn notify_local_media_scanner(state: &crate::system::AppState, paths: &[String]) {
+    if paths.is_empty() {
+        return;
+    }
+    let hook = state
+        .inner
+        .local_media_hook
+        .read()
+        .ok()
+        .and_then(|g| g.clone());
+    let Some(hook) = hook else {
+        return;
+    };
+    let cleaned: Vec<&str> = paths
+        .iter()
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .collect();
+    if cleaned.is_empty() {
+        return;
+    }
+    if let Ok(payload) = serde_json::to_string(&cleaned) {
+        let _ = (hook.notify_paths)(&payload);
+    }
+}
+
+fn is_mediastore_item_id(id: &str) -> bool {
+    is_valid_local_item_id(id)
+        && (id.starts_with("v_") || id.starts_with("a_") || id.starts_with("i_"))
 }
 
 fn is_valid_local_folder_id(id: &str) -> bool {
@@ -2997,6 +3033,7 @@ pub async fn list_local_folder_items(
         return Json(json!({
             "folder_id": folder_id,
             "folder_name": folder_name,
+            "favorite_supported": false,
             "items": items,
         }))
         .into_response();
@@ -3009,6 +3046,7 @@ pub async fn list_local_folder_items(
         return Json(json!({
             "folder_id": folder_id,
             "folder_name": "",
+            "favorite_supported": false,
             "items": []
         }))
         .into_response();
@@ -3045,6 +3083,137 @@ pub async fn request_local_media_permission(State(state): State<AppState>) -> Re
     };
     (hook.request_permission)();
     Json(json!({ "supported": true, "requested": true })).into_response()
+}
+
+/// Persists a MediaStore favourite flag for one local item (`POST /api/media/local-favorite`).
+pub async fn set_local_favorite(
+    State(state): State<AppState>,
+    Json(payload): Json<Value>,
+) -> Response {
+    let item_id = payload
+        .get("item_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let favorite = payload
+        .get("favorite")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !is_mediastore_item_id(&item_id) {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid media item id");
+    }
+    let hook = state
+        .inner
+        .local_media_hook
+        .read()
+        .ok()
+        .and_then(|g| g.clone());
+    let Some(hook) = hook else {
+        return Json(json!({
+            "ok": true,
+            "favorite": favorite,
+            "supported": false,
+            "confirmation_required": false,
+        }))
+        .into_response();
+    };
+    let raw = tokio::task::spawn_blocking(move || (hook.set_favorite)(&item_id, favorite))
+        .await
+        .unwrap_or_default();
+    match serde_json::from_str::<Value>(&raw) {
+        Ok(val) => Json(val).into_response(),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Favourite update failed"),
+    }
+}
+
+/// Lists Android "Recently deleted" MediaStore items (`GET /api/media/system-trash`).
+pub async fn list_system_trash(State(state): State<AppState>) -> Response {
+    let hook = state
+        .inner
+        .local_media_hook
+        .read()
+        .ok()
+        .and_then(|g| g.clone());
+    let Some(hook) = hook else {
+        return Json(json!({ "supported": false, "items": [] })).into_response();
+    };
+    let raw = tokio::task::spawn_blocking(move || (hook.system_trash_list)())
+        .await
+        .unwrap_or_default();
+    match serde_json::from_str::<Value>(&raw) {
+        Ok(val) => Json(val).into_response(),
+        Err(_) => Json(json!({ "supported": true, "items": [] })).into_response(),
+    }
+}
+
+async fn run_local_trash_action(state: &AppState, action: &str, ids: Vec<String>) -> Response {
+    let hook = state
+        .inner
+        .local_media_hook
+        .read()
+        .ok()
+        .and_then(|g| g.clone());
+    let Some(hook) = hook else {
+        return Json(json!({
+            "ok": false,
+            "supported": false,
+            "confirmation_required": false,
+            "error": "Device Trash is only available on Android",
+        }))
+        .into_response();
+    };
+    let action = action.to_string();
+    let ids_json = serde_json::to_string(&ids).unwrap_or_else(|_| "[]".to_string());
+    let raw = tokio::task::spawn_blocking(move || (hook.system_trash_action)(&action, &ids_json))
+        .await
+        .unwrap_or_default();
+    match serde_json::from_str::<Value>(&raw) {
+        Ok(val) => Json(val).into_response(),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Trash request failed"),
+    }
+}
+
+/// Restores one Android system-trashed item (`POST /api/media/system-trash/restore`).
+pub async fn restore_system_trash(
+    State(state): State<AppState>,
+    Json(payload): Json<Value>,
+) -> Response {
+    let item_id = payload
+        .get("item_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !is_mediastore_item_id(&item_id) {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid media item id");
+    }
+    run_local_trash_action(&state, "restore", vec![item_id]).await
+}
+
+/// Trashes local MediaStore items via Android's MediaStore request (`POST /api/media/local-trash`).
+pub async fn trash_local_media(
+    State(state): State<AppState>,
+    Json(payload): Json<Value>,
+) -> Response {
+    let ids: Vec<String> = payload
+        .get("item_ids")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| is_mediastore_item_id(s))
+                .collect()
+        })
+        .unwrap_or_default();
+    if ids.is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "No valid media items selected");
+    }
+    if ids.len() > 100 {
+        return json_error(StatusCode::BAD_REQUEST, "Too many media items");
+    }
+    run_local_trash_action(&state, "trash", ids).await
 }
 
 /// Returns metadata for one indexed local media item (`GET /api/media/local-item/{item_id}`).

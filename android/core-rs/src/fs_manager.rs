@@ -885,6 +885,7 @@ pub fn delete_paths_sync(
         push_journal(op);
         let changed: Vec<String> = targets.iter().map(|p| p.to_string_lossy().to_string()).collect();
         crate::fs_index::notify_paths_changed(&changed);
+        crate::media::notify_local_media_scanner(state, &changed);
         Ok(with_journal(json!({
             "success": true,
             "count": count,
@@ -897,6 +898,7 @@ pub fn delete_paths_sync(
         }
         let changed: Vec<String> = targets.iter().map(|p| p.to_string_lossy().to_string()).collect();
         crate::fs_index::notify_paths_changed(&changed);
+        crate::media::notify_local_media_scanner(state, &changed);
         Ok(with_journal(json!({
             "success": true,
             "count": targets.len(),
@@ -1875,7 +1877,12 @@ fn restore_trash_one_sync(state: &AppState, stored_raw: &str) -> Result<Value, (
         stored: stored.to_string_lossy().to_string(),
     };
     restore_trash(&[ti])?;
-    Ok(json!({ "ok": true, "restored_to": target.to_string_lossy().to_string() }))
+    let restored_path = target.to_string_lossy().to_string();
+    crate::media::notify_local_media_scanner(
+        state,
+        &[restored_path.clone(), stored_raw.to_string()],
+    );
+    Ok(json!({ "ok": true, "restored_to": restored_path }))
 }
 
 fn delete_trash_items_sync(state: &AppState, payload: &Value) -> Result<Value, (StatusCode, String)> {
@@ -1893,6 +1900,7 @@ fn delete_trash_items_sync(state: &AppState, payload: &Value) -> Result<Value, (
                 .collect()
         })
         .unwrap_or_default();
+    let mut removed_paths: Vec<String> = Vec::new();
     for raw in items {
         let p = PathBuf::from(&raw);
         let Ok(canon_p) = p.canonicalize() else { continue };
@@ -1907,14 +1915,17 @@ fn delete_trash_items_sync(state: &AppState, payload: &Value) -> Result<Value, (
         };
         if res.is_ok() {
             removed += 1;
+            removed_paths.push(canon_p.to_string_lossy().to_string());
         }
     }
+    crate::media::notify_local_media_scanner(state, &removed_paths);
     Ok(json!({ "ok": true, "removed": removed }))
 }
 
 fn empty_trash_sync(state: &AppState) -> Result<Value, (StatusCode, String)> {
     let dir = trash_dir(state)?;
     let mut removed: u64 = 0;
+    let mut removed_paths: Vec<String> = Vec::new();
     if let Ok(rd) = fs::read_dir(&dir) {
         for ent in rd.flatten() {
             let p = ent.path();
@@ -1925,9 +1936,11 @@ fn empty_trash_sync(state: &AppState) -> Result<Value, (StatusCode, String)> {
             };
             if res.is_ok() {
                 removed += 1;
+                removed_paths.push(p.to_string_lossy().to_string());
             }
         }
     }
+    crate::media::notify_local_media_scanner(state, &removed_paths);
     Ok(json!({ "ok": true, "removed": removed }))
 }
 

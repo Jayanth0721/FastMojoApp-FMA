@@ -18,6 +18,7 @@ from backend.services.media import (
     list_local_media_folder_items,
     list_local_media_folders,
     list_media_files,
+    list_system_trash_media,
     probe_audio_tracks,
     probe_local_audio_tracks,
     probe_local_subtitle_tracks,
@@ -25,8 +26,10 @@ from backend.services.media import (
     register_direct_local_file,
     rename_media_file,
     save_uploaded_media,
+    set_local_media_favorite,
     stream_local_audio_only,
     stream_local_media_item,
+    system_trash_action,
     trim_media_clip,
 )
 from backend.services.party import (
@@ -123,6 +126,39 @@ def api_list_local_folder_items(folder_id: str, request: Request) -> dict[str, A
     if _is_remote_locked(request):
         raise HTTPException(status_code=403, detail="Local folders are only accessible on this device.")
     return list_local_media_folder_items(folder_id)
+
+
+@router.post("/api/media/local-favorite")
+def api_set_local_favorite(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    if _is_remote_locked(request):
+        raise HTTPException(status_code=403, detail="Local media is only accessible on this device.")
+    return set_local_media_favorite(
+        str(payload.get("item_id", "")),
+        bool(payload.get("favorite", False)),
+    )
+
+
+@router.post("/api/media/local-trash")
+def api_trash_local_media(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    if _is_remote_locked(request):
+        raise HTTPException(status_code=403, detail="Local media is only accessible on this device.")
+    raw_ids = payload.get("item_ids") or []
+    item_ids = [str(i) for i in raw_ids] if isinstance(raw_ids, list) else []
+    return system_trash_action("trash", item_ids)
+
+
+@router.get("/api/media/system-trash")
+def api_list_system_trash(request: Request) -> dict[str, Any]:
+    if _is_remote_locked(request):
+        raise HTTPException(status_code=403, detail="Local media is only accessible on this device.")
+    return list_system_trash_media()
+
+
+@router.post("/api/media/system-trash/restore")
+def api_restore_system_trash(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    if _is_remote_locked(request):
+        raise HTTPException(status_code=403, detail="Local media is only accessible on this device.")
+    return system_trash_action("restore", [str(payload.get("item_id", ""))])
 
 
 @router.get("/api/media/local-item/{item_id}")

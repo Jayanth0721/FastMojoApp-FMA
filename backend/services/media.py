@@ -1198,6 +1198,7 @@ def list_local_media_folder_items(folder_id: str) -> dict[str, Any]:
             "category": category,
             "mime": mime,
             "modified": st.st_mtime,
+            "favorite": False,
             "url": f"/api/media/local-stream/{item_id}",
         })
     with _LOCAL_INDEX_LOCK:
@@ -1207,7 +1208,40 @@ def list_local_media_folder_items(folder_id: str) -> dict[str, Any]:
     return {
         "folder_id": folder_id,
         "folder_name": folder_path.name or str(folder_path),
+        "favorite_supported": False,
         "items": items,
+    }
+
+
+def set_local_media_favorite(item_id: str, favorite: bool) -> dict[str, Any]:
+    """Desktop parity stub: local favourites stay in browser localStorage."""
+    if not re.match(r"^(?:[vai]_\d+|f_[0-9a-f]{16})$", item_id or ""):
+        raise HTTPException(status_code=400, detail="Invalid media item id")
+    return {
+        "ok": True,
+        "favorite": bool(favorite),
+        "supported": False,
+        "confirmation_required": False,
+    }
+
+
+def list_system_trash_media() -> dict[str, Any]:
+    """Device system Trash is Android-only; desktop returns an empty list."""
+    return {"supported": False, "items": []}
+
+
+def system_trash_action(action: str, item_ids: list[str]) -> dict[str, Any]:
+    """Desktop parity stub for Android MediaStore trash confirmation actions."""
+    if action not in ("restore", "trash"):
+        raise HTTPException(status_code=400, detail="Unknown trash action")
+    valid = [i for i in item_ids if isinstance(i, str) and re.match(r"^[vai]_\d+$", i.strip())]
+    if not valid:
+        raise HTTPException(status_code=400, detail="No valid media items")
+    return {
+        "ok": False,
+        "supported": False,
+        "confirmation_required": False,
+        "error": "Device Trash is only available on Android",
     }
 
 
@@ -1265,6 +1299,7 @@ def register_direct_local_file(raw_path: str) -> dict[str, Any] | None:
         "category": category,
         "mime": mime,
         "modified": st.st_mtime,
+        "favorite": False,
         "url": f"/api/media/local-stream/{item_id}",
     }
 
@@ -1289,6 +1324,7 @@ def get_local_media_item(item_id: str) -> dict[str, Any]:
         "category": category,
         "mime": media_type,
         "modified": st.st_mtime,
+        "favorite": False,
         "url": f"/api/media/local-stream/{item_id}",
     }
 

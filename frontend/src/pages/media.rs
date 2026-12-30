@@ -16,6 +16,111 @@ use super::media_helpers::*;
 
 const DEFAULT_MUSIC_COVER: Asset = asset!("/assets/music_cover_default.svg");
 
+/// True for Android MediaStore-backed local item ids (`v_`, `a_`, `i_` + row id).
+fn is_mediastore_media_id(id: &str) -> bool {
+    let Some((prefix, rest)) = id.split_once('_') else {
+        return false;
+    };
+    matches!(prefix, "v" | "a" | "i")
+        && !rest.is_empty()
+        && rest.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn persist_gallery_favorites(favs: &[String]) {
+    if let Ok(json_s) = serde_json::to_string(favs) {
+        let _ = document::eval(&format!(
+            "try {{ localStorage.setItem('fma_gallery_favs', {}); }} catch (_) {{}}",
+            serde_json::to_string(&json_s).unwrap_or_else(|_| "\"[]\"".to_string())
+        ));
+    }
+}
+
+/// Merges Android MediaStore `IS_FAVORITE` flags into the localStorage-backed favourites list.
+fn merge_media_store_favorites(
+    gallery_favorites: &mut Signal<Vec<String>>,
+    items: &[LocalFolderItem],
+    favorite_supported: bool,
+) {
+    if !favorite_supported || items.is_empty() {
+        return;
+    }
+    let mut changed = false;
+    {
+        let mut favs = gallery_favorites.write();
+        for it in items {
+            if !is_mediastore_media_id(&it.id) {
+                continue;
+            }
+            if it.favorite {
+                if !favs.contains(&it.id) {
+                    favs.push(it.id.clone());
+                    changed = true;
+                }
+            } else if let Some(pos) = favs.iter().position(|x| x == &it.id) {
+                favs.remove(pos);
+                changed = true;
+            }
+        }
+        if changed {
+            persist_gallery_favorites(&favs);
+        }
+    }
+}
+
+/// Pushes favourite toggles for MediaStore-backed items to Android (`IS_FAVORITE`).
+fn sync_favorites_to_device(api: &ApiClient, ids: &[String], favorite: bool) {
+    let targets: Vec<String> = ids
+        .iter()
+        .filter(|id| is_mediastore_media_id(id))
+        .cloned()
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let api = api.clone();
+    spawn(async move {
+        for id in targets {
+            let _ = api.set_local_favorite(&id, favorite).await;
+        }
+    });
+}
+
+/// Best-effort MediaStore trash request fallback when raw filesystem delete is denied.
+async fn fallback_trash_local_media(
+    api: &ApiClient,
+    ids: &[String],
+) -> Result<bool, String> {
+    let targets: Vec<String> = ids
+        .iter()
+        .filter(|id| is_mediastore_media_id(id))
+        .cloned()
+        .collect();
+    if targets.is_empty() {
+        return Err("File path unavailable - delete from File Manager to move to Trash.".to_string());
+    }
+    let res = api.trash_local_media(&targets).await?;
+    if res.ok {
+        Ok(res.confirmation_required)
+    } else {
+        Err(res
+            .error
+            .unwrap_or_else(|| "Could not move to Trash".to_string()))
+    }
+}
+
+fn mediastore_id_for_name(
+    name: &str,
+    all_files: &[LocalFolderItem],
+    folder_items: &[LocalFolderItem],
+) -> Option<String> {
+    all_files
+        .iter()
+        .chain(folder_items.iter())
+        .find(|it| it.name == name)
+        .map(|it| it.id.clone())
+        .filter(|id| is_mediastore_media_id(id))
+}
+
 fn stop_active_streaming_session(
     api: &ApiClient,
     filename: &str,
@@ -442,6 +547,8 @@ pub fn Media() -> Element {
                         local_folders_error.set(None);
                         if let Some((fid, _)) = local_active_folder.peek().clone() {
                             if let Ok(items) = api.list_local_folder_items(&fid).await {
+                                let mut fav_sig = gallery_favorites;
+                                merge_media_store_favorites(&mut fav_sig, &items.items, items.favorite_supported);
                                 local_folder_items.set(items.items);
                             }
                         }
@@ -533,10 +640,18 @@ pub fn Media() -> Element {
                             local_folders.set(res.folders);
                             local_folders_loading.set(false);
                             let mut all_items: Vec<LocalFolderItem> = Vec::new();
+                            let mut fav_supported = false;
                             for fid in folder_ids {
                                 if let Ok(resp) = api_c.list_local_folder_items(&fid).await {
+                                    if resp.favorite_supported {
+                                        fav_supported = true;
+                                    }
                                     all_items.extend(resp.items);
                                 }
+                            }
+                            if fav_supported {
+                                let mut fav_sig = gallery_favorites;
+                                merge_media_store_favorites(&mut fav_sig, &all_items, true);
                             }
                             lf_all_files.set(all_items);
                         }
@@ -752,10 +867,18 @@ pub fn Media() -> Element {
                                             local_folders.set(res.folders);
                                             local_folders_loading.set(false);
                                             let mut all_items: Vec<LocalFolderItem> = Vec::new();
+                                            let mut fav_supported = false;
                                             for fid in folder_ids {
                                                 if let Ok(resp) = api.list_local_folder_items(&fid).await {
+                                                    if resp.favorite_supported {
+                                                        fav_supported = true;
+                                                    }
                                                     all_items.extend(resp.items);
                                                 }
+                                            }
+                                            if fav_supported {
+                                                let mut fav_sig = gallery_favorites;
+                                                merge_media_store_favorites(&mut fav_sig, &all_items, true);
                                             }
                                             lf_all_files.set(all_items);
                                         }
@@ -1495,12 +1618,64 @@ pub fn Media() -> Element {
                                             .and_then(|it| it.path.clone())
                                             .filter(|p| !p.trim().is_empty())
                                     });
+                                let local_id = active_player_item
+                                    .read()
+                                    .as_ref()
+                                    .and_then(|cur| extract_local_stream_id(&cur.url))
+                                    .or_else(|| {
+                                        mediastore_id_for_name(
+                                            &target_name,
+                                            &lf_all_files.read(),
+                                            &local_folder_items.read(),
+                                        )
+                                    });
                                 if let Some(path) = local_path {
                                     let api = api.clone();
                                     let entries_snap = all_entries.clone();
+                                    let del_id = local_id.clone();
                                     spawn(async move {
-                                        match api.fs_delete(&[path], true).await {
-                                            Ok(_) => {
+                                        let outcome = match api.fs_delete(&[path], true).await {
+                                            Ok(_) => Ok(false),
+                                            Err(err) => match del_id.clone() {
+                                                Some(id) => {
+                                                    fallback_trash_local_media(&api, &[id])
+                                                        .await
+                                                        .map_err(|_| err)
+                                                }
+                                                None => Err(err),
+                                            },
+                                        };
+                                        match outcome {
+                                            Ok(needs_confirm) => {
+                                                if needs_confirm {
+                                                    toast.info("Confirm the move to Trash in the system dialog");
+                                                }
+                                                local_library.write().retain(|it| it.name != target_name);
+                                                lf_all_files.write().retain(|it| it.name != target_name);
+                                                local_folder_items.write().retain(|it| it.name != target_name);
+                                                if let Some(next_name) = next_candidate {
+                                                    if let Some(target) = entries_snap.iter().find(|e| e.name == next_name) {
+                                                        active_player_item.set(Some(play_item_from_display(target)));
+                                                    } else {
+                                                        active_player_item.set(None);
+                                                    }
+                                                } else {
+                                                    active_player_item.set(None);
+                                                }
+                                            }
+                                            Err(err) => toast.error(format!("Could not move to Trash: {err}")),
+                                        }
+                                    });
+                                } else if local_id.is_some() {
+                                    let api = api.clone();
+                                    let entries_snap = all_entries.clone();
+                                    let ids = vec![local_id.clone().unwrap_or_default()];
+                                    spawn(async move {
+                                        match fallback_trash_local_media(&api, &ids).await {
+                                            Ok(needs_confirm) => {
+                                                if needs_confirm {
+                                                    toast.info("Confirm the move to Trash in the system dialog");
+                                                }
                                                 local_library.write().retain(|it| it.name != target_name);
                                                 lf_all_files.write().retain(|it| it.name != target_name);
                                                 local_folder_items.write().retain(|it| it.name != target_name);
@@ -1722,10 +1897,30 @@ pub fn Media() -> Element {
                                         gv_delete_confirm.set(None);
                                         let api_del = api_del.clone();
                                         let del_id = del_id.clone();
-                                        if let Some(path) = del_path.clone().filter(|p| !p.trim().is_empty()) {
+                                        let path_opt = del_path.clone().filter(|p| !p.trim().is_empty());
+                                        if path_opt.is_some() || is_mediastore_media_id(&del_id) {
                                             spawn(async move {
-                                                match api_del.fs_delete(&[path], true).await {
-                                                    Ok(_) => {
+                                                let outcome = if let Some(path) = path_opt {
+                                                    match api_del.fs_delete(&[path], true).await {
+                                                        Ok(_) => Ok(false),
+                                                        Err(err) => {
+                                                            if is_mediastore_media_id(&del_id) {
+                                                                fallback_trash_local_media(&api_del, &[del_id.clone()])
+                                                                    .await
+                                                                    .map_err(|_| err)
+                                                            } else {
+                                                                Err(err)
+                                                            }
+                                                        }
+                                                    }
+                                                } else {
+                                                    fallback_trash_local_media(&api_del, &[del_id.clone()]).await
+                                                };
+                                                match outcome {
+                                                    Ok(needs_confirm) => {
+                                                        if needs_confirm {
+                                                            toast.info("Confirm the move to Trash in the system dialog");
+                                                        }
                                                         let mut list = gallery_viewer_items.write();
                                                         if let Some(pos) = list.iter().position(|x| x.id == del_id) {
                                                             list.remove(pos);
@@ -1742,7 +1937,7 @@ pub fn Media() -> Element {
                                                 }
                                             });
                                         } else {
-                                            toast.error("File path unavailable — delete from File Manager to move to Trash.");
+                                            toast.error("File path unavailable - delete from File Manager to move to Trash.");
                                         }
                                     }
                                 },
@@ -1792,12 +1987,37 @@ pub fn Media() -> Element {
                                                 .find(|it| it.name == target_n)
                                                 .and_then(|it| it.path.clone())
                                                 .filter(|p| !p.trim().is_empty());
-                                            if let Some(path) = local_path {
+                                            let local_id = mediastore_id_for_name(
+                                                &target_n,
+                                                &lf_all_files.read(),
+                                                &local_folder_items.read(),
+                                            );
+                                            if local_path.is_some() || local_id.is_some() {
                                                 let api = api.clone();
                                                 let t = target_n.clone();
                                                 spawn(async move {
-                                                    match api.fs_delete(&[path], true).await {
-                                                        Ok(_) => {
+                                                    let outcome = if let Some(path) = local_path {
+                                                        match api.fs_delete(&[path], true).await {
+                                                            Ok(_) => Ok(false),
+                                                            Err(err) => match local_id.clone() {
+                                                                Some(id) => {
+                                                                    fallback_trash_local_media(&api, &[id])
+                                                                        .await
+                                                                        .map_err(|_| err)
+                                                                }
+                                                                None => Err(err),
+                                                            },
+                                                        }
+                                                    } else if let Some(id) = local_id.clone() {
+                                                        fallback_trash_local_media(&api, &[id]).await
+                                                    } else {
+                                                        Err("File path unavailable - delete from File Manager to move to Trash.".to_string())
+                                                    };
+                                                    match outcome {
+                                                        Ok(needs_confirm) => {
+                                                            if needs_confirm {
+                                                                toast.info("Confirm the move to Trash in the system dialog");
+                                                            }
                                                             local_library.write().retain(|it| it.name != t);
                                                             lf_all_files.write().retain(|it| it.name != t);
                                                             local_folder_items.write().retain(|it| it.name != t);
@@ -2250,6 +2470,8 @@ pub fn Media() -> Element {
                                                                 if granted {
                                                                     if let Some((fid, _)) = local_active_folder.peek().clone() {
                                                                         if let Ok(res) = api.list_local_folder_items(&fid).await {
+                                                                            let mut fav_sig = gallery_favorites;
+                                                                            merge_media_store_favorites(&mut fav_sig, &res.items, res.favorite_supported);
                                                                             local_folder_items.set(res.items);
                                                                         }
                                                                     }
@@ -2485,7 +2707,11 @@ pub fn Media() -> Element {
                                                                     let api = api_open.clone();
                                                                     spawn(async move {
                                                                         match api.list_local_folder_items(&fid_c).await {
-                                                                            Ok(res) => local_folder_items.set(res.items),
+                                                                            Ok(res) => {
+                                                                                let mut fav_sig = gallery_favorites;
+                                                                                merge_media_store_favorites(&mut fav_sig, &res.items, res.favorite_supported);
+                                                                                local_folder_items.set(res.items);
+                                                                            }
                                                                             Err(e) => {
                                                                                 local_folder_items.set(Vec::new());
                                                                                 toast.error(e);
@@ -3219,6 +3445,7 @@ pub fn Media() -> Element {
                                             let sel = lf_selected.read();
                                             !sel.is_empty() && sel.iter().all(|id| favs.contains(id))
                                         };
+                                        let api_fav_multi = api.clone();
                                         rsx! {
                                             div { class: "trash-float-wrap media-sel-float-wrap",
                                                 if lf_sel_more_open() {
@@ -3379,25 +3606,28 @@ pub fn Media() -> Element {
                                                         onclick: move |_| {
                                                             lf_sel_more_open.set(false);
                                                             let sel_ids = lf_selected.read().clone();
-                                                            let mut favs = gallery_favorites.write();
-                                                            let remove_all = !sel_ids.is_empty() && sel_ids.iter().all(|id| favs.contains(id));
-                                                            if remove_all {
-                                                                favs.retain(|id| !sel_ids.contains(id));
-                                                                toast.info(format!("Removed {} item(s) from Favourites", sel_ids.len()));
-                                                            } else {
-                                                                for id in &sel_ids {
-                                                                    if !favs.contains(id) {
-                                                                        favs.push(id.clone());
+                                                            let now_fav = {
+                                                                let mut favs = gallery_favorites.write();
+                                                                let remove_all = !sel_ids.is_empty() && sel_ids.iter().all(|id| favs.contains(id));
+                                                                if remove_all {
+                                                                    favs.retain(|id| !sel_ids.contains(id));
+                                                                } else {
+                                                                    for id in &sel_ids {
+                                                                        if !favs.contains(id) {
+                                                                            favs.push(id.clone());
+                                                                        }
                                                                     }
                                                                 }
+                                                                persist_gallery_favorites(&favs);
+                                                                !remove_all
+                                                            };
+                                                            if now_fav {
                                                                 toast.success(format!("Added {} item(s) to Favourites", sel_ids.len()));
+                                                            } else {
+                                                                toast.info(format!("Removed {} item(s) from Favourites", sel_ids.len()));
                                                             }
-                                                            if let Ok(json_s) = serde_json::to_string(&*favs) {
-                                                                let _ = document::eval(&format!(
-                                                                    "try {{ localStorage.setItem('fma_gallery_favs', {}); }} catch (_) {{}}",
-                                                                    serde_json::to_string(&json_s).unwrap_or_else(|_| "\"[]\"".to_string())
-                                                                ));
-                                                            }
+                                                            let sel_ids_vec: Vec<String> = sel_ids.iter().cloned().collect();
+                                                            sync_favorites_to_device(&api_fav_multi, &sel_ids_vec, now_fav);
                                                         },
                                                         svg {
                                                             width: "19",
@@ -3626,14 +3856,38 @@ pub fn Media() -> Element {
                                                                     uniq_paths.push(p);
                                                                 }
                                                             }
-                                                            if uniq_paths.is_empty() {
-                                                                toast.error("File paths unavailable — delete from File Manager.");
+                                                            let fallback_ids: Vec<String> = sel_ids
+                                                                .iter()
+                                                                .filter(|id| is_mediastore_media_id(id))
+                                                                .cloned()
+                                                                .collect();
+                                                            if uniq_paths.is_empty() && fallback_ids.is_empty() {
+                                                                toast.error("File paths unavailable - delete from File Manager.");
                                                                 return;
                                                             }
                                                             let api_del = api_del.clone();
                                                             spawn(async move {
-                                                                match api_del.fs_delete(&uniq_paths, true).await {
-                                                                    Ok(_) => {
+                                                                let outcome = if !uniq_paths.is_empty() {
+                                                                    match api_del.fs_delete(&uniq_paths, true).await {
+                                                                        Ok(_) => Ok(false),
+                                                                        Err(err) => {
+                                                                            if fallback_ids.is_empty() {
+                                                                                Err(err)
+                                                                            } else {
+                                                                                fallback_trash_local_media(&api_del, &fallback_ids)
+                                                                                    .await
+                                                                                    .map_err(|_| err)
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                } else {
+                                                                    fallback_trash_local_media(&api_del, &fallback_ids).await
+                                                                };
+                                                                match outcome {
+                                                                    Ok(needs_confirm) => {
+                                                                        if needs_confirm {
+                                                                            toast.info("Confirm the move to Trash in the system dialog");
+                                                                        }
                                                                         lf_all_files.write().retain(|it| !sel_ids.contains(&it.id));
                                                                         local_folder_items.write().retain(|it| !sel_ids.contains(&it.id));
                                                                         lf_selected.write().clear();
@@ -3684,6 +3938,7 @@ pub fn Media() -> Element {
                                             let cur_info_mime = cur.mime.clone();
                                             let cur_info_path = cur.path.clone();
                                             let api_open_gv = api.clone();
+                                            let api_fav_gv = api.clone();
                                             rsx! {
                                                 div {
                                                     class: if gallery_chrome_visible() { "gv-overlay" } else { "gv-overlay is-immersive" },
@@ -3909,18 +4164,19 @@ pub fn Media() -> Element {
                                                                 r#type: "button",
                                                                 aria_label: "Favorite",
                                                                 onclick: move |_| {
-                                                                    let mut favs = gallery_favorites.write();
-                                                                    if let Some(pos) = favs.iter().position(|x| x == &cur_id_fav) {
-                                                                        favs.remove(pos);
-                                                                    } else {
-                                                                        favs.push(cur_id_fav.clone());
-                                                                    }
-                                                                    if let Ok(json_s) = serde_json::to_string(&*favs) {
-                                                                        let _ = document::eval(&format!(
-                                                                            "try {{ localStorage.setItem('fma_gallery_favs', {}); }} catch (_) {{}}",
-                                                                            serde_json::to_string(&json_s).unwrap_or_else(|_| "\"[]\"".to_string())
-                                                                        ));
-                                                                    }
+                                                                    let now_fav = {
+                                                                        let mut favs = gallery_favorites.write();
+                                                                        let next = if let Some(pos) = favs.iter().position(|x| x == &cur_id_fav) {
+                                                                            favs.remove(pos);
+                                                                            false
+                                                                        } else {
+                                                                            favs.push(cur_id_fav.clone());
+                                                                            true
+                                                                        };
+                                                                        persist_gallery_favorites(&favs);
+                                                                        next
+                                                                    };
+                                                                    sync_favorites_to_device(&api_fav_gv, &[cur_id_fav.clone()], now_fav);
                                                                 },
                                                                 svg {
                                                                     view_box: "0 0 24 24",
@@ -4275,10 +4531,18 @@ pub fn Media() -> Element {
                                                                     lf_all_files_loading.set(true);
                                                                     spawn(async move {
                                                                         let mut merged: Vec<LocalFolderItem> = Vec::new();
+                                                                        let mut fav_supported = false;
                                                                         for fid in fids {
                                                                             if let Ok(res) = api_f.list_local_folder_items(&fid).await {
+                                                                                if res.favorite_supported {
+                                                                                    fav_supported = true;
+                                                                                }
                                                                                 merged.extend(res.items);
                                                                             }
+                                                                        }
+                                                                        if fav_supported {
+                                                                            let mut fav_sig = gallery_favorites;
+                                                                            merge_media_store_favorites(&mut fav_sig, &merged, true);
                                                                         }
                                                                         lf_all_files.set(merged);
                                                                         lf_all_files_loading.set(false);
@@ -7196,6 +7460,7 @@ fn MediaPlayerModal(
                                 aria_pressed: vid_fav(),
                                 onclick: {
                                     let fk = fav_key_init.clone();
+                                    let api_fav = api.clone();
                                     move |_| {
                                         let next = !vid_fav();
                                         vid_fav.set(next);
@@ -7210,6 +7475,7 @@ fn MediaPlayerModal(
                                                 localStorage.setItem('fma_gallery_favs', JSON.stringify(l)); \
                                             }} catch (_) {{}}"
                                         ));
+                                        sync_favorites_to_device(&api_fav, &[fk.clone()], next);
                                     }
                                 },
                                 svg {

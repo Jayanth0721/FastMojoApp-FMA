@@ -2124,6 +2124,79 @@ impl ApiClient {
         }
     }
 
+    pub async fn set_local_favorite(
+        &self,
+        item_id: &str,
+        favorite: bool,
+    ) -> Result<LocalMediaActionResult, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/media/local-favorite"))
+            .json(&serde_json::json!({ "item_id": item_id, "favorite": favorite }))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn list_system_trash(&self) -> Result<SystemTrashResponse, String> {
+        let resp = self
+            .client
+            .get(self.url("/api/media/system-trash"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn restore_system_trash(
+        &self,
+        item_id: &str,
+    ) -> Result<LocalMediaActionResult, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/media/system-trash/restore"))
+            .json(&serde_json::json!({ "item_id": item_id }))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn trash_local_media(
+        &self,
+        item_ids: &[String],
+    ) -> Result<LocalMediaActionResult, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/media/local-trash"))
+            .json(&serde_json::json!({ "item_ids": item_ids }))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
     pub async fn get_local_media_item(&self, item_id: &str) -> Result<LocalFolderItem, String> {
         let url = self.url(&format!(
             "/api/media/local-item/{}",

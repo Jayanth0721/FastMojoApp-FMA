@@ -2,11 +2,34 @@ use std::collections::HashSet;
 
 use dioxus::prelude::*;
 
-use crate::api::types::FsTrashItem;
-use crate::api::use_api_client;
+use crate::api::types::{FsTrashItem, SystemTrashItem};
+use crate::api::{use_api_client, ApiClient};
 use crate::app::Route;
 use crate::components::icons::{Icon, IconKind};
 use crate::components::toast::use_toast;
+
+async fn reload_trash_lists(
+    api: &ApiClient,
+    mut items: Signal<Vec<FsTrashItem>>,
+    mut total_bytes: Signal<u64>,
+    mut system_items: Signal<Vec<SystemTrashItem>>,
+    mut system_supported: Signal<bool>,
+) {
+    if let Ok(resp) = api.fs_trash_list().await {
+        total_bytes.set(resp.total_bytes);
+        items.set(resp.items);
+    }
+    match api.list_system_trash().await {
+        Ok(sys) => {
+            system_supported.set(sys.supported);
+            system_items.set(sys.items);
+        }
+        Err(_) => {
+            system_supported.set(false);
+            system_items.set(Vec::new());
+        }
+    }
+}
 
 fn fmt_bytes(bytes: u64) -> String {
     if bytes == 0 {
@@ -70,6 +93,8 @@ pub fn Trash() -> Element {
 
     let mut items = use_signal(Vec::<FsTrashItem>::new);
     let mut total_bytes = use_signal(|| 0u64);
+    let mut system_items = use_signal(Vec::<SystemTrashItem>::new);
+    let system_supported = use_signal(|| false);
     let mut loading = use_signal(|| true);
     let mut busy = use_signal(|| false);
     let mut select_mode = use_signal(|| false);
@@ -88,7 +113,7 @@ pub fn Trash() -> Element {
                 function clear(){ if (timer) { clearTimeout(timer); timer = null; } activeTile = null; }
                 document.addEventListener('pointerdown', function(e){
                     if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
-                    var tile = e.target && e.target.closest ? e.target.closest('.trash-tile') : null;
+                    var tile = e.target && e.target.closest ? e.target.closest('.trash-tile:not(.trash-tile-system)') : null;
                     if (!tile) return;
                     clear();
                     activeTile = tile;
@@ -120,10 +145,7 @@ pub fn Trash() -> Element {
         let api = api_init.clone();
         spawn(async move {
             loading.set(true);
-            if let Ok(resp) = api.fs_trash_list().await {
-                total_bytes.set(resp.total_bytes);
-                items.set(resp.items);
-            }
+            reload_trash_lists(&api, items, total_bytes, system_items, system_supported).await;
             loading.set(false);
         });
     });
@@ -131,6 +153,12 @@ pub fn Trash() -> Element {
     let list = items();
     let count = list.len();
     let bytes = total_bytes();
+    let sys_list = system_items();
+    let sys_supported = system_supported();
+    let sys_count = sys_list.len();
+    let sys_bytes: u64 = sys_list.iter().map(|it| it.size).sum();
+    let combined_count = count + sys_count;
+    let combined_bytes = bytes.saturating_add(sys_bytes);
     let sel_count = selected.read().len();
     let is_selecting = select_mode();
     let all_selected = count > 0 && sel_count == count;
@@ -193,10 +221,10 @@ pub fn Trash() -> Element {
                         div { class: "docs-title-block",
                             h1 { class: "trash-title", "Recently deleted" }
                             span { class: "docs-subtitle",
-                                if count == 1 {
-                                    "1 item · {fmt_bytes(bytes)}"
+                                if combined_count == 1 {
+                                    "1 item · {fmt_bytes(combined_bytes)}"
                                 } else {
-                                    "{count} items · {fmt_bytes(bytes)}"
+                                    "{combined_count} items · {fmt_bytes(combined_bytes)}"
                                 }
                             }
                         }
@@ -251,10 +279,14 @@ pub fn Trash() -> Element {
                                             let api = api.clone();
                                             spawn(async move {
                                                 loading.set(true);
-                                                if let Ok(resp) = api.fs_trash_list().await {
-                                                    total_bytes.set(resp.total_bytes);
-                                                    items.set(resp.items);
-                                                }
+                                                reload_trash_lists(
+                                                    &api,
+                                                    items,
+                                                    total_bytes,
+                                                    system_items,
+                                                    system_supported,
+                                                )
+                                                .await;
                                                 loading.set(false);
                                             });
                                         }
@@ -272,12 +304,13 @@ pub fn Trash() -> Element {
                 div { class: "empty-panel", style: "margin: 24px 12px;",
                     p { "Loading Trash…" }
                 }
-            } else if list.is_empty() {
+            } else if list.is_empty() && sys_list.is_empty() {
                 div { class: "empty-panel", style: "margin: 24px 12px;",
                     Icon { kind: IconKind::Trash, size: 36 }
                     p { "Trash is empty." }
                 }
             } else {
+                if !list.is_empty() {
                 div { class: "trash-grid",
                     for it in list.iter() {
                         {
@@ -342,6 +375,65 @@ pub fn Trash() -> Element {
                                                 Icon { kind: IconKind::Check, size: 13 }
                                             }
                                         }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                }
+                if sys_supported && !sys_list.is_empty() {
+                    div { style: "display: flex; align-items: baseline; justify-content: space-between; padding: 18px 14px 8px;",
+                        h2 { style: "margin: 0; font-size: 15px; font-weight: 700; color: #f5f5f7;", "On this device" }
+                        span { style: "font-size: 12px; color: rgba(255,255,255,0.55);", "Android Recently deleted · tap to restore" }
+                    }
+                    div { class: "trash-grid",
+                        for it in sys_list.iter() {
+                            {
+                                let sid = it.id.clone();
+                                let name = it.name.clone();
+                                let icon_k = match it.category.to_lowercase().as_str() {
+                                    "video" => IconKind::Video,
+                                    "audio" => IconKind::Music,
+                                    _ => IconKind::Image,
+                                };
+                                let api_restore = api.clone();
+                                rsx! {
+                                    button {
+                                        key: "sys-{sid}",
+                                        class: "trash-tile trash-tile-system",
+                                        r#type: "button",
+                                        title: "{name}",
+                                        disabled: busy(),
+                                        onclick: move |_| {
+                                            let api_r = api_restore.clone();
+                                            let sid_c = sid.clone();
+                                            busy.set(true);
+                                            spawn(async move {
+                                                match api_r.restore_system_trash(&sid_c).await {
+                                                    Ok(res) if res.ok => {
+                                                        if res.confirmation_required {
+                                                            toast.info("Confirm restore in the system dialog");
+                                                        } else {
+                                                            toast.success("Restored from device Trash");
+                                                        }
+                                                        if let Ok(sys) = api_r.list_system_trash().await {
+                                                            system_items.set(sys.items);
+                                                        }
+                                                    }
+                                                    Ok(res) => toast.error(
+                                                        res.error.unwrap_or_else(|| "Could not restore item".to_string()),
+                                                    ),
+                                                    Err(e) => toast.error(e),
+                                                }
+                                                busy.set(false);
+                                            });
+                                        },
+                                        div { class: "trash-tile-fallback",
+                                            Icon { kind: icon_k, size: 28 }
+                                            span { class: "trash-tile-name", "{name}" }
+                                        }
+                                        span { class: "trash-days-pill", "Restore" }
                                     }
                                 }
                             }

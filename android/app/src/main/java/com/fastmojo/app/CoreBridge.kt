@@ -32,6 +32,10 @@ object CoreBridge {
     private val localPermRequestHandlerRef = AtomicReference<(() -> Unit)?>(null)
     private val localSidecarsHandlerRef = AtomicReference<((String) -> String)?>(null)
     private val localThumbHandlerRef = AtomicReference<((String) -> ByteArray)?>(null)
+    private val localSetFavoriteHandlerRef = AtomicReference<((String, Boolean) -> String)?>(null)
+    private val localSystemTrashHandlerRef = AtomicReference<(() -> String)?>(null)
+    private val localTrashActionHandlerRef = AtomicReference<((String, String) -> String)?>(null)
+    private val localNotifyPathsHandlerRef = AtomicReference<((String) -> String)?>(null)
 
     /** Loads `libfastmojo_core.so` once before any JNI call. */
     fun ensureNativeLoaded() {
@@ -104,6 +108,10 @@ object CoreBridge {
         requestPermission: (() -> Unit)?,
         listSidecars: ((String) -> String)? = null,
         getThumb: ((String) -> ByteArray)? = null,
+        setFavorite: ((String, Boolean) -> String)? = null,
+        listSystemTrash: (() -> String)? = null,
+        trashAction: ((String, String) -> String)? = null,
+        notifyPaths: ((String) -> String)? = null,
     ) {
         localFoldersHandlerRef.set(listFolders)
         localFolderItemsHandlerRef.set(listItems)
@@ -111,6 +119,10 @@ object CoreBridge {
         localPermRequestHandlerRef.set(requestPermission)
         localSidecarsHandlerRef.set(listSidecars)
         localThumbHandlerRef.set(getThumb)
+        localSetFavoriteHandlerRef.set(setFavorite)
+        localSystemTrashHandlerRef.set(listSystemTrash)
+        localTrashActionHandlerRef.set(trashAction)
+        localNotifyPathsHandlerRef.set(notifyPaths)
     }
 
     /** Clears all registered keep-awake listeners (primarily for isolated JVM unit tests). */
@@ -123,6 +135,10 @@ object CoreBridge {
         localPermRequestHandlerRef.set(null)
         localSidecarsHandlerRef.set(null)
         localThumbHandlerRef.set(null)
+        localSetFavoriteHandlerRef.set(null)
+        localSystemTrashHandlerRef.set(null)
+        localTrashActionHandlerRef.set(null)
+        localNotifyPathsHandlerRef.set(null)
         isKeepAwakeActive = false
         isUiAttached = false
     }
@@ -195,6 +211,38 @@ object CoreBridge {
     fun getLocalMediaThumb(itemId: String): ByteArray {
         val handler = localThumbHandlerRef.get() ?: return ByteArray(0)
         return runCatching { handler(itemId) }.getOrDefault(ByteArray(0))
+    }
+
+    @JvmStatic
+    fun setLocalMediaFavorite(itemId: String, favorite: Boolean): String {
+        val handler = localSetFavoriteHandlerRef.get()
+            ?: return """{"ok":false,"favorite":$favorite,"supported":false,"confirmation_required":false}"""
+        return runCatching { handler(itemId, favorite) }
+            .getOrDefault("""{"ok":false,"favorite":$favorite,"supported":false,"confirmation_required":false}""")
+    }
+
+    @JvmStatic
+    fun listLocalSystemTrash(): String {
+        val handler = localSystemTrashHandlerRef.get()
+            ?: return """{"supported":false,"items":[]}"""
+        return runCatching { handler() }
+            .getOrDefault("""{"supported":false,"items":[]}""")
+    }
+
+    @JvmStatic
+    fun runLocalMediaTrashAction(action: String, itemIdsJson: String): String {
+        val handler = localTrashActionHandlerRef.get()
+            ?: return """{"ok":false,"supported":false,"confirmation_required":false}"""
+        return runCatching { handler(action, itemIdsJson) }
+            .getOrDefault("""{"ok":false,"supported":false,"confirmation_required":false}""")
+    }
+
+    @JvmStatic
+    fun notifyLocalMediaPaths(pathsJson: String): String {
+        val handler = localNotifyPathsHandlerRef.get()
+            ?: return """{"ok":false,"count":0}"""
+        return runCatching { handler(pathsJson) }
+            .getOrDefault("""{"ok":false,"count":0}""")
     }
 
     @JvmStatic

@@ -440,8 +440,8 @@ mod android_jni {
             })
         });
 
-        let jvm_p = jvm;
-        let ref_p = class_ref;
+        let jvm_p = std::sync::Arc::clone(&jvm);
+        let ref_p = class_ref.clone();
         let request_permission = std::sync::Arc::new(move || {
             if let Ok(mut guard) = jvm_p.attach_current_thread() {
                 if guard
@@ -453,6 +453,161 @@ mod android_jni {
             }
         });
 
+        let jvm_fav = std::sync::Arc::clone(&jvm);
+        let ref_fav = class_ref.clone();
+        let set_favorite = std::sync::Arc::new(move |item_id: &str, favorite: bool| -> String {
+            let fallback = r#"{"ok":false,"supported":false,"confirmation_required":false}"#.to_string();
+            let Ok(mut guard) = jvm_fav.attach_current_thread() else {
+                return fallback;
+            };
+            let Ok(jiid) = guard.new_string(item_id) else {
+                let _ = guard.exception_clear();
+                return fallback;
+            };
+            let flag: u8 = if favorite { 1 } else { 0 };
+            let val = match guard.call_static_method(
+                &ref_fav,
+                "setLocalMediaFavorite",
+                "(Ljava/lang/String;Z)Ljava/lang/String;",
+                &[JValue::Object(&jiid), JValue::Bool(flag)],
+            ) {
+                Ok(v) => v,
+                Err(_) => {
+                    let _ = guard.exception_clear();
+                    return fallback;
+                }
+            };
+            let Ok(jobj) = val.l() else {
+                let _ = guard.exception_clear();
+                return fallback;
+            };
+            if jobj.is_null() {
+                return fallback;
+            }
+            let jstr = JString::from(jobj);
+            let res: Result<String, _> = guard.get_string(&jstr).map(Into::into);
+            res.unwrap_or_else(|_| {
+                let _ = guard.exception_clear();
+                fallback
+            })
+        });
+
+        let jvm_st = std::sync::Arc::clone(&jvm);
+        let ref_st = class_ref.clone();
+        let system_trash_list = std::sync::Arc::new(move || -> String {
+            let fallback = r#"{"supported":false,"items":[]}"#.to_string();
+            let Ok(mut guard) = jvm_st.attach_current_thread() else {
+                return fallback;
+            };
+            let val = match guard.call_static_method(
+                &ref_st,
+                "listLocalSystemTrash",
+                "()Ljava/lang/String;",
+                &[],
+            ) {
+                Ok(v) => v,
+                Err(_) => {
+                    let _ = guard.exception_clear();
+                    return fallback;
+                }
+            };
+            let Ok(jobj) = val.l() else {
+                let _ = guard.exception_clear();
+                return fallback;
+            };
+            if jobj.is_null() {
+                return fallback;
+            }
+            let jstr = JString::from(jobj);
+            let res: Result<String, _> = guard.get_string(&jstr).map(Into::into);
+            res.unwrap_or_else(|_| {
+                let _ = guard.exception_clear();
+                fallback
+            })
+        });
+
+        let jvm_ta = std::sync::Arc::clone(&jvm);
+        let ref_ta = class_ref.clone();
+        let system_trash_action = std::sync::Arc::new(
+            move |action: &str, ids_json: &str| -> String {
+                let fallback = r#"{"ok":false,"supported":false,"confirmation_required":false}"#.to_string();
+                let Ok(mut guard) = jvm_ta.attach_current_thread() else {
+                    return fallback;
+                };
+                let Ok(jaction) = guard.new_string(action) else {
+                    let _ = guard.exception_clear();
+                    return fallback;
+                };
+                let Ok(jids) = guard.new_string(ids_json) else {
+                    let _ = guard.exception_clear();
+                    return fallback;
+                };
+                let val = match guard.call_static_method(
+                    &ref_ta,
+                    "runLocalMediaTrashAction",
+                    "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                    &[JValue::Object(&jaction), JValue::Object(&jids)],
+                ) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        let _ = guard.exception_clear();
+                        return fallback;
+                    }
+                };
+                let Ok(jobj) = val.l() else {
+                    let _ = guard.exception_clear();
+                    return fallback;
+                };
+                if jobj.is_null() {
+                    return fallback;
+                }
+                let jstr = JString::from(jobj);
+                let res: Result<String, _> = guard.get_string(&jstr).map(Into::into);
+                res.unwrap_or_else(|_| {
+                    let _ = guard.exception_clear();
+                    fallback
+                })
+            },
+        );
+
+        let jvm_np = std::sync::Arc::clone(&jvm);
+        let ref_np = class_ref.clone();
+        let notify_paths = std::sync::Arc::new(move |paths_json: &str| -> String {
+            let fallback = r#"{"ok":false,"count":0}"#.to_string();
+            let Ok(mut guard) = jvm_np.attach_current_thread() else {
+                return fallback;
+            };
+            let Ok(jpaths) = guard.new_string(paths_json) else {
+                let _ = guard.exception_clear();
+                return fallback;
+            };
+            let val = match guard.call_static_method(
+                &ref_np,
+                "notifyLocalMediaPaths",
+                "(Ljava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(&jpaths)],
+            ) {
+                Ok(v) => v,
+                Err(_) => {
+                    let _ = guard.exception_clear();
+                    return fallback;
+                }
+            };
+            let Ok(jobj) = val.l() else {
+                let _ = guard.exception_clear();
+                return fallback;
+            };
+            if jobj.is_null() {
+                return fallback;
+            }
+            let jstr = JString::from(jobj);
+            let res: Result<String, _> = guard.get_string(&jstr).map(Into::into);
+            res.unwrap_or_else(|_| {
+                let _ = guard.exception_clear();
+                fallback
+            })
+        });
+
         Some(media::LocalMediaHook {
             list_folders,
             list_items,
@@ -460,6 +615,10 @@ mod android_jni {
             request_permission,
             list_sidecars,
             get_thumb,
+            set_favorite,
+            system_trash_list,
+            system_trash_action,
+            notify_paths,
         })
     }
 

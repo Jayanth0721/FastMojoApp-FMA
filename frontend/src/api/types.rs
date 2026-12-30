@@ -1171,6 +1171,8 @@ pub struct LocalFolderItem {
     #[serde(default)]
     pub path: Option<String>,
     pub url: String,
+    #[serde(default)]
+    pub favorite: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1180,7 +1182,46 @@ pub struct LocalFolderItemsResponse {
     #[serde(default)]
     pub folder_name: String,
     #[serde(default)]
+    pub favorite_supported: bool,
+    #[serde(default)]
     pub items: Vec<LocalFolderItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SystemTrashItem {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(default)]
+    pub modified: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SystemTrashResponse {
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(default)]
+    pub items: Vec<SystemTrashItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct LocalMediaActionResult {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(default)]
+    pub confirmation_required: bool,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

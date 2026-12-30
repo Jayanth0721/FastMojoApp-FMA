@@ -132,7 +132,6 @@ fn sync_native_audio_play(track: &MusicTrack, queue: &[MusicTrack], volume_pct: 
     let artist_j = serde_json::to_string(&track.artist).unwrap_or_else(|_| "\"\"".to_string());
     let queue_items: Vec<serde_json::Value> = queue
         .iter()
-        .take(500)
         .map(|t| {
             serde_json::json!({
                 "url": t.url,
