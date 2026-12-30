@@ -35,7 +35,7 @@ const VIDEO_EXTENSIONS: &[&str] = &["mp4", "avi", "mkv", "mov", "webm", "flv", "
 const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac", "wma", "opus", "aiff", "amr"];
 const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "tiff", "tif", "heic", "avif", "ico", "jfif", "raw"];
 const DOCUMENT_EXTENSIONS: &[&str] = &[
-    "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "txt", "md", "markdown", "rtf",
+    "pdf", "doc", "docx", "ppt", "pptx", "pps", "ppsx", "pptm", "xls", "xlsx", "txt", "md", "markdown", "rtf",
     "odt", "ods", "odp", "csv", "epub", "html", "htm",
 ];
 const ARCHIVE_EXTENSIONS: &[&str] = &["zip", "7z", "rar", "tar", "gz", "bz2", "xz", "tgz", "iso"];

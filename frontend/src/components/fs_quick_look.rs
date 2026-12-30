@@ -1074,6 +1074,18 @@ pub fn FsQuickLook(
                                                                         }
                                                                     }
                                                                 }
+                                                                if !s.elements.iter().any(|e| e.kind == "text") && !s.blocks.is_empty() {
+                                                                    div {
+                                                                        style: "position:absolute;inset:7% 6% 9% 6%;z-index:2;padding:12px 14px;border-radius:10px;background:rgba(255,255,255,0.9);color:#111827;overflow:hidden;display:flex;flex-direction:column;gap:6px;",
+                                                                        for (bi, b) in s.blocks.iter().take(12).enumerate() {
+                                                                            div {
+                                                                                key: "sfb-{si}-{bi}",
+                                                                                style: if b.kind == "heading" { "font-weight:700;font-size:0.95rem;line-height:1.25;" } else { "font-size:0.78rem;line-height:1.3;" },
+                                                                                "{b.text}"
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
                                                                 if !s.rows.is_empty() {
                                                                     div { class: "gdoc-inline-table-wrap gdoc-slide-table-wrap",
                                                                         table { class: "gdoc-sheet-table",

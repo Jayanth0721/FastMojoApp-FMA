@@ -749,8 +749,12 @@ pub fn parse_query(raw_query: &str, now: Option<chrono::DateTime<Local>>) -> Fil
                         continue;
                     }
                     "ext" | "extension" => {
-                        let ext = val.to_ascii_lowercase().trim_start_matches('.').to_string();
-                        push_unique(&mut filters.exts, ext);
+                        for part in val.split(',') {
+                            let ext = part.trim().to_ascii_lowercase().trim_start_matches('.').to_string();
+                            if !ext.is_empty() {
+                                push_unique(&mut filters.exts, ext);
+                            }
+                        }
                         continue;
                     }
                     "size" | "bytes" => {
@@ -833,7 +837,7 @@ fn entry_matches(entry: &IndexEntry, filters: &Filters) -> bool {
             && filters.types.iter().any(|t| t == "document")
             && matches!(
                 entry.ext.to_ascii_lowercase().as_str(),
-                "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx"
+                "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "pps" | "ppsx" | "pptm"
                     | "rtf" | "odt" | "ods" | "odp" | "csv" | "txt" | "md" | "markdown"
             );
         if !wants_document {

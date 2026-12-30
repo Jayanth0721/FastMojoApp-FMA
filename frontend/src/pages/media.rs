@@ -212,6 +212,11 @@ pub fn Media() -> Element {
     let mut lf_select_mode = use_signal(|| false);
     let mut lf_selected = use_signal(std::collections::HashSet::<String>::new);
     let mut lf_confirm_delete_sel = use_signal(|| false);
+    let mut lf_sel_more_open = use_signal(|| false);
+    let mut lf_album_action = use_signal(|| Option::<&'static str>::None);
+    let mut lf_album_dest = use_signal(String::new);
+    let mut photos_tab = use_signal(|| "photos"); // "photos" | "albums"
+    let mut photos_album_filter = use_signal(|| Option::<String>::None);
     let mut lf_opened_from_home = use_signal(|| false);
     let nav_lf = use_navigator();
     let mut gallery_viewer_items = use_signal(Vec::<LocalFolderItem>::new);
@@ -221,6 +226,20 @@ pub fn Media() -> Element {
     let mut gallery_info_open = use_signal(|| false);
     let mut gallery_chrome_visible = use_signal(|| true);
     let mut gallery_favorites = use_signal(Vec::<String>::new);
+    use_effect(move || {
+        spawn(async move {
+            let mut ev = document::eval(
+                "try { dioxus.send(localStorage.getItem('fma_gallery_favs') || '[]'); } catch (_) { dioxus.send('[]'); }"
+            );
+            if let Ok(raw) = ev.recv::<String>().await {
+                if let Ok(list) = serde_json::from_str::<Vec<String>>(&raw) {
+                    if !list.is_empty() {
+                        gallery_favorites.set(list);
+                    }
+                }
+            }
+        });
+    });
     let mut local_items_loading = use_signal(|| false);
     let mut local_browser_query = use_signal(String::new);
     let initial_lf_prefs = load_lf_prefs();
@@ -1846,6 +1865,8 @@ pub fn Media() -> Element {
                     } else {
                         local_folder_items.read().clone()
                     };
+                    let is_photos_cat = matches!(cat_f.as_deref(), Some("gallery") | Some("image"));
+                    let active_album_f = if is_photos_cat { photos_album_filter() } else { None };
                     let mut filtered_items: Vec<LocalFolderItem> = source_items
                         .into_iter()
                         .filter(|it| {
@@ -1857,7 +1878,35 @@ pub fn Media() -> Element {
                                 Some(c) => it.category.to_lowercase() == c,
                                 None => true,
                             };
+                            let album_ok = match active_album_f.as_deref() {
+                                Some("recent") | None => true,
+                                Some("camera") => {
+                                    let p = it.path.as_deref().unwrap_or("").to_lowercase();
+                                    p.contains("/camera/") || p.contains("\\camera\\") || p.contains("dcim/camera")
+                                }
+                                Some("videos") => it.category.eq_ignore_ascii_case("video"),
+                                Some("screenshots") => {
+                                    let p = it.path.as_deref().unwrap_or("").to_lowercase();
+                                    let n = it.name.to_lowercase();
+                                    p.contains("screenshot") || n.starts_with("screenshot")
+                                }
+                                Some("favourites") => gallery_favorites.read().iter().any(|x| x == &it.id),
+                                Some(other) => {
+                                    if let Some(target_folder) = other.strip_prefix("folder:") {
+                                        let p = it.path.as_deref().unwrap_or("");
+                                        let sep = if p.contains('\\') { '\\' } else { '/' };
+                                        let parent = p
+                                            .rsplit_once(sep)
+                                            .map(|(d, _)| d.rsplit_once(sep).map(|(_, leaf)| leaf).unwrap_or(d))
+                                            .unwrap_or("");
+                                        parent.eq_ignore_ascii_case(target_folder)
+                                    } else {
+                                        true
+                                    }
+                                }
+                            };
                             cat_ok
+                                && album_ok
                                 && (prefs.show_hidden || !it.name.starts_with('.'))
                                 && (q_loc.is_empty() || it.name.to_lowercase().contains(&q_loc))
                         })
@@ -2471,6 +2520,163 @@ pub fn Media() -> Element {
                                         div { class: "lf-empty",
                                             p { "Loading files…" }
                                         }
+                                    } else if is_photos_cat && active_f.is_none() && photos_tab() == "albums" {
+                                        {
+                                            let all_media: Vec<LocalFolderItem> = lf_all_files
+                                                .read()
+                                                .iter()
+                                                .filter(|it| {
+                                                    let k = it.category.to_lowercase();
+                                                    k == "image" || k == "video"
+                                                })
+                                                .cloned()
+                                                .collect();
+                                            let favs_snap = gallery_favorites.read().clone();
+                                            let recent_cov = all_media.first().map(|it| format!("/api/media/local-thumb/{}", it.id));
+                                            let recent_cnt = all_media.len();
+
+                                            let cam_items: Vec<&LocalFolderItem> = all_media
+                                                .iter()
+                                                .filter(|it| {
+                                                    let p = it.path.as_deref().unwrap_or("").to_lowercase();
+                                                    p.contains("/camera/") || p.contains("\\camera\\") || p.contains("dcim/camera")
+                                                })
+                                                .collect();
+                                            let cam_cov = cam_items.first().map(|it| format!("/api/media/local-thumb/{}", it.id));
+                                            let cam_cnt = cam_items.len();
+
+                                            let vid_items: Vec<&LocalFolderItem> = all_media
+                                                .iter()
+                                                .filter(|it| it.category.eq_ignore_ascii_case("video"))
+                                                .collect();
+                                            let vid_cov = vid_items.first().map(|it| format!("/api/media/local-thumb/{}", it.id));
+                                            let vid_cnt = vid_items.len();
+
+                                            let ss_items: Vec<&LocalFolderItem> = all_media
+                                                .iter()
+                                                .filter(|it| {
+                                                    let p = it.path.as_deref().unwrap_or("").to_lowercase();
+                                                    let n = it.name.to_lowercase();
+                                                    p.contains("screenshot") || n.starts_with("screenshot")
+                                                })
+                                                .collect();
+                                            let ss_cov = ss_items.first().map(|it| format!("/api/media/local-thumb/{}", it.id));
+                                            let ss_cnt = ss_items.len();
+
+                                            let fav_items: Vec<&LocalFolderItem> = all_media
+                                                .iter()
+                                                .filter(|it| favs_snap.contains(&it.id))
+                                                .collect();
+                                            let fav_cov = fav_items.first().map(|it| format!("/api/media/local-thumb/{}", it.id));
+                                            let fav_cnt = fav_items.len();
+
+                                            let mut more_map: std::collections::BTreeMap<String, (usize, Option<String>)> = std::collections::BTreeMap::new();
+                                            for it in &all_media {
+                                                let p = it.path.as_deref().unwrap_or("");
+                                                if p.is_empty() {
+                                                    continue;
+                                                }
+                                                let sep = if p.contains('\\') { '\\' } else { '/' };
+                                                let leaf = p
+                                                    .rsplit_once(sep)
+                                                    .map(|(d, _)| d.rsplit_once(sep).map(|(_, l)| l).unwrap_or(d))
+                                                    .unwrap_or("")
+                                                    .trim();
+                                                if leaf.is_empty() {
+                                                    continue;
+                                                }
+                                                let low = leaf.to_lowercase();
+                                                if low == "camera" || low == "screenshots" {
+                                                    continue;
+                                                }
+                                                let entry = more_map.entry(leaf.to_string()).or_insert_with(|| (0, Some(format!("/api/media/local-thumb/{}", it.id))));
+                                                entry.0 += 1;
+                                            }
+                                            let mut more_albums: Vec<(String, usize, Option<String>)> = more_map
+                                                .into_iter()
+                                                .map(|(name, (cnt, cov))| (name, cnt, cov))
+                                                .collect();
+                                            more_albums.sort_by(|a, b| b.1.cmp(&a.1));
+
+                                            let pin_cards: Vec<(&'static str, &'static str, usize, Option<String>)> = vec![
+                                                ("recent", "Recent", recent_cnt, recent_cov),
+                                                ("camera", "Camera", cam_cnt, cam_cov),
+                                                ("videos", "Videos", vid_cnt, vid_cov),
+                                                ("screenshots", "Screenshots", ss_cnt, ss_cov),
+                                                ("favourites", "Favourites", fav_cnt, fav_cov),
+                                            ];
+                                            rsx! {
+                                                div { class: "photos-albums-page",
+                                                    div { class: "photos-albums-head-row",
+                                                        h3 { class: "photos-albums-section-title", "Pin" }
+                                                    }
+                                                    div { class: "photos-albums-grid",
+                                                        for (key_id, label, count, cov_opt) in pin_cards {
+                                                            button {
+                                                                key: "pin-{key_id}",
+                                                                class: "photos-album-card",
+                                                                r#type: "button",
+                                                                onclick: move |_| {
+                                                                    photos_album_filter.set(Some(key_id.to_string()));
+                                                                    photos_tab.set("photos");
+                                                                },
+                                                                div { class: "photos-album-cover",
+                                                                    if let Some(cov) = cov_opt {
+                                                                        img {
+                                                                            src: "{cov}",
+                                                                            alt: "",
+                                                                            loading: "lazy",
+                                                                            decoding: "async",
+                                                                        }
+                                                                    } else {
+                                                                        Icon { kind: if key_id == "videos" { IconKind::Video } else { IconKind::Image }, size: 28 }
+                                                                    }
+                                                                }
+                                                                span { class: "photos-album-name", "{label}" }
+                                                                span { class: "photos-album-count", "{count}" }
+                                                            }
+                                                        }
+                                                    }
+                                                    if !more_albums.is_empty() {
+                                                        div { class: "photos-albums-head-row",
+                                                            h3 { class: "photos-albums-section-title", "More albums" }
+                                                        }
+                                                        div { class: "photos-albums-grid",
+                                                            for (name, count, cov_opt) in more_albums {
+                                                                {
+                                                                    let filter_key = format!("folder:{name}");
+                                                                    rsx! {
+                                                                        button {
+                                                                            key: "malb-{name}",
+                                                                            class: "photos-album-card",
+                                                                            r#type: "button",
+                                                                            onclick: move |_| {
+                                                                                photos_album_filter.set(Some(filter_key.clone()));
+                                                                                photos_tab.set("photos");
+                                                                            },
+                                                                            div { class: "photos-album-cover",
+                                                                                if let Some(cov) = cov_opt {
+                                                                                    img {
+                                                                                        src: "{cov}",
+                                                                                        alt: "",
+                                                                                        loading: "lazy",
+                                                                                        decoding: "async",
+                                                                                    }
+                                                                                } else {
+                                                                                    Icon { kind: IconKind::Folder, size: 28 }
+                                                                                }
+                                                                            }
+                                                                            span { class: "photos-album-name", "{name}" }
+                                                                            span { class: "photos-album-count", "{count}" }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     } else if filtered_items.is_empty() {
                                         div { class: "lf-empty",
                                             Icon { kind: IconKind::Media, size: 36 }
@@ -2973,16 +3179,405 @@ pub fn Media() -> Element {
                                     }
                                 }
 
-                                // Floating bottom frosted Delete pill for Photos / Videos / Audio multi-select
-                                if lf_select_mode() && !lf_selected.read().is_empty() {
-                                    div { class: "trash-float-wrap",
-                                        div { class: "trash-float-pill",
+                                // Floating frosted Photos | Albums | Create bottom nav pill
+                                if is_photos_cat && active_f.is_none() && !lf_select_mode() {
+                                    div { class: "photos-bottom-nav-wrap",
+                                        div { class: "photos-bottom-nav-pill",
                                             button {
-                                                class: "trash-float-btn is-danger",
+                                                class: if photos_tab() == "photos" { "photos-nav-btn is-active" } else { "photos-nav-btn" },
                                                 r#type: "button",
-                                                onclick: move |_| lf_confirm_delete_sel.set(true),
-                                                Icon { kind: IconKind::Trash, size: 20 }
-                                                span { "Delete ({lf_selected.read().len()})" }
+                                                onclick: move |_| {
+                                                    photos_album_filter.set(None);
+                                                    photos_tab.set("photos");
+                                                },
+                                                Icon { kind: IconKind::Image, size: 20 }
+                                                span { "Photos" }
+                                            }
+                                            button {
+                                                class: if photos_tab() == "albums" { "photos-nav-btn is-active" } else { "photos-nav-btn" },
+                                                r#type: "button",
+                                                onclick: move |_| photos_tab.set("albums"),
+                                                Icon { kind: IconKind::Folder, size: 20 }
+                                                span { "Albums" }
+                                            }
+                                            button {
+                                                class: "photos-nav-btn",
+                                                r#type: "button",
+                                                onclick: move |_| {
+                                                    nav_lf.push(Route::Convert {});
+                                                },
+                                                Icon { kind: IconKind::Edit, size: 20 }
+                                                span { "Create" }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Floating bottom frosted 5-button action pill for Photos / Videos / Audio multi-select
+                                if lf_select_mode() && !lf_selected.read().is_empty() {
+                                    {
+                                        let all_fav = {
+                                            let favs = gallery_favorites.read();
+                                            let sel = lf_selected.read();
+                                            !sel.is_empty() && sel.iter().all(|id| favs.contains(id))
+                                        };
+                                        rsx! {
+                                            div { class: "trash-float-wrap media-sel-float-wrap",
+                                                if lf_sel_more_open() {
+                                                    div {
+                                                        class: "media-sel-more-backdrop",
+                                                        onclick: move |_| lf_sel_more_open.set(false),
+                                                    }
+                                                    div {
+                                                        class: "media-sel-more-menu",
+                                                        role: "menu",
+                                                        button {
+                                                            class: "media-sel-more-item",
+                                                            r#type: "button",
+                                                            onclick: move |_| {
+                                                                lf_sel_more_open.set(false);
+                                                                lf_album_dest.set(String::new());
+                                                                lf_album_action.set(Some("move"));
+                                                            },
+                                                            "Move to album"
+                                                        }
+                                                        button {
+                                                            class: "media-sel-more-item",
+                                                            r#type: "button",
+                                                            onclick: move |_| {
+                                                                lf_sel_more_open.set(false);
+                                                                lf_album_dest.set(String::new());
+                                                                lf_album_action.set(Some("copy"));
+                                                            },
+                                                            "Copy to album"
+                                                        }
+                                                        button {
+                                                            class: "media-sel-more-item",
+                                                            r#type: "button",
+                                                            onclick: move |_| {
+                                                                lf_sel_more_open.set(false);
+                                                                toast.info("Android MediaStore locks date & time edits — use desktop EXIF tools or Convert.");
+                                                            },
+                                                            "Adjust date & time"
+                                                        }
+                                                        button {
+                                                            class: "media-sel-more-item",
+                                                            r#type: "button",
+                                                            onclick: move |_| {
+                                                                lf_sel_more_open.set(false);
+                                                                lf_select_mode.set(false);
+                                                                lf_selected.write().clear();
+                                                                toast.info("Open Format Converter to create a GIF.");
+                                                                nav_lf.push(Route::Convert {});
+                                                            },
+                                                            "Create GIF"
+                                                        }
+                                                        button {
+                                                            class: "media-sel-more-item",
+                                                            r#type: "button",
+                                                            onclick: move |_| {
+                                                                lf_sel_more_open.set(false);
+                                                                lf_select_mode.set(false);
+                                                                lf_selected.write().clear();
+                                                                toast.info("Use Scan & Image → PDF inside File & PDF Studio.");
+                                                                nav_lf.push(Route::Convert {});
+                                                            },
+                                                            "Convert to PDF"
+                                                        }
+                                                        button {
+                                                            class: "media-sel-more-item",
+                                                            r#type: "button",
+                                                            onclick: {
+                                                                let api_priv = api.clone();
+                                                                move |_| {
+                                                                    lf_sel_more_open.set(false);
+                                                                    let sel_ids = lf_selected.read().clone();
+                                                                    let paths: Vec<String> = lf_all_files
+                                                                        .read()
+                                                                        .iter()
+                                                                        .chain(local_folder_items.read().iter())
+                                                                        .filter(|it| sel_ids.contains(&it.id))
+                                                                        .filter_map(|it| it.path.clone())
+                                                                        .filter(|p| !p.trim().is_empty())
+                                                                        .collect();
+                                                                    let Some(first) = paths.first().cloned() else {
+                                                                        toast.error("File paths unavailable — manage privacy from File Manager.");
+                                                                        return;
+                                                                    };
+                                                                    let sep = if first.contains('\\') { '\\' } else { '/' };
+                                                                    let parent = first.rsplit_once(sep).map(|(d, _)| d.to_string()).unwrap_or_default();
+                                                                    if parent.is_empty() {
+                                                                        toast.error("Could not resolve parent folder.");
+                                                                        return;
+                                                                    }
+                                                                    let priv_dir = format!("{parent}{sep}.FastMojoPrivate");
+                                                                    let mut uniq = Vec::new();
+                                                                    let mut seen = std::collections::HashSet::new();
+                                                                    for p in paths {
+                                                                        if seen.insert(p.clone()) {
+                                                                            uniq.push(p);
+                                                                        }
+                                                                    }
+                                                                    let api_priv = api_priv.clone();
+                                                                    spawn(async move {
+                                                                        let _ = api_priv.fs_mkdir(&parent, ".FastMojoPrivate").await;
+                                                                        match api_priv.fs_move(&uniq, &priv_dir).await {
+                                                                            Ok(_) => {
+                                                                                lf_all_files.write().retain(|it| !sel_ids.contains(&it.id));
+                                                                                local_folder_items.write().retain(|it| !sel_ids.contains(&it.id));
+                                                                                lf_selected.write().clear();
+                                                                                lf_select_mode.set(false);
+                                                                                toast.success(format!("Moved {} item(s) to .FastMojoPrivate", uniq.len()));
+                                                                            }
+                                                                            Err(e) => toast.error(format!("Could not set private: {e}")),
+                                                                        }
+                                                                    });
+                                                                }
+                                                            },
+                                                            "Set as private"
+                                                        }
+                                                    }
+                                                }
+                                                div { class: "trash-float-pill media-sel-float-pill",
+                                                    // 1. Share
+                                                    button {
+                                                        class: "media-sel-bar-btn",
+                                                        r#type: "button",
+                                                        onclick: move |_| {
+                                                            lf_sel_more_open.set(false);
+                                                            let sel_ids = lf_selected.read().clone();
+                                                            let items: Vec<(String, String)> = lf_all_files
+                                                                .read()
+                                                                .iter()
+                                                                .chain(local_folder_items.read().iter())
+                                                                .filter(|it| sel_ids.contains(&it.id))
+                                                                .map(|it| (it.id.clone(), it.name.clone()))
+                                                                .collect();
+                                                            if let Some((first_id, first_name)) = items.first().cloned() {
+                                                                if items.len() == 1 {
+                                                                    let id_j = serde_json::to_string(&first_id).unwrap_or_else(|_| "\"\"".to_string());
+                                                                    let name_j = serde_json::to_string(&first_name).unwrap_or_else(|_| "\"\"".to_string());
+                                                                    let _ = document::eval(&format!(
+                                                                        "if (window.FastMojoNative && typeof window.FastMojoNative.postMessage === 'function') {{ window.FastMojoNative.postMessage(JSON.stringify({{ type: 'share_media', itemId: {id_j} }})); }} else if (navigator.share) {{ navigator.share({{ title: {name_j} }}).catch(()=>{{}}); }}"
+                                                                    ));
+                                                                } else {
+                                                                    let names = items.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", ");
+                                                                    let txt_j = serde_json::to_string(&names).unwrap_or_else(|_| "\"\"".to_string());
+                                                                    let _ = document::eval(&format!(
+                                                                        "if (navigator.share) {{ navigator.share({{ title: '{} items', text: {txt_j} }}).catch(()=>{{}}); }} else if (navigator.clipboard) {{ navigator.clipboard.writeText({txt_j}).catch(()=>{{}}); }}",
+                                                                        items.len()
+                                                                    ));
+                                                                    toast.info(format!("Sharing {} selected item(s)", items.len()));
+                                                                }
+                                                            }
+                                                        },
+                                                        Icon { kind: IconKind::Share, size: 19 }
+                                                        span { "Share" }
+                                                    }
+                                                    // 2. Favourite
+                                                    button {
+                                                        class: if all_fav { "media-sel-bar-btn is-active" } else { "media-sel-bar-btn" },
+                                                        r#type: "button",
+                                                        onclick: move |_| {
+                                                            lf_sel_more_open.set(false);
+                                                            let sel_ids = lf_selected.read().clone();
+                                                            let mut favs = gallery_favorites.write();
+                                                            let remove_all = !sel_ids.is_empty() && sel_ids.iter().all(|id| favs.contains(id));
+                                                            if remove_all {
+                                                                favs.retain(|id| !sel_ids.contains(id));
+                                                                toast.info(format!("Removed {} item(s) from Favourites", sel_ids.len()));
+                                                            } else {
+                                                                for id in &sel_ids {
+                                                                    if !favs.contains(id) {
+                                                                        favs.push(id.clone());
+                                                                    }
+                                                                }
+                                                                toast.success(format!("Added {} item(s) to Favourites", sel_ids.len()));
+                                                            }
+                                                            if let Ok(json_s) = serde_json::to_string(&*favs) {
+                                                                let _ = document::eval(&format!(
+                                                                    "try {{ localStorage.setItem('fma_gallery_favs', {}); }} catch (_) {{}}",
+                                                                    serde_json::to_string(&json_s).unwrap_or_else(|_| "\"[]\"".to_string())
+                                                                ));
+                                                            }
+                                                        },
+                                                        svg {
+                                                            width: "19",
+                                                            height: "19",
+                                                            view_box: "0 0 24 24",
+                                                            fill: if all_fav { "currentColor" } else { "none" },
+                                                            stroke: "currentColor",
+                                                            stroke_width: "1.8",
+                                                            stroke_linecap: "round",
+                                                            stroke_linejoin: "round",
+                                                            path { d: "M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" }
+                                                        }
+                                                        span { "Favourite" }
+                                                    }
+                                                    // 3. Create
+                                                    button {
+                                                        class: "media-sel-bar-btn",
+                                                        r#type: "button",
+                                                        onclick: move |_| {
+                                                            lf_sel_more_open.set(false);
+                                                            lf_select_mode.set(false);
+                                                            lf_selected.write().clear();
+                                                            nav_lf.push(Route::Convert {});
+                                                        },
+                                                        Icon { kind: IconKind::Edit, size: 19 }
+                                                        span { "Create" }
+                                                    }
+                                                    // 4. Delete (moves to Trash — never "Delete all")
+                                                    button {
+                                                        class: "media-sel-bar-btn is-danger",
+                                                        r#type: "button",
+                                                        onclick: move |_| {
+                                                            lf_sel_more_open.set(false);
+                                                            lf_confirm_delete_sel.set(true);
+                                                        },
+                                                        Icon { kind: IconKind::Trash, size: 19 }
+                                                        span { "Delete" }
+                                                    }
+                                                    // 5. More (⋮)
+                                                    button {
+                                                        class: if lf_sel_more_open() { "media-sel-bar-btn is-active" } else { "media-sel-bar-btn" },
+                                                        r#type: "button",
+                                                        aria_label: "More options",
+                                                        onclick: move |_| {
+                                                            let cur = *lf_sel_more_open.peek();
+                                                            lf_sel_more_open.set(!cur);
+                                                        },
+                                                        Icon { kind: IconKind::MoreVertical, size: 19 }
+                                                        span { "More" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Move / Copy to album modal
+                                if let Some(action_kind) = lf_album_action() {
+                                    {
+                                        let is_move = action_kind == "move";
+                                        let mut album_dirs: Vec<String> = Vec::new();
+                                        let mut seen_dirs = std::collections::HashSet::new();
+                                        for it in lf_all_files.read().iter().chain(local_folder_items.read().iter()) {
+                                            if let Some(ref p) = it.path {
+                                                let sep = if p.contains('\\') { '\\' } else { '/' };
+                                                if let Some((d, _)) = p.rsplit_once(sep) {
+                                                    if !d.is_empty() && seen_dirs.insert(d.to_string()) {
+                                                        album_dirs.push(d.to_string());
+                                                        if album_dirs.len() >= 10 {
+                                                            break;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        let dest_val = lf_album_dest();
+                                        rsx! {
+                                            div {
+                                                class: "fma-del-backdrop",
+                                                role: "dialog",
+                                                aria_modal: "true",
+                                                onclick: move |_| lf_album_action.set(None),
+                                                div {
+                                                    class: "fma-del-sheet media-album-sheet",
+                                                    onclick: move |e| e.stop_propagation(),
+                                                    h3 { class: "fma-del-title",
+                                                        if is_move { "Move to album" } else { "Copy to album" }
+                                                    }
+                                                    input {
+                                                        class: "media-album-input",
+                                                        r#type: "text",
+                                                        placeholder: "Enter destination folder path…",
+                                                        value: "{dest_val}",
+                                                        oninput: move |e| lf_album_dest.set(e.value()),
+                                                    }
+                                                    if !album_dirs.is_empty() {
+                                                        div { class: "media-album-chips",
+                                                            for d in album_dirs {
+                                                                {
+                                                                    let d_set = d.clone();
+                                                                    let label = d.rsplit(&['/', '\\'][..]).next().unwrap_or(&d).to_string();
+                                                                    rsx! {
+                                                                        button {
+                                                                            key: "alb-{d}",
+                                                                            class: "media-album-chip",
+                                                                            r#type: "button",
+                                                                            title: "{d}",
+                                                                            onclick: move |_| lf_album_dest.set(d_set.clone()),
+                                                                            "{label}"
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    div { class: "fma-del-actions",
+                                                        button {
+                                                            class: "fma-del-btn is-cancel",
+                                                            r#type: "button",
+                                                            onclick: move |_| lf_album_action.set(None),
+                                                            "Cancel"
+                                                        }
+                                                        button {
+                                                            class: "fma-del-btn media-album-confirm",
+                                                            r#type: "button",
+                                                            onclick: {
+                                                                let api_alb = api.clone();
+                                                                move |_| {
+                                                                    let dest = lf_album_dest().trim().to_string();
+                                                                    if dest.is_empty() {
+                                                                        toast.error("Pick or enter a destination album folder.");
+                                                                        return;
+                                                                    }
+                                                                    let sel_ids = lf_selected.read().clone();
+                                                                    let mut uniq = Vec::new();
+                                                                    let mut seen = std::collections::HashSet::new();
+                                                                    for it in lf_all_files.read().iter().chain(local_folder_items.read().iter()) {
+                                                                        if sel_ids.contains(&it.id) {
+                                                                            if let Some(ref p) = it.path {
+                                                                                if !p.trim().is_empty() && seen.insert(p.clone()) {
+                                                                                    uniq.push(p.clone());
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                    if uniq.is_empty() {
+                                                                        toast.error("File paths unavailable — use File Manager.");
+                                                                        return;
+                                                                    }
+                                                                    lf_album_action.set(None);
+                                                                    let api_alb = api_alb.clone();
+                                                                    spawn(async move {
+                                                                        let res = if is_move {
+                                                                            api_alb.fs_move(&uniq, &dest).await
+                                                                        } else {
+                                                                            api_alb.fs_copy(&uniq, &dest).await
+                                                                        };
+                                                                        match res {
+                                                                            Ok(_) => {
+                                                                                if is_move {
+                                                                                    lf_all_files.write().retain(|it| !sel_ids.contains(&it.id));
+                                                                                    local_folder_items.write().retain(|it| !sel_ids.contains(&it.id));
+                                                                                    toast.success(format!("Moved {} item(s)", uniq.len()));
+                                                                                } else {
+                                                                                    toast.success(format!("Copied {} item(s)", uniq.len()));
+                                                                                }
+                                                                                lf_selected.write().clear();
+                                                                                lf_select_mode.set(false);
+                                                                            }
+                                                                            Err(e) => toast.error(format!("Album action failed: {e}")),
+                                                                        }
+                                                                    });
+                                                                }
+                                                            },
+                                                            if is_move { "Move" } else { "Copy" }
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -3321,6 +3916,12 @@ pub fn Media() -> Element {
                                                                         favs.remove(pos);
                                                                     } else {
                                                                         favs.push(cur_id_fav.clone());
+                                                                    }
+                                                                    if let Ok(json_s) = serde_json::to_string(&*favs) {
+                                                                        let _ = document::eval(&format!(
+                                                                            "try {{ localStorage.setItem('fma_gallery_favs', {}); }} catch (_) {{}}",
+                                                                            serde_json::to_string(&json_s).unwrap_or_else(|_| "\"[]\"".to_string())
+                                                                        ));
                                                                     }
                                                                 },
                                                                 svg {
@@ -4930,6 +5531,23 @@ fn MediaPlayerModal(
     let mut sub_custom_open = use_signal(|| false);
     let mut sub_visible = use_signal(|| true);
     let mut audio_only_mode = use_signal(|| false);
+    let fav_key_init = extract_local_stream_id(&url).unwrap_or_else(|| filename.clone());
+    let mut vid_fav = use_signal(|| false);
+    {
+        let fk = fav_key_init.clone();
+        use_effect(move || {
+            let fk_c = fk.clone();
+            spawn(async move {
+                let fk_j = serde_json::to_string(&fk_c).unwrap_or_else(|_| "\"\"".to_string());
+                let mut ev = document::eval(&format!(
+                    "try {{ const l = JSON.parse(localStorage.getItem('fma_gallery_favs') || '[]'); dioxus.send(Array.isArray(l) && l.includes({fk_j})); }} catch (_) {{ dioxus.send(false); }}"
+                ));
+                if let Ok(is_f) = ev.recv::<bool>().await {
+                    vid_fav.set(is_f);
+                }
+            });
+        });
+    }
     let mut seek_theme = use_signal(|| "circle".to_string()); // "circle", "bar", "f1", "bus", "custom"
     let mut seek_custom_src = use_signal(|| "🚀".to_string());
     let mut seek_custom_is_img = use_signal(|| false);
@@ -5264,10 +5882,14 @@ fn MediaPlayerModal(
                         let stage = document.querySelector('.theatre-video-stage');
                         if (!stage || stage.dataset.gesturesBound === '1') return;
                         stage.dataset.gesturesBound = '1';
+                        stage.style.touchAction = 'none';
+                        let vInit = document.querySelector('.player-video');
+                        if (vInit) vInit.style.touchAction = 'none';
                         if (typeof window.__fma_volume !== 'number') window.__fma_volume = 100;
                         if (typeof window.__fma_brightness !== 'number') window.__fma_brightness = 0.75;
                         let activeId = null;
                         let startX = 0, startY = 0, startVol = 100, startBright = 0.75, startTime = 0, startDur = 0;
+                        let lastX = 0, lastY = 0;
                         let stageRect = null;
                         let dragMode = null;
                         let fmtSeek = function(sec) {
@@ -5279,38 +5901,40 @@ fn MediaPlayerModal(
                             if (!target || !target.closest) return false;
                             return !!target.closest('button, input, a, select, label, .mx-top-bar, .mx-quick-strip, .mx-bottom-bar, .player-drawer-backdrop, .projector-silent-overlay, .theatre-scrubber-bar');
                         };
-                        stage.addEventListener('pointerdown', function(ev) {
-                            if (ev.button !== 0 && ev.pointerType === 'mouse') return;
+                        let beginGesture = function(id, x, y, target) {
                             let root = document.getElementById('fastmojo-theatre-root');
-                            if (root && root.classList.contains('is-locked')) return;
-                            if (shouldIgnore(ev.target)) return;
+                            if (root && root.classList.contains('is-locked')) return false;
+                            if (shouldIgnore(target)) return false;
                             let v = document.querySelector('.player-video');
-                            activeId = ev.pointerId;
-                            startX = ev.clientX;
-                            startY = ev.clientY;
+                            activeId = id;
+                            startX = x;
+                            startY = y;
+                            lastX = x;
+                            lastY = y;
                             stageRect = stage.getBoundingClientRect();
                             startVol = typeof window.__fma_volume === 'number' ? window.__fma_volume : 100;
                             startBright = typeof window.__fma_brightness === 'number' ? window.__fma_brightness : 0.75;
                             startTime = v ? (v.currentTime || 0) : 0;
                             startDur = v && isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
                             dragMode = null;
-                            if (stage.setPointerCapture && ev.pointerId !== undefined) {
-                                try { stage.setPointerCapture(ev.pointerId); } catch (_) {}
-                            }
-                        });
-                        stage.addEventListener('pointermove', function(ev) {
-                            if (activeId === null || ev.pointerId !== activeId || !stageRect) return;
-                            let dx = ev.clientX - startX;
-                            let dy = ev.clientY - startY;
+                            return true;
+                        };
+                        let moveGesture = function(id, x, y, ev) {
+                            if (activeId === null || id !== activeId || !stageRect) return;
+                            lastX = x;
+                            lastY = y;
+                            let dx = x - startX;
+                            let dy = y - startY;
                             if (!dragMode) {
-                                if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) {
+                                if (Math.abs(dx) > 10 && Math.abs(dx) >= Math.abs(dy)) {
                                     dragMode = 'seek';
-                                } else if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) {
+                                } else if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) {
                                     let relX = (startX - stageRect.left) / Math.max(1, stageRect.width);
                                     dragMode = relX >= 0.5 ? 'volume' : 'brightness';
                                 }
                             }
                             if (!dragMode) return;
+                            if (ev && ev.cancelable) ev.preventDefault();
                             if (dragMode === 'seek') {
                                 let v = document.querySelector('.player-video');
                                 if (!v) return;
@@ -5333,15 +5957,12 @@ fn MediaPlayerModal(
                                 self.setBrightness(nextBright);
                                 self.showGestureHud('Brightness ' + Math.round(nextBright * 100) + '%');
                             }
-                        });
-                        let endPointer = function(ev) {
-                            if (activeId === null || ev.pointerId !== activeId) return;
-                            if (stage.releasePointerCapture && ev.pointerId !== undefined) {
-                                try { stage.releasePointerCapture(ev.pointerId); } catch (_) {}
-                            }
+                        };
+                        let finishGesture = function(id, tapX) {
+                            if (activeId === null || id !== activeId) return;
                             let wasDrag = dragMode !== null;
                             let rect = stageRect;
-                            let tapX = ev.clientX;
+                            let x = typeof tapX === 'number' ? tapX : lastX;
                             activeId = null;
                             dragMode = null;
                             stageRect = null;
@@ -5350,7 +5971,7 @@ fn MediaPlayerModal(
                             if (root && root.classList.contains('is-locked')) return;
                             let v = document.querySelector('.player-video');
                             if (!v) return;
-                            let relX = (tapX - rect.left) / Math.max(1, rect.width);
+                            let relX = (x - rect.left) / Math.max(1, rect.width);
                             if (relX < 0.33) {
                                 let t = Math.max(0, (v.currentTime || 0) - 10);
                                 v.currentTime = t;
@@ -5372,13 +5993,57 @@ fn MediaPlayerModal(
                                 }
                             }
                         };
-                        stage.addEventListener('pointerup', endPointer);
-                        stage.addEventListener('pointercancel', function(ev) {
-                            if (activeId !== null && ev.pointerId === activeId) {
+                        let cancelGesture = function(id) {
+                            if (activeId !== null && id === activeId) {
                                 activeId = null;
                                 dragMode = null;
                                 stageRect = null;
                             }
+                        };
+                        // Dedicated touch events (passive: false) prevent Android WebView from hijacking horizontal swipe.
+                        stage.addEventListener('touchstart', function(ev) {
+                            if (!ev.touches || ev.touches.length !== 1) return;
+                            let t = ev.touches[0];
+                            beginGesture('t' + t.identifier, t.clientX, t.clientY, ev.target);
+                        }, { passive: true });
+                        stage.addEventListener('touchmove', function(ev) {
+                            if (!ev.touches || ev.touches.length !== 1) return;
+                            let t = ev.touches[0];
+                            moveGesture('t' + t.identifier, t.clientX, t.clientY, ev);
+                        }, { passive: false });
+                        stage.addEventListener('touchend', function(ev) {
+                            let t = ev.changedTouches && ev.changedTouches[0];
+                            if (!t) return;
+                            if (dragMode !== null && ev.cancelable) ev.preventDefault();
+                            finishGesture('t' + t.identifier, t.clientX);
+                        }, { passive: false });
+                        stage.addEventListener('touchcancel', function(ev) {
+                            let t = ev.changedTouches && ev.changedTouches[0];
+                            if (t) cancelGesture('t' + t.identifier);
+                        }, { passive: true });
+                        // Pointer events for mouse / pen (skip touch so Android never double-fires).
+                        stage.addEventListener('pointerdown', function(ev) {
+                            if (ev.pointerType === 'touch') return;
+                            if (ev.button !== 0 && ev.pointerType === 'mouse') return;
+                            if (!beginGesture(ev.pointerId, ev.clientX, ev.clientY, ev.target)) return;
+                            if (stage.setPointerCapture && ev.pointerId !== undefined) {
+                                try { stage.setPointerCapture(ev.pointerId); } catch (_) {}
+                            }
+                        });
+                        stage.addEventListener('pointermove', function(ev) {
+                            if (ev.pointerType === 'touch') return;
+                            moveGesture(ev.pointerId, ev.clientX, ev.clientY, ev);
+                        });
+                        stage.addEventListener('pointerup', function(ev) {
+                            if (ev.pointerType === 'touch') return;
+                            if (stage.releasePointerCapture && ev.pointerId !== undefined) {
+                                try { stage.releasePointerCapture(ev.pointerId); } catch (_) {}
+                            }
+                            finishGesture(ev.pointerId, ev.clientX);
+                        });
+                        stage.addEventListener('pointercancel', function(ev) {
+                            if (ev.pointerType === 'touch') return;
+                            cancelGesture(ev.pointerId);
                         });
                     },
                     setAudioDelay: function(sec) {
@@ -6526,6 +7191,42 @@ fn MediaPlayerModal(
                                 }
                             }
                             button {
+                                class: if vid_fav() { "mx-quick-btn active" } else { "mx-quick-btn" },
+                                r#type: "button",
+                                title: if vid_fav() { "Remove from Favourites" } else { "Add to Favourites" },
+                                aria_label: if vid_fav() { "Remove from Favourites" } else { "Add to Favourites" },
+                                aria_pressed: vid_fav(),
+                                onclick: {
+                                    let fk = fav_key_init.clone();
+                                    move |_| {
+                                        let next = !vid_fav();
+                                        vid_fav.set(next);
+                                        let fk_j = serde_json::to_string(&fk).unwrap_or_else(|_| "\"\"".to_string());
+                                        let _ = document::eval(&format!(
+                                            "try {{ \
+                                                let l = JSON.parse(localStorage.getItem('fma_gallery_favs') || '[]'); \
+                                                if (!Array.isArray(l)) l = []; \
+                                                const i = l.indexOf({fk_j}); \
+                                                if ({next}) {{ if (i < 0) l.push({fk_j}); }} \
+                                                else {{ if (i >= 0) l.splice(i, 1); }} \
+                                                localStorage.setItem('fma_gallery_favs', JSON.stringify(l)); \
+                                            }} catch (_) {{}}"
+                                        ));
+                                    }
+                                },
+                                svg {
+                                    width: "19",
+                                    height: "19",
+                                    view_box: "0 0 24 24",
+                                    fill: if vid_fav() { "#ef4444" } else { "none" },
+                                    stroke: if vid_fav() { "#ef4444" } else { "currentColor" },
+                                    stroke_width: "1.9",
+                                    stroke_linecap: "round",
+                                    stroke_linejoin: "round",
+                                    path { d: "M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" }
+                                }
+                            }
+                            button {
                                 class: "mx-quick-btn",
                                 r#type: "button",
                                 title: "Capture Frame Snapshot (S)",
@@ -6817,38 +7518,6 @@ fn MediaPlayerModal(
                                                 Icon { kind: IconKind::AspectRatio, size: 17 }
                                                 span { "{ar_short}" }
                                             }
-                                        }
-                                    }
-                                    button {
-                                        id: "theatre-fullscreen-btn",
-                                        class: "mx-icon-btn",
-                                        r#type: "button",
-                                        title: if is_expanded() { "Restore Window (Esc / F)" } else { "Expand to Fullscreen (F)" },
-                                        aria_label: if is_expanded() { "Exit fullscreen" } else { "Enter fullscreen" },
-                                        onclick: move |_| {
-                                            let next = !is_expanded();
-                                            is_expanded.set(next);
-                                            spawn(async move {
-                                                let _ = document::eval(
-                                                    "let el = document.getElementById('fastmojo-theatre-root');
-                                                     if (el) {
-                                                         if (document.fullscreenElement) {
-                                                             document.exitFullscreen().catch(function(){});
-                                                             el.classList.remove('is-fullscreen');
-                                                             el.classList.remove('is-expanded');
-                                                         } else {
-                                                             el.requestFullscreen().catch(function(){});
-                                                             el.classList.add('is-fullscreen');
-                                                             el.classList.add('is-expanded');
-                                                         }
-                                                     }"
-                                                );
-                                            });
-                                        },
-                                        if is_expanded() {
-                                            Icon { kind: IconKind::Minimize, size: 20 }
-                                        } else {
-                                            Icon { kind: IconKind::Maximize, size: 20 }
                                         }
                                     }
                                 }

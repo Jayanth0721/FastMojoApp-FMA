@@ -69,7 +69,7 @@ pub fn AppShell() -> Element {
         }
     }));
     let show_topbar_back = !matches!(current_route, Route::Home {});
-    let hide_shell_topbar = matches!(current_route, Route::Trash {});
+    let hide_shell_topbar = matches!(current_route, Route::Trash {} | Route::Files {});
     let fullscreen_content = matches!(current_route, Route::Trash {} | Route::Files {});
     let back_target_label = {
         let trail = route_trail.read();

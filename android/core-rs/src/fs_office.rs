@@ -1463,47 +1463,56 @@ fn parse_slide_canvas(
                         }
                     }
                     let text = cur_lines.join("\n");
-                    if elements.len() < MAX_SLIDE_ELEMENTS && tw > 1.0 && th > 1.0 {
-                        if !text.is_empty() {
-                            let mut final_runs = std::mem::take(&mut cur_runs);
-                            let mut final_font = cur_font;
-                            if cur_font_scale < 0.999 {
-                                final_font *= cur_font_scale;
-                                for r in &mut final_runs {
-                                    if r.font_size > 1.0 {
-                                        r.font_size *= cur_font_scale;
-                                    }
+                    if elements.len() < MAX_SLIDE_ELEMENTS && !text.is_empty() {
+                        let has_geo = tw > 1.0 && th > 1.0;
+                        let (fx, fy, fw, fh) = if has_geo {
+                            (tx, ty, tw, th)
+                        } else {
+                            let existing_texts = elements.iter().filter(|e| e.kind == "text").count();
+                            if existing_texts == 0 {
+                                (56.0, 56.0, 848.0, 110.0)
+                            } else {
+                                (56.0, (182.0 + (existing_texts.saturating_sub(1) as f64) * 120.0).min(420.0), 848.0, 300.0)
+                            }
+                        };
+                        let mut final_runs = std::mem::take(&mut cur_runs);
+                        let mut final_font = cur_font;
+                        if cur_font_scale < 0.999 {
+                            final_font *= cur_font_scale;
+                            for r in &mut final_runs {
+                                if r.font_size > 1.0 {
+                                    r.font_size *= cur_font_scale;
                                 }
                             }
-                            elements.push(OfficeSlideElement {
-                                kind: "text".to_string(),
-                                x: tx,
-                                y: ty,
-                                w: tw,
-                                h: th,
-                                text,
-                                fill: cur_fill.clone(),
-                                color: cur_color.clone(),
-                                font_size: final_font,
-                                font_family: cur_font_family.clone(),
-                                bold: cur_bold,
-                                align: cur_align.clone(),
-                                src: String::new(),
-                                shape: cur_shape.clone(),
-                                runs: final_runs,
-                            });
-                        } else if !cur_fill.is_empty() {
-                            elements.push(OfficeSlideElement {
-                                kind: "rect".to_string(),
-                                x: cur_x,
-                                y: cur_y,
-                                w: cur_w,
-                                h: cur_h,
-                                fill: cur_fill.clone(),
-                                shape: cur_shape.clone(),
-                                ..Default::default()
-                            });
                         }
+                        elements.push(OfficeSlideElement {
+                            kind: "text".to_string(),
+                            x: fx,
+                            y: fy,
+                            w: fw,
+                            h: fh,
+                            text,
+                            fill: cur_fill.clone(),
+                            color: cur_color.clone(),
+                            font_size: final_font,
+                            font_family: cur_font_family.clone(),
+                            bold: cur_bold,
+                            align: cur_align.clone(),
+                            src: String::new(),
+                            shape: cur_shape.clone(),
+                            runs: final_runs,
+                        });
+                    } else if elements.len() < MAX_SLIDE_ELEMENTS && tw > 1.0 && th > 1.0 && !cur_fill.is_empty() {
+                        elements.push(OfficeSlideElement {
+                            kind: "rect".to_string(),
+                            x: cur_x,
+                            y: cur_y,
+                            w: cur_w,
+                            h: cur_h,
+                            fill: cur_fill.clone(),
+                            shape: cur_shape.clone(),
+                            ..Default::default()
+                        });
                     }
                 }
                 b"pic" if in_pic => {
@@ -1595,10 +1604,10 @@ fn load_layer_backdrop(
         }
     }
     let (bg, all_els, _, _) = parse_slide_canvas(&xml, &rid_to_url, theme_colors);
-    // Keep only non-text decorative background shapes/logos (skip master placeholder text).
+    // Keep non-text decorative background shapes/logos and template bg images (skip master placeholder text).
     let static_els = all_els
         .into_iter()
-        .filter(|el| el.kind == "rect" || el.kind == "image")
+        .filter(|el| el.kind == "rect" || el.kind == "image" || el.kind == "bg_image")
         .collect();
     (bg, static_els)
 }

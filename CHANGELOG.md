@@ -2,6 +2,22 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.48]
+### Added
+- **Photos | Albums | Create bottom bar & smart Albums view** — Browse pinned smart albums (**Recent**, **Camera**, **Videos**, **Screenshots**, **Favourites**) plus **More albums** grouped automatically from device folders.
+- **5-button Media multi-select pill & More popover** — Long-press in Photos/Videos/Audio now shows **Share**, **Favourite**, **Create**, **Delete**, and **More** (**Move to album**, **Copy to album**, **Adjust date & time**, **Create GIF**, **Convert to PDF**, **Set as private**).
+- **Video Player Favourite shortcut** — Added a heart button right next to **1X** speed to favourite videos straight into **Albums → Favourites**, and removed the extra square fullscreen button next to **Fit**.
+
+### Improved
+- **Clean File Manager mobile header & 2-line rows** — Removed the global search topbar on File Manager; added `←` Back, `+` (**New folder** / **Add files**), Search, and `⋮` buttons, and formatted mobile rows as `Name` with `Size | DD/MM/YYYY` underneath while keeping theme icons.
+
+### Fixed
+- **Video left/right swipe-to-seek** — Added `touch-action: none` on `.player-video` and dedicated `touchmove` (`passive: false`) handling with `preventDefault()` so Android WebView no longer cancels horizontal seek swipes.
+- **PPTX blank green slide bug** — Fixed inherited slide placeholder text being dropped when `<a:ext>` is omitted, kept `bg_image` in master/layout backdrops, and added a fallback text overlay card so slides never render blank.
+- **PPT/PPTX filter completeness** — Raised Documents scan limit (`1000` → `3000`), merged dedicated `ext:ppt ext:pptx ext:odp ext:pps ext:ppsx ext:pptm` searches on load & refresh, and added comma-split support to `ext:` queries.
+- **PDF Workbench full-screen continuous scroll** — Raised `.acrobat-shell.has-open-pdf` above the global search topbar and stopped flex column shrinking so every PDF page renders at full readable height and scrolls smoothly.
+- **Persistent Favourites** — Loaded `fma_gallery_favs` from `localStorage` on startup and saved toggles from the single-photo viewer as well as multi-select and Video Player.
+
 ## [v0.9.47]
 ### Added
 - **Upcoming Cleaner & Performance sidebar entries** — Added **Cleaner** (TreeSize + Revo-inspired space/leftover cleaner) and **Performance** (cross-platform Rust Task Manager inspired by `RustWTM` and `android-rust-taskmanager`) with **Soon** badges and tap-to-open preview popups.

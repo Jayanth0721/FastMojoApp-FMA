@@ -208,6 +208,7 @@ pub fn Files() -> Element {
     let mut docs_confirm_delete = use_signal(|| false);
     let nav_back_home = use_navigator();
     let mut mobile_tools_open = use_signal(|| false);
+    let mut plus_menu_open = use_signal(|| false);
     let mut mobile_tools_cat = use_signal(|| "create".to_string());
     let mut address_bar_open = use_signal(|| false);
     let mut mobile_search_open = use_signal(|| false);
@@ -261,12 +262,22 @@ pub fn Files() -> Element {
                         }
                         Err(_) => (None, None),
                     };
-                    match api_c.fs_search("type:document", scan_root.as_deref(), 1000, false).await {
+                    match api_c.fs_search("type:document", scan_root.as_deref(), 3000, false).await {
                         Ok(r) => {
                             let mut entries = r.entries;
                             entries.retain(|e| !e.is_dir);
                             let mut seen: std::collections::HashSet<String> =
                                 entries.iter().map(|e| e.path.to_lowercase()).collect();
+                            if let Ok(ppt_res) = api_c
+                                .fs_search("ext:ppt ext:pptx ext:odp ext:pps ext:ppsx ext:pptm", scan_root.as_deref(), 500, false)
+                                .await
+                            {
+                                for e in ppt_res.entries {
+                                    if !e.is_dir && seen.insert(e.path.to_lowercase()) {
+                                        entries.push(e);
+                                    }
+                                }
+                            }
                             if let Some(cr) = conv_root.as_deref() {
                                 if let Ok(cr_res) = api_c.fs_search("type:document", Some(cr), 300, false).await {
                                     for e in cr_res.entries {
@@ -2169,27 +2180,92 @@ pub fn Files() -> Element {
 
             // ---- Title row ----
             div { class: "fs-title-row",
+                button {
+                    class: "icon-button fs-mob-back-btn",
+                    r#type: "button",
+                    aria_label: "Back to Home",
+                    onclick: move |_| {
+                        nav_back_home.push(Route::Home {});
+                    },
+                    Icon { kind: IconKind::ChevronLeft, size: 20 }
+                }
                 div { class: "fs-title-left",
                     div { class: "fs-title-inline",
                         h1 { "File Manager" }
+                    }
+                    span { class: "fs-title-path", title: "{active_path_display}",
                         if active_total_items > 0 {
-                            span { class: "fs-title-count",
-                                if active_total_items == 1 { "1 item" } else { "{active_total_items} items" }
-                            }
+                            if active_total_items == 1 { "1 item in total" } else { "{active_total_items} items in total" }
+                        } else {
+                            "{active_path_display}"
                         }
                     }
-                    span { class: "fs-title-path", title: "{active_path_display}", "{active_path_display}" }
                 }
-                button {
-                    class: if mobile_tools_open() { "icon-button fs-mobile-tools-btn active" } else { "icon-button fs-mobile-tools-btn" },
-                    r#type: "button",
-                    title: if mobile_tools_open() { "Hide tools" } else { "Tools & options" },
-                    aria_label: if mobile_tools_open() { "Hide tools" } else { "Tools & options" },
-                    onclick: move |_| mobile_tools_open.set(!mobile_tools_open()),
-                    if mobile_tools_open() {
-                        Icon { kind: IconKind::Close, size: 18 }
-                    } else {
-                        span { class: "gdoc-dots", "⋮" }
+                div { class: "fs-mob-header-actions",
+                    button {
+                        class: if plus_menu_open() { "icon-button fs-mob-circle-btn active" } else { "icon-button fs-mob-circle-btn" },
+                        r#type: "button",
+                        title: "New folder or add files",
+                        aria_label: "Create or add files",
+                        onclick: move |_| {
+                            mobile_tools_open.set(false);
+                            plus_menu_open.set(!plus_menu_open());
+                        },
+                        Icon { kind: IconKind::Plus, size: 19 }
+                    }
+                    button {
+                        class: if mobile_tools_open() { "icon-button fs-mob-circle-btn active" } else { "icon-button fs-mob-circle-btn" },
+                        r#type: "button",
+                        title: "Search & tools",
+                        aria_label: "Search",
+                        onclick: move |_| {
+                            plus_menu_open.set(false);
+                            mobile_tools_open.set(true);
+                        },
+                        Icon { kind: IconKind::Search, size: 18 }
+                    }
+                    button {
+                        class: if mobile_tools_open() { "icon-button fs-mob-circle-btn active" } else { "icon-button fs-mob-circle-btn" },
+                        r#type: "button",
+                        title: if mobile_tools_open() { "Hide tools" } else { "Tools & options" },
+                        aria_label: if mobile_tools_open() { "Hide tools" } else { "Tools & options" },
+                        onclick: move |_| {
+                            plus_menu_open.set(false);
+                            mobile_tools_open.set(!mobile_tools_open());
+                        },
+                        if mobile_tools_open() {
+                            Icon { kind: IconKind::Close, size: 18 }
+                        } else {
+                            span { class: "gdoc-dots", "⋮" }
+                        }
+                    }
+                }
+                if plus_menu_open() {
+                    div {
+                        class: "fs-plus-backdrop",
+                        onclick: move |_| plus_menu_open.set(false),
+                    }
+                    div {
+                        class: "fs-plus-menu",
+                        role: "menu",
+                        button {
+                            class: "fs-plus-item",
+                            r#type: "button",
+                            onclick: move |_| {
+                                plus_menu_open.set(false);
+                                open_new_folder.call(());
+                            },
+                            "New folder"
+                        }
+                        button {
+                            class: "fs-plus-item",
+                            r#type: "button",
+                            onclick: move |_| {
+                                plus_menu_open.set(false);
+                                let _ = document::eval("var inp=document.querySelector('input[type=\"file\"]');if(inp)inp.click();");
+                            },
+                            "Add files"
+                        }
                     }
                 }
                 div { class: "fs-title-actions",
@@ -3951,7 +4027,7 @@ pub fn Files() -> Element {
                                 "pdf" => ext == "pdf",
                                 "doc" => matches!(ext.as_str(), "doc" | "docx" | "rtf" | "odt"),
                                 "xls" => matches!(ext.as_str(), "xls" | "xlsx" | "csv" | "ods"),
-                                "ppt" => matches!(ext.as_str(), "ppt" | "pptx" | "odp"),
+                                "ppt" => matches!(ext.as_str(), "ppt" | "pptx" | "odp" | "pps" | "ppsx" | "pptm"),
                                 "txt" => matches!(ext.as_str(), "txt" | "md" | "log" | "json"),
                                 _ => true,
                             };
@@ -4174,12 +4250,22 @@ pub fn Files() -> Element {
                                                                 }
                                                                 Err(_) => (None, None),
                                                             };
-                                                            match api_c.fs_search("type:document", scan_root.as_deref(), 1000, false).await {
+                                                            match api_c.fs_search("type:document", scan_root.as_deref(), 3000, false).await {
                                                                 Ok(r) => {
                                                                     let mut entries = r.entries;
                                                                     entries.retain(|e| !e.is_dir);
                                                                     let mut seen: std::collections::HashSet<String> =
                                                                         entries.iter().map(|e| e.path.to_lowercase()).collect();
+                                                                    if let Ok(ppt_res) = api_c
+                                                                        .fs_search("ext:ppt ext:pptx ext:odp ext:pps ext:ppsx ext:pptm", scan_root.as_deref(), 500, false)
+                                                                        .await
+                                                                    {
+                                                                        for e in ppt_res.entries {
+                                                                            if !e.is_dir && seen.insert(e.path.to_lowercase()) {
+                                                                                entries.push(e);
+                                                                            }
+                                                                        }
+                                                                    }
                                                                     if let Some(cr) = conv_root.as_deref() {
                                                                         if let Ok(cr_res) = api_c.fs_search("type:document", Some(cr), 300, false).await {
                                                                             for e in cr_res.entries {
@@ -4429,7 +4515,7 @@ fn doc_badge_class(ext: &str) -> &'static str {
         "pdf" => "pdf",
         "doc" | "docx" | "rtf" | "odt" => "doc",
         "xls" | "xlsx" | "csv" | "ods" => "xls",
-        "ppt" | "pptx" | "odp" => "ppt",
+        "ppt" | "pptx" | "odp" | "pps" | "ppsx" | "pptm" => "ppt",
         _ => "txt",
     }
 }
@@ -4440,7 +4526,7 @@ fn doc_badge_label(ext: &str) -> &'static str {
         "doc" | "docx" => "DOC",
         "xls" | "xlsx" => "XLS",
         "csv" => "CSV",
-        "ppt" | "pptx" => "PPT",
+        "ppt" | "pptx" | "pps" | "ppsx" | "pptm" => "PPT",
         "txt" => "TXT",
         "md" => "MD",
         _ => "FILE",

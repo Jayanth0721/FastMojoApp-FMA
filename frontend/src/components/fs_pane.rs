@@ -2911,6 +2911,33 @@ pub fn render_pane(
                                     let size_txt = entry_size_label(&entry, &folder_sizes_snap, "—");
                                     let type_txt = type_label(&entry);
                                     let modified_txt = format_modified(entry.modified_ms);
+                                    let dmy_txt = {
+                                        if entry.modified_ms == 0 {
+                                            String::new()
+                                        } else {
+                                            let z = (entry.modified_ms / 86_400_000) as i64 + 719_468;
+                                            let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+                                            let doe = (z - era * 146_097) as u64;
+                                            let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+                                            let y = yoe as i64 + era * 400;
+                                            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+                                            let mp = (5 * doy + 2) / 153;
+                                            let d = doy - (153 * mp + 2) / 5 + 1;
+                                            let m = if mp < 10 { mp + 3 } else { mp - 9 };
+                                            let y_adj = if m <= 2 { y + 1 } else { y };
+                                            format!("{d:02}/{m:02}/{y_adj}")
+                                        }
+                                    };
+                                    let sub_mobile = {
+                                        let mut parts: Vec<String> = Vec::new();
+                                        if size_txt != "—" && !size_txt.is_empty() {
+                                            parts.push(size_txt.clone());
+                                        }
+                                        if !dmy_txt.is_empty() {
+                                            parts.push(dmy_txt);
+                                        }
+                                        parts.join(" | ")
+                                    };
                                     let is_checked = selected_snapshot.contains(&entry.path);
                                     rsx! {
                                         div {
@@ -2924,8 +2951,13 @@ pub fn render_pane(
                                             },
                                             ondoubleclick: move |_| entry_open.call(idx),
                                             div { class: "fs-col fs-col-name",
-                                                Icon { kind: kind_icon(&entry.kind, entry.is_dir), size: 16 }
-                                                span { class: "fs-entry-name", "{entry.name}" }
+                                                Icon { kind: kind_icon(&entry.kind, entry.is_dir), size: 22 }
+                                                div { class: "fs-entry-text-stack",
+                                                    span { class: "fs-entry-name", "{entry.name}" }
+                                                    if !sub_mobile.is_empty() {
+                                                        span { class: "fs-entry-sub-mobile", "{sub_mobile}" }
+                                                    }
+                                                }
                                             }
                                             div { class: "fs-col fs-col-size", "{size_txt}" }
                                             div { class: "fs-col fs-col-type", "{type_txt}" }
