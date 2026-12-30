@@ -2,6 +2,20 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.45]
+### Added
+- **Blueprint isometric Quick Actions icons** — Upgraded all 5 Home Quick Actions cards (**Play Media**, **Convert & PDF**, **Open Vault**, **File Manager**, **Sync Server**) with crisp wireframe isometric icons.
+- **PPTX template background images** — Slides now display full-bleed design/template background images inherited from masters and layouts behind slide content.
+
+### Improved
+- **Full-screen scrolling PDF Workbench** — Opening a PDF in Workbench now launches as a full-screen dedicated page defaulting to continuous vertical scroll across all pages.
+- **Handcrafted sticky-note Future Work** — Redesigned pinned yellow notes with true square proportion, faint ruled lines, curled bottom corner, `UP NEXT` pill, and 3D glossy red pushpin.
+- **Cleaner Home & About** — Moved the **Welcome to FastMojo** banner and full emblem from Home to **About** so Home opens directly on Storage.
+
+### Fixed
+- **DOCX table bleed & mobile images** — Gave tables a solid opaque background with wrapping cells so background text no longer bleeds through, and stacked embedded figures cleanly at full width on mobile.
+- **PPTX table parsing & display** — Captured text inside table cells reliably and rendered crisp white slide tables with bold headers and wrapped cells right beneath each slide.
+
 ## [v0.9.44]
 ### Fixed
 - **Video horizontal swipe-to-seek** — Swiping left/right on a video now smoothly scrubs through playback (with live HUD time readout) instead of triggering the tap `±10s` jump.

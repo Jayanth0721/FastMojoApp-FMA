@@ -79,24 +79,32 @@ pub fn Roadmap() -> Element {
                                 span { class: "sticky-pin", aria_hidden: "true",
                                     svg {
                                         view_box: "0 0 40 44",
-                                        width: "34",
-                                        height: "36",
+                                        width: "38",
+                                        height: "42",
                                         // Pin shadow on paper
-                                        ellipse { cx: "16", cy: "31", rx: "6.5", ry: "4.5", fill: "rgba(120, 72, 16, 0.36)" }
+                                        ellipse { cx: "16", cy: "31", rx: "7", ry: "4.6", fill: "rgba(120, 72, 16, 0.38)" }
                                         // Pin stem
-                                        path { d: "M17.5 22 L15 30", stroke: "#8f1d1d", stroke_width: "3", stroke_linecap: "round" }
+                                        path { d: "M17.5 22 L15 30", stroke: "#7f1d1d", stroke_width: "3.2", stroke_linecap: "round" }
                                         // Pin collar
-                                        ellipse { cx: "20", cy: "20", rx: "8.5", ry: "6.2", fill: "#b91c1c" }
-                                        // Pin head (bright red)
-                                        circle { cx: "23", cy: "11.5", r: "7.8", fill: "#ef4444" }
+                                        ellipse { cx: "20", cy: "20", rx: "8.8", ry: "6.4", fill: "#b91c1c" }
+                                        // Pin head (bright glossy red)
+                                        circle { cx: "23", cy: "11.5", r: "8", fill: "#ef4444" }
                                         // Specular shine
-                                        ellipse { cx: "20.5", cy: "8.5", rx: "2.8", ry: "1.8", transform: "rotate(-28 20.5 8.5)", fill: "#fecaca", opacity: "0.85" }
+                                        ellipse { cx: "20.2", cy: "8.2", rx: "3", ry: "1.9", transform: "rotate(-28 20.2 8.2)", fill: "#fee2e2", opacity: "0.9" }
                                     }
                                 }
                                 div { class: "sticky-note-body",
+                                    span { class: "sticky-note-tag",
+                                        { format!("{:02} · UP NEXT", idx + 1) }
+                                    }
                                     strong { class: "sticky-note-title", "{title}" }
                                     p { class: "sticky-note-text", "{note}" }
+                                    div { class: "sticky-note-footer",
+                                        span { class: "sticky-note-dot", aria_hidden: "true" }
+                                        span { "Planned" }
+                                    }
                                 }
+                                span { class: "sticky-curl", aria_hidden: "true" }
                             }
                         }
                     }

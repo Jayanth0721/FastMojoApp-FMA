@@ -4,7 +4,6 @@ use dioxus::prelude::*;
 use crate::api::use_api_client;
 use crate::app::{HandoffState, HomeStatsState, Route};
 use crate::components::icons::{Icon, IconKind};
-use crate::components::logo::Logo;
 use crate::components::toast::use_toast;
 use crate::path_display::friendly_storage_path;
 
@@ -136,6 +135,122 @@ fn format_disk_bytes(bytes: u64) -> String {
         }
     } else {
         format!("{:.2} TB", b / TB)
+    }
+}
+
+/// Crisp isometric blueprint wireframe icons for Quick Actions matching `blueprint.rs`.
+fn iso_qa_icon(kind: &str) -> Element {
+    match kind {
+        // 01: Isometric cinema display with cyan play triangle
+        "media" => rsx! {
+            svg {
+                view_box: "0 0 64 64",
+                width: "56",
+                height: "56",
+                fill: "none",
+                stroke_linecap: "round",
+                stroke_linejoin: "round",
+                // Base plinth
+                polygon { points: "10,43 32,55 54,43 32,31", fill: "#0e1522", stroke: "#64748b", stroke_width: "1.4" }
+                polygon { points: "10,43 32,55 32,59 10,47", fill: "#0b0f16", stroke: "#94a3b8", stroke_width: "1.4" }
+                polygon { points: "32,55 54,43 54,47 32,59", fill: "#090d14", stroke: "#94a3b8", stroke_width: "1.4" }
+                // Slanted screen frame
+                polygon { points: "16,18 48,8 48,34 16,44", fill: "#0d1420", stroke: "#f8fafc", stroke_width: "1.9" }
+                polygon { points: "20,21 44,13.5 44,31 20,38.5", fill: "#0a1019", stroke: "#475569", stroke_width: "1.2" }
+                // Cyan play triangle
+                polygon { points: "28,23.5 38,23.5 28,33", fill: "rgba(56,189,248,0.16)", stroke: "#38bdf8", stroke_width: "2" }
+            }
+        },
+        // 02: Isometric stacked floating layers with cyan top sheet
+        "convert" => rsx! {
+            svg {
+                view_box: "0 0 64 64",
+                width: "56",
+                height: "56",
+                fill: "none",
+                stroke_linecap: "round",
+                stroke_linejoin: "round",
+                // Bottom layer
+                polygon { points: "32,33 54,44 32,55 10,44", fill: "#0e1522", stroke: "#64748b", stroke_width: "1.4" }
+                // Middle white layer
+                polygon { points: "32,22 54,33 32,44 10,33", fill: "#0b0f16", stroke: "#f8fafc", stroke_width: "1.8" }
+                // Top cyan floating layer
+                polygon { points: "32,10 52,20 32,30 12,20", fill: "#0c1824", stroke: "#38bdf8", stroke_width: "2" }
+                // Document lines inside top sheet
+                line { x1: "23", y1: "19", x2: "41", y2: "19", stroke: "#94a3b8", stroke_width: "1.5" }
+                line { x1: "26", y1: "23", x2: "38", y2: "23", stroke: "#e2e8f0", stroke_width: "1.5" }
+                // Tiny upward chevron accent
+                path { d: "M29 7.5L32 4.5L35 7.5", stroke: "#38bdf8", stroke_width: "1.8" }
+            }
+        },
+        // 03: Isometric vault notebook / secure knowledge cube
+        "vault" => rsx! {
+            svg {
+                view_box: "0 0 64 64",
+                width: "56",
+                height: "56",
+                fill: "none",
+                stroke_linecap: "round",
+                stroke_linejoin: "round",
+                // Back cube depth
+                polygon { points: "32,10 52,21 52,44 32,55 12,44 12,21", fill: "#0d1420", stroke: "#f8fafc", stroke_width: "1.8" }
+                // Center vertical divider & top crease
+                path { d: "M12,21 L32,32 L52,21", stroke: "#f8fafc", stroke_width: "1.6" }
+                line { x1: "32", y1: "32", x2: "32", y2: "55", stroke: "#64748b", stroke_width: "1.4" }
+                // Ruled note lines on right face
+                line { x1: "37", y1: "36", x2: "47", y2: "30.5", stroke: "#94a3b8", stroke_width: "1.4" }
+                line { x1: "37", y1: "42", x2: "45", y2: "37.5", stroke: "#64748b", stroke_width: "1.4" }
+                // Cyan keyhole emblem on left face
+                circle { cx: "22", cy: "37", r: "4", fill: "rgba(56,189,248,0.14)", stroke: "#38bdf8", stroke_width: "1.9" }
+                line { x1: "22", y1: "41", x2: "22", y2: "45", stroke: "#38bdf8", stroke_width: "1.9" }
+            }
+        },
+        // 04: Isometric 3D folder stack with cyan active tab
+        "files" => rsx! {
+            svg {
+                view_box: "0 0 64 64",
+                width: "56",
+                height: "56",
+                fill: "none",
+                stroke_linecap: "round",
+                stroke_linejoin: "round",
+                // Back folder plate
+                polygon { points: "12,24 22,18 34,24 52,14 52,38 12,56", fill: "#0c121d", stroke: "#64748b", stroke_width: "1.4" }
+                // Inner floating document edge (cyan)
+                polygon { points: "18,22 36,12 46,17 28,27", fill: "#0e1d2b", stroke: "#38bdf8", stroke_width: "1.8" }
+                // Front folder body
+                polygon { points: "10,30 32,42 54,30 54,44 32,56 10,44", fill: "#0d1420", stroke: "#f8fafc", stroke_width: "1.8" }
+                polygon { points: "10,30 32,18 54,30 32,42", fill: "#111a28", stroke: "#f8fafc", stroke_width: "1.6" }
+                // Cyan active folder tab dot
+                line { x1: "16", y1: "39", x2: "24", y2: "43.5", stroke: "#38bdf8", stroke_width: "1.9" }
+            }
+        },
+        // 05: Isometric twin server rack towers with cyan sync link
+        _ => rsx! {
+            svg {
+                view_box: "0 0 64 64",
+                width: "56",
+                height: "56",
+                fill: "none",
+                stroke_linecap: "round",
+                stroke_linejoin: "round",
+                // Left taller server tower
+                polygon { points: "14,20 26,13 38,20 26,27", fill: "#111a28", stroke: "#f8fafc", stroke_width: "1.6" }
+                polygon { points: "14,20 26,27 26,51 14,44", fill: "#0b0f16", stroke: "#f8fafc", stroke_width: "1.6" }
+                polygon { points: "26,27 38,20 38,44 26,51", fill: "#0e1522", stroke: "#94a3b8", stroke_width: "1.4" }
+                line { x1: "17", y1: "28", x2: "23", y2: "31.5", stroke: "#64748b", stroke_width: "1.4" }
+                line { x1: "17", y1: "34", x2: "23", y2: "37.5", stroke: "#64748b", stroke_width: "1.4" }
+                // Right shorter server tower
+                polygon { points: "32,29 42,23 52,29 42,35", fill: "#111a28", stroke: "#f8fafc", stroke_width: "1.6" }
+                polygon { points: "32,29 42,35 42,54 32,48", fill: "#0b0f16", stroke: "#f8fafc", stroke_width: "1.6" }
+                polygon { points: "42,35 52,29 52,48 42,54", fill: "#0e1522", stroke: "#94a3b8", stroke_width: "1.4" }
+                line { x1: "35", y1: "37", x2: "39", y2: "39.5", stroke: "#64748b", stroke_width: "1.4" }
+                // Cyan sync node link
+                line { x1: "8", y1: "38", x2: "14", y2: "34", stroke: "#38bdf8", stroke_width: "1.6" }
+                circle { cx: "8", cy: "38", r: "2.8", fill: "#0b0f16", stroke: "#38bdf8", stroke_width: "1.8" }
+                circle { cx: "14", cy: "49", r: "2.4", fill: "#0b0f16", stroke: "#38bdf8", stroke_width: "1.6" }
+            }
+        },
     }
 }
 
@@ -540,17 +655,6 @@ pub fn Home() -> Element {
 
     rsx! {
         div { class: "home-dashboard",
-            // Hero Welcome Banner (Concept A & Concept B)
-            section { class: "welcome-hero",
-                div { class: "welcome-hero-copy",
-                    h1 { "Welcome to FastMojo" }
-                    p { "A smarter way to manage your media, file & PDF studio, and local knowledge vault — 100% private and offline." }
-                }
-                div { class: "welcome-hero-art",
-                    Logo { compact: false }
-                }
-            }
-
             // Storage Overview
             section { class: "home-section home-storage-section",
                 div { class: "home-section-head",
@@ -771,22 +875,22 @@ pub fn Home() -> Element {
                 }
                 div { class: "quick-actions-grid",
                     Link { class: "quick-action-card", to: Route::Media {},
-                        div { class: "qa-icon-circle primary",
-                            Icon { kind: IconKind::Play, size: 18 }
+                        div { class: "qa-iso-icon",
+                            { iso_qa_icon("media") }
                         }
                         strong { "Play Media" }
                         span { "{media_total()} local & server files" }
                     }
                     Link { class: "quick-action-card", to: Route::Convert {},
-                        div { class: "qa-icon-circle",
-                            Icon { kind: IconKind::Convert, size: 18 }
+                        div { class: "qa-iso-icon",
+                            { iso_qa_icon("convert") }
                         }
                         strong { "Convert & PDF" }
                         span { "Convert, scan, sign & OCR" }
                     }
                     Link { class: "quick-action-card", to: Route::Vault {},
-                        div { class: "qa-icon-circle",
-                            Icon { kind: IconKind::Vault, size: 18 }
+                        div { class: "qa-iso-icon",
+                            { iso_qa_icon("vault") }
                         }
                         strong { "Open Vault" }
                         span { "{note_total()} Markdown notes" }
@@ -794,15 +898,15 @@ pub fn Home() -> Element {
                     Link {
                         class: "quick-action-card",
                         to: Route::Files {},
-                        div { class: "qa-icon-circle",
-                            Icon { kind: IconKind::Folder, size: 18 }
+                        div { class: "qa-iso-icon",
+                            { iso_qa_icon("files") }
                         }
                         strong { "File Manager" }
                         span { "Browse files, drives & transfer" }
                     }
                     Link { class: "quick-action-card", to: Route::Settings {},
-                        div { class: "qa-icon-circle",
-                            Icon { kind: IconKind::Server, size: 18 }
+                        div { class: "qa-iso-icon",
+                            { iso_qa_icon("sync") }
                         }
                         strong { "Sync Server" }
                         span { "CasaOS, NAS & settings" }

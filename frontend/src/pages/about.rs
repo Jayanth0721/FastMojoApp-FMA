@@ -2,6 +2,7 @@ use dioxus::prelude::*;
 
 use crate::components::blueprint::{BlueprintGraphic, BlueprintKind};
 use crate::components::icons::{Icon, IconKind};
+use crate::components::logo::Logo;
 
 const REPO_URL: &str = "https://github.com/Jayanth0721/FastMojoApp-FMA";
 const ISSUES_URL: &str = "https://github.com/Jayanth0721/FastMojoApp-FMA/issues";
@@ -43,6 +44,16 @@ pub fn About() -> Element {
                 }
             }
 
+            section { class: "welcome-hero",
+                div { class: "welcome-hero-copy",
+                    h1 { "Welcome to FastMojo" }
+                    p { "A smarter way to manage your media, file & PDF studio, and local knowledge vault — 100% private and offline." }
+                }
+                div { class: "welcome-hero-art",
+                    Logo { compact: false }
+                }
+            }
+
             // Isometric architecture diagram
             div { class: "blueprint-card",
                 div { class: "blueprint-card-header",
@@ -62,7 +73,7 @@ pub fn About() -> Element {
                     }
                     div { class: "tutorial-card-title",
                         span { "FASTMOJOAPP" }
-                        h3 { "FastMojoApp v0.9.44 · AGPL-3.0" }
+                        h3 { "FastMojoApp v0.9.45 · AGPL-3.0" }
                     }
                 }
                 div { class: "tutorial-card-body",

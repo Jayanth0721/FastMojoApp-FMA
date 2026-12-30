@@ -402,7 +402,7 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
     let mut hidden_layers = use_signal(Vec::<String>::new);
     let mut thumb_zoom = use_signal(|| 100i32);
     let mut toc_filter = use_signal(String::new);
-    let mut read_layout = use_signal(|| ReadLayout::Single);
+    let mut read_layout = use_signal(|| ReadLayout::Continuous);
     let mut companion_page_image = use_signal(String::new);
 
     // Search State ("Find text or tools")
@@ -820,7 +820,7 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
     };
 
     rsx! {
-        div { class: "pdfcraft-workbench acrobat-shell",
+        div { class: if has_pdf { "pdfcraft-workbench acrobat-shell has-open-pdf" } else { "pdfcraft-workbench acrobat-shell" },
             // Row 1: Acrobat Document Tab + Action Chrome Bar
             div { class: "acrobat-top-bar",
                 div { class: "acrobat-top-left",

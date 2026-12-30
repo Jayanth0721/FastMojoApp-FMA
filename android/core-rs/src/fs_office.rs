@@ -1135,7 +1135,7 @@ fn parse_slide_canvas(
                         }
                     }
                 }
-                b"t" if in_p => in_t = true,
+                b"t" if in_p || in_tc => in_t = true,
                 b"off" if in_sppr => {
                     cur_x = attr_f64(e, b"x").unwrap_or(0.0) / EMU_PER_PX;
                     cur_y = attr_f64(e, b"y").unwrap_or(0.0) / EMU_PER_PX;
@@ -1306,6 +1306,24 @@ fn parse_slide_canvas(
                         cur_rid = id;
                     }
                 }
+                b"blip" if in_bg => {
+                    if let Some(id) = attr_str(e, b"embed") {
+                        if let Some(url) = rid_to_url.get(&id) {
+                            elements.insert(
+                                0,
+                                OfficeSlideElement {
+                                    kind: "bg_image".to_string(),
+                                    x: 0.0,
+                                    y: 0.0,
+                                    w: 0.0,
+                                    h: 0.0,
+                                    src: url.clone(),
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                    }
+                }
                 b"buAutoNum" if in_p => {
                     let start = attr_f64(e, b"startAt").map(|n| n as u32).unwrap_or(1);
                     if auto_num == 0 {
@@ -1344,7 +1362,10 @@ fn parse_slide_canvas(
             }
             Ok(Event::End(ref e)) => match local_name(e.name().as_ref()) {
                 b"bg" => in_bg = false,
-                b"tbl" => in_tbl = false,
+                b"tbl" => {
+                    in_tbl = false;
+                    in_tc = false;
+                }
                 b"tc" if in_tc => {
                     in_tc = false;
                     if cur_trow.len() < MAX_XLSX_COLS {
@@ -1353,6 +1374,7 @@ fn parse_slide_canvas(
                     cur_cell.clear();
                 }
                 b"tr" if in_tbl => {
+                    in_tc = false;
                     if cur_trow.iter().any(|c| !c.is_empty()) && table_rows.len() < 40 {
                         table_rows.push(cur_trow.clone());
                     }

@@ -976,6 +976,18 @@ pub fn FsQuickLook(
                                                                             let wp = (el.w / sw) * 100.0;
                                                                             let hp = (el.h / sh) * 100.0;
                                                                             match el.kind.as_str() {
+                                                                                "bg_image" => {
+                                                                                    rsx! {
+                                                                                        img {
+                                                                                            key: "sel-{si}-{ei}",
+                                                                                            class: "gdoc-slide-el is-bg-img",
+                                                                                            style: "left:0;top:0;width:100%;height:100%;object-fit:cover;z-index:0;pointer-events:none;",
+                                                                                            src: "{el.src}",
+                                                                                            alt: "",
+                                                                                            loading: "lazy",
+                                                                                        }
+                                                                                    }
+                                                                                }
                                                                                 "image" => {
                                                                                     let st = format!("left:{lp:.2}%;top:{tp:.2}%;width:{wp:.2}%;height:{hp:.2}%;");
                                                                                     rsx! {
@@ -1063,7 +1075,7 @@ pub fn FsQuickLook(
                                                                     }
                                                                 }
                                                                 if !s.rows.is_empty() {
-                                                                    div { class: "gdoc-inline-table-wrap gdoc-slide-canvas-links",
+                                                                    div { class: "gdoc-inline-table-wrap gdoc-slide-table-wrap",
                                                                         table { class: "gdoc-sheet-table",
                                                                             tbody {
                                                                                 for (ri, row) in s.rows.iter().enumerate() {
