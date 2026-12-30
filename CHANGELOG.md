@@ -2,6 +2,13 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.47]
+### Added
+- **Upcoming Cleaner & Performance sidebar entries** — Added **Cleaner** (TreeSize + Revo-inspired space/leftover cleaner) and **Performance** (cross-platform Rust Task Manager inspired by `RustWTM` and `android-rust-taskmanager`) with **Soon** badges and tap-to-open preview popups.
+
+### Improved
+- **Cleaner sidebar grouping** — Moved **Settings** to the lower utility section alongside **Guide**, **Future Work**, and **About**.
+
 ## [v0.9.46]
 ### Added
 - **Native ExoPlayer background audio on Android** — Music playback now runs inside the foreground `StreamingService` so songs keep playing even if you swipe the app away from Recents, with lock-screen & notification Play/Pause, Seek, Previous, Next, auto-advance, audio focus, and headphone-unplug pause.

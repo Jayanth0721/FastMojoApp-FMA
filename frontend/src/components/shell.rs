@@ -42,6 +42,7 @@ pub fn AppShell() -> Element {
     let handoff = use_context::<HandoffState>();
     let mut desktop_open = use_signal(|| true);
     let mut mobile_open = use_signal(|| false);
+    let mut upcoming_modal = use_signal(|| Option::<&'static str>::None);
     let mut palette_open = use_signal(|| false);
     let mut palette_query = use_signal(String::new);
     let mut palette_active = use_signal(|| 0usize);
@@ -396,6 +397,31 @@ pub fn AppShell() -> Element {
                         Icon { kind: IconKind::Vault, size: 17 }
                         span { "Vault" }
                     }
+                    button {
+                        class: "sidebar-link",
+                        r#type: "button",
+                        onclick: move |_| {
+                            mobile_open.set(false);
+                            upcoming_modal.set(Some("cleaner"));
+                        },
+                        Icon { kind: IconKind::Sliders, size: 17 }
+                        span { style: "flex: 1; text-align: left;", "Cleaner" }
+                        span { class: "sidebar-soon-badge", "Soon" }
+                    }
+                    button {
+                        class: "sidebar-link",
+                        r#type: "button",
+                        onclick: move |_| {
+                            mobile_open.set(false);
+                            upcoming_modal.set(Some("performance"));
+                        },
+                        Icon { kind: IconKind::Speedometer, size: 17 }
+                        span { style: "flex: 1; text-align: left;", "Performance" }
+                        span { class: "sidebar-soon-badge", "Soon" }
+                    }
+
+                    div { class: "sidebar-divider" }
+
                     Link {
                         class: if matches!(current_route, Route::Settings {}) { "sidebar-link active" } else { "sidebar-link" },
                         to: Route::Settings {},
@@ -403,9 +429,6 @@ pub fn AppShell() -> Element {
                         Icon { kind: IconKind::Settings, size: 17 }
                         span { "Settings" }
                     }
-
-                    div { class: "sidebar-divider" }
-
                     Link {
                         class: if matches!(current_route, Route::Tutorial {}) { "sidebar-link active" } else { "sidebar-link" },
                         to: Route::Tutorial {},
@@ -975,6 +998,71 @@ pub fn AppShell() -> Element {
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Some(kind) = upcoming_modal() {
+                div {
+                    class: "fma-upcoming-backdrop",
+                    onclick: move |_| upcoming_modal.set(None),
+                    div {
+                        class: "fma-upcoming-card",
+                        role: "dialog",
+                        "aria-modal": "true",
+                        onclick: move |e: MouseEvent| e.stop_propagation(),
+                        div { class: "fma-upcoming-head",
+                            div { class: "fma-upcoming-icon",
+                                Icon {
+                                    kind: if kind == "cleaner" { IconKind::Sliders } else { IconKind::Speedometer },
+                                    size: 22,
+                                }
+                            }
+                            div { style: "min-width: 0; flex: 1;",
+                                div { class: "fma-upcoming-pill", "UPCOMING" }
+                                h3 { class: "fma-upcoming-title",
+                                    if kind == "cleaner" {
+                                        "Storage Cleaner"
+                                    } else {
+                                        "Performance Monitor"
+                                    }
+                                }
+                            }
+                            button {
+                                class: "icon-button sm",
+                                r#type: "button",
+                                aria_label: "Close",
+                                onclick: move |_| upcoming_modal.set(None),
+                                Icon { kind: IconKind::Close, size: 16 }
+                            }
+                        }
+                        if kind == "cleaner" {
+                            p { class: "fma-upcoming-desc",
+                                "TreeSize-style folder space explorer and Revo-inspired safe leftover/junk cleaner — 100% local and offline."
+                            }
+                            ul { class: "fma-upcoming-list",
+                                li { "Visual folder & file size breakdown (find huge APKs, caches, downloads fast)" }
+                                li { "Duplicate photo/video/PDF detector (size + partial hash)" }
+                                li { "Windows leftover & uninstall scan; Android safe cache/orphan folder scan" }
+                            }
+                        } else {
+                            p { class: "fma-upcoming-desc",
+                                "Cross-platform Rust Task Manager — live CPU, RAM, disk, network, temps, and running process insights."
+                            }
+                            ul { class: "fma-upcoming-list",
+                                li { "Windows: inspired by RustWTM (process tree, GPU/disk/net timelines, port & lock inspector)" }
+                                li { "Android: inspired by android-rust-taskmanager (Basic Mode built-in + optional Shizuku / Wireless Debugging for per-app CPU & temps)" }
+                                li { "Zero background telemetry — all metrics stay on your device" }
+                            }
+                        }
+                        div { class: "fma-upcoming-foot",
+                            button {
+                                class: "btn btn-primary",
+                                r#type: "button",
+                                onclick: move |_| upcoming_modal.set(None),
+                                "Got it"
                             }
                         }
                     }
