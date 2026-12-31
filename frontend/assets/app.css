@@ -19790,6 +19790,24 @@ video.player-video::-webkit-media-text-track-container {
 .gv-overlay.is-immersive .gv-info-card {
     opacity: 0 !important;
     pointer-events: none !important;
+    display: none !important;
+}
+
+.gv-overlay.is-immersive .gv-stage {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100vw !important;
+    height: 100dvh !important;
+    padding: 0 !important;
+}
+
+.gv-overlay.is-immersive .gv-stage img,
+.gv-overlay.is-immersive .gv-stage video {
+    width: 100% !important;
+    height: 100% !important;
+    max-width: 100vw !important;
+    max-height: 100dvh !important;
+    object-fit: contain !important;
 }
 
 /* Bigger crisp app logo inside Update Available modal */

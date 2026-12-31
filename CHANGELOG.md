@@ -2,6 +2,10 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.59]
+### Fixed
+- **True full-screen Photo Viewer** — Collapsed hidden top/bottom/filmstrip chrome (`display: none`) in immersive mode and expanded `.gv-stage` to full `100vw × 100dvh` so tapped photos fill the entire screen instead of 3/4.
+
 ## [v0.9.58]
 ### Improved
 - **File Manager theme sync** — Synced File Manager header, list, and buttons cleanly across **Light**, **Dark**, and frosted **Glass** themes (instead of hardcoded dark black).
