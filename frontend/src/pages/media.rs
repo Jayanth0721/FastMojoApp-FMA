@@ -2742,7 +2742,7 @@ pub fn Media() -> Element {
                                         }
                                     } else if (active_f.is_some() && local_items_loading()) || (active_f.is_none() && lf_all_files_loading()) {
                                         div { class: "lf-empty",
-                                            p { "Loading files…" }
+                                            crate::components::dot_loader::DotLoader { size: 58, label: "Loading files…".to_string() }
                                         }
                                     } else if is_photos_cat && active_f.is_none() && photos_tab() == "albums" {
                                         {
@@ -3404,7 +3404,7 @@ pub fn Media() -> Element {
                                 }
 
                                 // Floating frosted Photos | Albums | Create bottom nav pill
-                                if is_photos_cat && active_f.is_none() && !lf_select_mode() {
+                                if is_photos_cat && active_f.is_none() && !lf_select_mode() && gallery_viewer_index().is_none() {
                                     div { class: "photos-bottom-nav-wrap",
                                         div { class: "photos-bottom-nav-pill",
                                             button {

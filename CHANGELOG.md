@@ -2,6 +2,18 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.57]
+### Added
+- **Random dotted geometric loaders** — Added 4 lightweight ExpoKit-style inline SVG/CSS loaders (**Sphere**, **Infinity `∞`**, **5-Petal Star**, **Isometric Cube**) chosen randomly on mount for **Photos / Videos / Audio** and **Documents** loading states.
+
+### Improved
+- **File Manager full-screen dark polish** — Matched header and list backgrounds cleanly to solid `#0b0f16`, removed the bottom empty gap by expanding to full `100dvh`, and increased folder/file row icons to `30×30px`.
+
+### Fixed
+- **Photo Viewer bottom bar overlap** — Hid the floating **Photos | Albums | Create** bottom bar whenever a photo is opened full-screen so Heart / Trash buttons are unobstructed.
+- **Glass theme Quick File Convert contrast** — Styled `.home-quick-convert-card` with the same frosted dark-blue glass surface and crisp white text as **Home Storage** & **Recent Files**.
+- **Android Back button (`<|`) navigation** — Back now steps cleanly through modals, **Video Player**, **Photo Viewer**, **File Manager** (`+` menu → tools/search → Quick Look → Documents → parent folder → Home), **Local Media** overlays, and sub-routes before ever exiting the app.
+
 ## [v0.9.56]
 ### Feat - Performance Phase 1 (Cross-platform Live Task Manager)
 - **Live Performance page** - new **Performance** sidebar entry (replacing the upcoming preview popup) at `/performance` with polished CPU, memory, network, drive and battery/thermal cards, rolling sparklines, 2-second auto-refresh, pause/resume and manual refresh.

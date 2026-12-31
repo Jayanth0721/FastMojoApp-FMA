@@ -10199,12 +10199,22 @@ video.player-video::-webkit-media-text-track-container {
 
 /* High-contrast frosted glass surface for Home Storage card & tiles */
 [data-theme="glass"] .home-storage-card,
-[data-theme="glass"] .home-storage-tile {
+[data-theme="glass"] .home-storage-tile,
+[data-theme="glass"] .home-quick-convert-card {
   background: rgba(15, 23, 42, 0.42) !important;
   backdrop-filter: blur(20px) saturate(150%);
   -webkit-backdrop-filter: blur(20px) saturate(150%);
   border: 1px solid rgba(255, 255, 255, 0.22) !important;
   box-shadow: 0 10px 30px rgba(2, 6, 23, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+[data-theme="glass"] .home-quick-convert-card .quick-convert-header h2,
+[data-theme="glass"] .home-quick-convert-card .quick-convert-header a {
+  color: #ffffff !important;
+}
+
+[data-theme="glass"] .home-quick-convert-card .quick-convert-header p {
+  color: rgba(255, 255, 255, 0.84) !important;
 }
 
 [data-theme="glass"] .home-storage-card .home-storage-eyebrow,
@@ -20207,12 +20217,15 @@ video.player-video::-webkit-media-text-track-container {
     .fs-explorer {
         padding: 0 !important;
         margin: 0 !important;
-        height: calc(100dvh - var(--header-height)) !important;
-        min-height: calc(100dvh - var(--header-height)) !important;
+        height: 100dvh !important;
+        min-height: 100dvh !important;
         gap: 0 !important;
+        background: #0b0f16 !important;
     }
     .fs-explorer .fs-title-row {
-        padding: 6px 12px 6px !important;
+        padding: 10px 12px 10px !important;
+        background: #0b0f16 !important;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
     }
     .fs-explorer .fs-panes,
     .fs-explorer .fs-pane,
@@ -20222,11 +20235,12 @@ video.player-video::-webkit-media-text-track-container {
         border-radius: 0 !important;
         margin: 0 !important;
         box-shadow: none !important;
-        background: rgba(11, 15, 22, 0.72) !important;
+        background: #0b0f16 !important;
         width: 100% !important;
         max-width: 100% !important;
         padding-left: 0 !important;
         padding-right: 0 !important;
+        padding-bottom: 0 !important;
     }
     .fs-explorer .fs-details-header {
         padding: 10px 14px !important;
@@ -20235,6 +20249,11 @@ video.player-video::-webkit-media-text-track-container {
     .fs-explorer .fs-row {
         padding-left: 14px !important;
         font-size: 0.96rem !important;
+    }
+    .fs-explorer .fs-row .fs-col-name .ui-icon {
+        width: 30px !important;
+        height: 30px !important;
+        flex-shrink: 0 !important;
     }
     .fs-explorer .fs-row .fs-col-name,
     .fs-explorer .fs-row .fs-entry-name,
@@ -21192,5 +21211,80 @@ video.player-video::-webkit-media-text-track-container {
 
     .performance-status-meta {
         white-space: normal;
+    }
+}
+
+/* Random dotted geometric loading animation (ExpoKit-inspired) */
+.fma-dot-loader {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    color: var(--text, #f8fafc);
+}
+
+.fma-dot-loader-svg {
+    display: block;
+    overflow: visible;
+}
+
+.fma-dot-loader-label {
+    font-size: 0.84rem;
+    color: var(--text-muted, #94a3b8);
+}
+
+.fma-dl-sphere {
+    transform-origin: 40px 40px;
+    animation: fma-dl-spin 8s linear infinite;
+}
+
+.fma-dl-dot {
+    opacity: 0.25;
+    animation: fma-dl-twinkle 1.3s ease-in-out infinite;
+}
+
+.fma-dl-wave {
+    animation: fma-dl-wave 1.3s ease-in-out infinite;
+}
+
+.fma-dl-comet {
+    animation: fma-dl-comet 1.45s ease-in-out infinite;
+}
+
+.fma-dl-pulse {
+    animation: fma-dl-twinkle 1.1s ease-in-out infinite;
+}
+
+@keyframes fma-dl-spin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+}
+
+@keyframes fma-dl-twinkle {
+    0%, 100% { opacity: 0.22; }
+    50% { opacity: 1; }
+}
+
+@keyframes fma-dl-wave {
+    0%, 100% { opacity: 0.2; }
+    40% { opacity: 1; }
+    70% { opacity: 0.35; }
+}
+
+@keyframes fma-dl-comet {
+    0%, 100% { opacity: 0.16; }
+    18% { opacity: 1; }
+    40% { opacity: 0.25; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .fma-dl-sphere,
+    .fma-dl-dot,
+    .fma-dl-wave,
+    .fma-dl-comet,
+    .fma-dl-pulse {
+        animation: none !important;
+        opacity: 0.8 !important;
     }
 }

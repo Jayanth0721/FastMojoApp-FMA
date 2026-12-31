@@ -1082,7 +1082,20 @@ class MainActivity : AppCompatActivity() {
                         onBackPressedDispatcher.onBackPressed()
                         return
                     }
-                    val js = "(function(){var r=document.getElementById('fs-explorer-root');if(r&&r.getAttribute('data-can-handle-back')==='1'){var b=document.getElementById('fs-back-intercept-btn');if(b){b.click();return '1';}}return '0';})()"
+                    val js = "(function(){" +
+                        "var bd=document.querySelector('.fma-del-backdrop,.fma-upcoming-backdrop,.fs-plus-backdrop,.media-sel-more-backdrop');" +
+                        "if(bd){bd.click();return '1';}" +
+                        "var tb=document.getElementById('theatre-back-btn');" +
+                        "if(tb){tb.click();return '1';}" +
+                        "var gv=document.querySelector('.gv-overlay .gv-topbar button,.gv-overlay .gv-back');" +
+                        "if(gv){gv.click();return '1';}" +
+                        "var r=document.getElementById('fs-explorer-root');" +
+                        "if(r&&r.getAttribute('data-can-handle-back')==='1'){var b=document.getElementById('fs-back-intercept-btn');if(b){b.click();return '1';}}" +
+                        "var lf=document.querySelector('.lf-shell .lf-topbar-left button,.lf-shell .lf-icon-btn');" +
+                        "if(lf){lf.click();return '1';}" +
+                        "if(window.location&&window.location.pathname&&window.location.pathname!=='/'){window.history.back();return '1';}" +
+                        "return '0';" +
+                        "})()"
                     webView.evaluateJavascript(js) { res ->
                         if (res != "\"1\"") {
                             if (webView.canGoBack()) {

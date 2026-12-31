@@ -3230,7 +3230,9 @@ pub fn Files() -> Element {
                 style: "display:none;",
                 aria_hidden: "true",
                 onclick: move |_| {
-                    if mobile_tools_open() {
+                    if plus_menu_open() {
+                        plus_menu_open.set(false);
+                    } else if mobile_tools_open() {
                         mobile_tools_open.set(false);
                     } else if mobile_search_open() {
                         mobile_search_open.set(false);
@@ -3254,6 +3256,8 @@ pub fn Files() -> Element {
                         .is_some_and(|p| p.history_idx > 0)
                     {
                         go_history_pane(state, api_back_btn.clone(), active_tab_idx, active_pane_idx, -1);
+                    } else {
+                        nav_back_home.replace(crate::app::Route::Home {});
                     }
                 },
             }
@@ -4390,7 +4394,9 @@ pub fn Files() -> Element {
 
                             div { class: "docs-body",
                                 if docs_loading() {
-                                    div { class: "docs-empty", p { "Loading documents…" } }
+                                    div { class: "docs-empty",
+                                        crate::components::dot_loader::DotLoader { size: 58, label: "Loading documents…".to_string() }
+                                    }
                                 } else if let Some(err) = docs_error() {
                                     div { class: "docs-empty",
                                         p { style: "color: #f87171;", "{err}" }

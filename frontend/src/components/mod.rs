@@ -1,4 +1,5 @@
 pub mod blueprint;
+pub mod dot_loader;
 pub mod fs_jobs_drawer;
 pub mod fs_pane;
 pub mod fs_quick_look;
