@@ -13,8 +13,11 @@ use serde_json::json;
 use tokio_util::io::ReaderStream;
 
 use crate::config::safe_resolve;
-use crate::{cleaner, cloud, convert_docs_media, fs_archives, fs_index, fs_jobs, fs_manager, media, party, pdf_core, pdf_edit, performance, transfer, vault};
 use crate::system::{self, AppState};
+use crate::{
+    cleaner, cloud, convert_docs_media, fs_archives, fs_index, fs_jobs, fs_manager, media, party,
+    pdf_core, pdf_edit, performance, transfer, vault,
+};
 
 fn hex_val(byte: u8) -> Option<u8> {
     match byte {
@@ -71,7 +74,10 @@ fn host_without_port(raw: &str) -> String {
         };
     }
     if host.matches(':').count() == 1 {
-        return host.rsplit_once(':').map(|(h, _)| h.to_string()).unwrap_or(host);
+        return host
+            .rsplit_once(':')
+            .map(|(h, _)| h.to_string())
+            .unwrap_or(host);
     }
     host
 }
@@ -131,11 +137,7 @@ fn origin_allowed(origin: &str, host_header: &str, loopback_client: bool) -> boo
 }
 
 /// Restricts non-loopback LAN clients (and requests without peer address) to stream/watch/party/asset routes.
-async fn lan_privacy_guard(
-    State(state): State<AppState>,
-    req: Request,
-    next: Next,
-) -> Response {
+async fn lan_privacy_guard(State(state): State<AppState>, req: Request, next: Next) -> Response {
     if !state.is_lan_full_access() {
         let client_ip: Option<IpAddr> = req
             .extensions()
@@ -156,7 +158,11 @@ async fn lan_privacy_guard(
             )
                 .into_response();
         }
-        if let Some(site) = req.headers().get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+        if let Some(site) = req
+            .headers()
+            .get("sec-fetch-site")
+            .and_then(|v| v.to_str().ok())
+        {
             if site.trim().eq_ignore_ascii_case("cross-site") {
                 return (
                     StatusCode::FORBIDDEN,
@@ -248,7 +254,11 @@ async fn lan_privacy_guard(
 async fn spa_or_404(State(state): State<AppState>, req: Request) -> Response {
     let path = req.uri().path().to_string();
     if path == "/api" || path.starts_with("/api/") {
-        return (StatusCode::NOT_FOUND, Json(json!({ "detail": "Not Found" }))).into_response();
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "detail": "Not Found" })),
+        )
+            .into_response();
     }
     if path.starts_with("/uploads/") {
         return (StatusCode::NOT_FOUND, "Media file not found").into_response();
@@ -266,12 +276,7 @@ async fn spa_or_404(State(state): State<AppState>, req: Request) -> Response {
         if !trimmed.is_empty() {
             if let Ok(candidate) = safe_resolve(&dir, trimmed) {
                 if let Ok(file) = tokio::fs::File::open(&candidate).await {
-                    if file
-                        .metadata()
-                        .await
-                        .map(|m| m.is_file())
-                        .unwrap_or(false)
-                    {
+                    if file.metadata().await.map(|m| m.is_file()).unwrap_or(false) {
                         let mime = guess_mime(&candidate.to_string_lossy());
                         let stream = ReaderStream::new(file);
                         return ([(header::CONTENT_TYPE, mime)], Body::from_stream(stream))
@@ -289,7 +294,10 @@ async fn spa_or_404(State(state): State<AppState>, req: Request) -> Response {
                         if name.starts_with("logo") && name.ends_with(".jpeg") {
                             if let Ok(file) = tokio::fs::File::open(entry.path()).await {
                                 let stream = ReaderStream::new(file);
-                                return ([(header::CONTENT_TYPE, "image/jpeg")], Body::from_stream(stream))
+                                return (
+                                    [(header::CONTENT_TYPE, "image/jpeg")],
+                                    Body::from_stream(stream),
+                                )
                                     .into_response();
                             }
                         }
@@ -371,16 +379,34 @@ pub fn build_app(state: AppState) -> Router {
         // Task 1: System, Storage, Settings, Health, Projector & SSE Events (implemented)
         .route("/health", get(system::health))
         .route("/api/health", get(system::health))
-        .route("/api/system/storage", get(system::get_storage).post(system::update_storage))
+        .route(
+            "/api/system/storage",
+            get(system::get_storage).post(system::update_storage),
+        )
         .route("/api/system/pick-folder", post(system::pick_folder))
         .route("/api/system/pick-file", post(system::pick_file))
         .route("/api/system/pick-files", post(system::pick_files))
-        .route("/api/settings", get(system::get_settings).patch(system::patch_settings))
-        .route("/api/system/projector", get(system::get_projector).post(system::toggle_projector))
+        .route(
+            "/api/settings",
+            get(system::get_settings).patch(system::patch_settings),
+        )
+        .route(
+            "/api/system/projector",
+            get(system::get_projector).post(system::toggle_projector),
+        )
         .route("/api/system/check-update", get(system::check_update))
-        .route("/api/system/download-update", post(system::start_update_download))
-        .route("/api/system/download-update/status", get(system::get_update_download_status))
-        .route("/api/system/install-update", post(system::install_downloaded_update))
+        .route(
+            "/api/system/download-update",
+            post(system::start_update_download),
+        )
+        .route(
+            "/api/system/download-update/status",
+            get(system::get_update_download_status),
+        )
+        .route(
+            "/api/system/install-update",
+            post(system::install_downloaded_update),
+        )
         .route("/api/events", get(system::sse_events))
         // Task 3: Media & Movie Party routes
         .route(
@@ -401,25 +427,58 @@ pub fn build_app(state: AppState) -> Router {
             "/api/media/local-folders/{folder_id}",
             get(media::list_local_folder_items),
         )
-        .route("/api/media/local-item/{item_id}", get(media::get_local_media_item))
-        .route("/api/media/local-tracks/{item_id}", get(media::get_local_media_tracks))
-        .route("/api/media/local-subtitles/{item_id}", get(media::get_local_media_subtitles))
-        .route("/api/media/local-audio-stream/{item_id}", get(media::stream_local_audio_only))
-        .route("/api/media/local-thumb/{item_id}", get(media::get_local_media_thumb))
-        .route("/api/media/local-stream/{item_id}", get(media::stream_local_media))
+        .route(
+            "/api/media/local-item/{item_id}",
+            get(media::get_local_media_item),
+        )
+        .route(
+            "/api/media/local-tracks/{item_id}",
+            get(media::get_local_media_tracks),
+        )
+        .route(
+            "/api/media/local-subtitles/{item_id}",
+            get(media::get_local_media_subtitles),
+        )
+        .route(
+            "/api/media/local-audio-stream/{item_id}",
+            get(media::stream_local_audio_only),
+        )
+        .route(
+            "/api/media/local-thumb/{item_id}",
+            get(media::get_local_media_thumb),
+        )
+        .route(
+            "/api/media/local-stream/{item_id}",
+            get(media::stream_local_media),
+        )
         .route("/api/media/local-favorite", post(media::set_local_favorite))
         .route("/api/media/local-trash", post(media::trash_local_media))
         .route("/api/media/system-trash", get(media::list_system_trash))
-        .route("/api/media/system-trash/restore", post(media::restore_system_trash))
+        .route(
+            "/api/media/system-trash/restore",
+            post(media::restore_system_trash),
+        )
         .route("/api/media/tracks/{filename}", get(media::get_media_tracks))
-        .route("/api/media/subtitles/{filename}", get(media::get_media_subtitles))
-        .route("/api/media/audio-stream/{filename}", get(media::stream_media_audio_only))
+        .route(
+            "/api/media/subtitles/{filename}",
+            get(media::get_media_subtitles),
+        )
+        .route(
+            "/api/media/audio-stream/{filename}",
+            get(media::stream_media_audio_only),
+        )
         .route("/uploads/{filename}", get(media::serve_media))
         .route("/api/media/delete/{filename}", delete(media::delete_media))
         .route("/api/media/rename/{old_name}", post(media::rename_media))
         .route("/api/media/trim", post(media::trim_media))
-        .route("/api/stream/normal/enable", post(party::enable_normal_stream))
-        .route("/api/stream/normal/disable", post(party::disable_normal_stream))
+        .route(
+            "/api/stream/normal/enable",
+            post(party::enable_normal_stream),
+        )
+        .route(
+            "/api/stream/normal/disable",
+            post(party::disable_normal_stream),
+        )
         .route("/api/watch/{filename}", get(party::watch_stream_meta))
         .route("/api/party/create", post(party::create_party))
         .route("/api/party/{party_id}/info", get(party::party_info))
@@ -429,9 +488,18 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/party/{party_id}/events", get(party::party_events))
         // Direct LAN Wi-Fi File Transfer (5-min QR / 6-digit PIN)
         .route("/api/transfer/create", post(transfer::create_transfer))
-        .route("/api/transfer/{session_id}/info", get(transfer::transfer_info))
-        .route("/api/transfer/{session_id}/join", post(transfer::join_transfer))
-        .route("/api/transfer/{session_id}/files", get(transfer::list_files))
+        .route(
+            "/api/transfer/{session_id}/info",
+            get(transfer::transfer_info),
+        )
+        .route(
+            "/api/transfer/{session_id}/join",
+            post(transfer::join_transfer),
+        )
+        .route(
+            "/api/transfer/{session_id}/files",
+            get(transfer::list_files),
+        )
         .route(
             "/api/transfer/{session_id}/upload",
             post(transfer::upload_files).layer(DefaultBodyLimit::disable()),
@@ -440,7 +508,10 @@ pub fn build_app(state: AppState) -> Router {
             "/api/transfer/{session_id}/download/{file_id}",
             get(transfer::download_file),
         )
-        .route("/api/transfer/{session_id}/stop", post(transfer::stop_transfer))
+        .route(
+            "/api/transfer/{session_id}/stop",
+            post(transfer::stop_transfer),
+        )
         // Task 4: Knowledge Vault, Backup & Cloud routes
         .route("/api/backup/export", get(system::export_backup))
         .route("/api/vault/list", get(vault::list_vault))
@@ -451,7 +522,10 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/vault/delete", post(vault::delete_vault))
         .route("/api/vault/search", get(vault::search_vault))
         .route("/api/vault/snapshots", get(vault::list_snapshots))
-        .route("/api/vault/snapshots/restore", post(vault::restore_snapshot))
+        .route(
+            "/api/vault/snapshots/restore",
+            post(vault::restore_snapshot),
+        )
         .route(
             "/api/vault/keep",
             get(vault::get_keep_notes).post(vault::save_keep_notes),
@@ -477,9 +551,15 @@ pub fn build_app(state: AppState) -> Router {
             "/api/convert",
             post(convert_docs_media::convert_file).layer(DefaultBodyLimit::disable()),
         )
-        .route("/api/convert/formats", get(convert_docs_media::convert_formats))
+        .route(
+            "/api/convert/formats",
+            get(convert_docs_media::convert_formats),
+        )
         .route("/api/convert/list", get(convert_docs_media::convert_list))
-        .route("/api/convert/batch-zip", get(convert_docs_media::download_batch_zip))
+        .route(
+            "/api/convert/batch-zip",
+            get(convert_docs_media::download_batch_zip),
+        )
         .route(
             "/api/convert/download/{filename}",
             get(convert_docs_media::download_converted),
@@ -501,29 +581,98 @@ pub fn build_app(state: AppState) -> Router {
             post(convert_docs_media::cancel_convert_job),
         )
         // Task 6: PDF Studio 23 endpoints (Apache-2.0 PDFium + pure-Rust lopdf/ECDSA + ML Kit OCR)
-        .route("/api/pdf/inspect", post(pdf_core::pdf_inspect).layer(DefaultBodyLimit::disable()))
-        .route("/api/pdf/images-to-pdf", post(pdf_core::pdf_images_to_pdf).layer(DefaultBodyLimit::disable()))
-        .route("/api/pdf/merge", post(pdf_edit::pdf_merge).layer(DefaultBodyLimit::disable()))
-        .route("/api/pdf/organize", post(pdf_edit::pdf_organize).layer(DefaultBodyLimit::disable()))
-        .route("/api/pdf/page-numbers", post(pdf_edit::pdf_page_numbers).layer(DefaultBodyLimit::disable()))
-        .route("/api/pdf/stamp-image", post(pdf_edit::pdf_stamp_image).layer(DefaultBodyLimit::disable()))
-        .route("/api/pdf/annotate-text", post(pdf_edit::pdf_annotate_text).layer(DefaultBodyLimit::disable()))
-        .route("/api/pdf/ocr", post(pdf_core::pdf_ocr).layer(DefaultBodyLimit::disable()))
-        .route("/api/pdf/apply-cards", post(pdf_edit::pdf_apply_cards).layer(DefaultBodyLimit::disable()))
-        .route("/api/pdf/markup", post(pdf_edit::pdf_markup).layer(DefaultBodyLimit::disable()))
-        .route("/api/pdf/security-meta", post(pdf_edit::pdf_security_meta).layer(DefaultBodyLimit::disable()))
-        .route("/api/pdf/split-zip", post(pdf_edit::pdf_split_zip).layer(DefaultBodyLimit::disable()))
-        .route("/api/pdf/render-page", post(pdf_core::pdf_render_page).layer(DefaultBodyLimit::disable()))
-        .route("/api/pdf/thumbnails", post(pdf_core::pdf_thumbnails).layer(DefaultBodyLimit::disable()))
-        .route("/api/pdf/search", post(pdf_core::pdf_search).layer(DefaultBodyLimit::disable()))
-        .route("/api/pdf/compress", post(pdf_edit::pdf_compress).layer(DefaultBodyLimit::disable()))
-        .route("/api/pdf/compare", post(pdf_core::pdf_compare).layer(DefaultBodyLimit::disable()))
-        .route("/api/pdf/forms/inspect", post(pdf_edit::pdf_forms_inspect).layer(DefaultBodyLimit::disable()))
-        .route("/api/pdf/forms/apply", post(pdf_edit::pdf_forms_apply).layer(DefaultBodyLimit::disable()))
-        .route("/api/pdf/cert/sign", post(pdf_edit::pdf_cert_sign).layer(DefaultBodyLimit::disable()))
-        .route("/api/pdf/cert/inspect", post(pdf_edit::pdf_cert_inspect).layer(DefaultBodyLimit::disable()))
-        .route("/api/pdf/standards", post(pdf_edit::pdf_standards).layer(DefaultBodyLimit::disable()))
-        .route("/api/pdf/guided-pipeline", post(pdf_edit::pdf_guided_pipeline).layer(DefaultBodyLimit::disable()))
+        .route(
+            "/api/pdf/inspect",
+            post(pdf_core::pdf_inspect).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/pdf/images-to-pdf",
+            post(pdf_core::pdf_images_to_pdf).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/pdf/merge",
+            post(pdf_edit::pdf_merge).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/pdf/organize",
+            post(pdf_edit::pdf_organize).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/pdf/page-numbers",
+            post(pdf_edit::pdf_page_numbers).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/pdf/stamp-image",
+            post(pdf_edit::pdf_stamp_image).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/pdf/annotate-text",
+            post(pdf_edit::pdf_annotate_text).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/pdf/ocr",
+            post(pdf_core::pdf_ocr).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/pdf/apply-cards",
+            post(pdf_edit::pdf_apply_cards).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/pdf/markup",
+            post(pdf_edit::pdf_markup).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/pdf/security-meta",
+            post(pdf_edit::pdf_security_meta).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/pdf/split-zip",
+            post(pdf_edit::pdf_split_zip).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/pdf/render-page",
+            post(pdf_core::pdf_render_page).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/pdf/thumbnails",
+            post(pdf_core::pdf_thumbnails).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/pdf/search",
+            post(pdf_core::pdf_search).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/pdf/compress",
+            post(pdf_edit::pdf_compress).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/pdf/compare",
+            post(pdf_core::pdf_compare).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/pdf/forms/inspect",
+            post(pdf_edit::pdf_forms_inspect).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/pdf/forms/apply",
+            post(pdf_edit::pdf_forms_apply).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/pdf/cert/sign",
+            post(pdf_edit::pdf_cert_sign).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/pdf/cert/inspect",
+            post(pdf_edit::pdf_cert_inspect).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/pdf/standards",
+            post(pdf_edit::pdf_standards).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/pdf/guided-pipeline",
+            post(pdf_edit::pdf_guided_pipeline).layer(DefaultBodyLimit::disable()),
+        )
         // Phase A File Manager routes (local-only via lan_privacy_guard)
         .route("/api/cleaner/scan", get(cleaner::cleaner_scan))
         .route("/api/cleaner/duplicates", get(cleaner::cleaner_duplicates))
@@ -536,8 +685,23 @@ pub fn build_app(state: AppState) -> Router {
             "/api/performance/snapshot",
             get(performance::performance_snapshot),
         )
+        .route(
+            "/api/performance/ports",
+            get(performance::performance_ports),
+        )
+        .route(
+            "/api/performance/locks",
+            get(performance::performance_locks),
+        )
+        .route(
+            "/api/performance/startup",
+            get(performance::performance_startup),
+        )
         .route("/api/fs/roots", get(fs_manager::fs_roots))
-        .route("/api/fs/category-counts", get(fs_manager::fs_category_counts))
+        .route(
+            "/api/fs/category-counts",
+            get(fs_manager::fs_category_counts),
+        )
         .route("/api/fs/list", get(fs_manager::fs_list))
         .route("/api/fs/stat", get(fs_manager::fs_stat))
         .route("/api/fs/mkdir", post(fs_manager::fs_mkdir))
@@ -555,8 +719,14 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/fs/raw", get(fs_manager::fs_raw))
         .route("/api/fs/thumbnail", get(fs_manager::fs_thumbnail))
         .route("/api/fs/text", get(fs_manager::fs_text))
-        .route("/api/fs/office-preview", get(crate::fs_office::fs_office_preview))
-        .route("/api/fs/office-media", get(crate::fs_office::fs_office_media))
+        .route(
+            "/api/fs/office-preview",
+            get(crate::fs_office::fs_office_preview),
+        )
+        .route(
+            "/api/fs/office-media",
+            get(crate::fs_office::fs_office_media),
+        )
         .route("/api/fs/pdf-info", get(crate::pdf_core::fs_pdf_info))
         .route("/api/fs/pdf-page", get(crate::pdf_core::fs_pdf_page))
         // Phase C File Manager routes (index/search + virtual archive browsing; local-only)
@@ -564,7 +734,10 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/fs/index/status", get(fs_index::fs_index_status))
         .route("/api/fs/index/rebuild", post(fs_index::fs_index_rebuild))
         .route("/api/fs/index/config", post(fs_index::fs_index_config))
-        .route("/api/fs/archive/extract", post(fs_archives::fs_archive_extract))
+        .route(
+            "/api/fs/archive/extract",
+            post(fs_archives::fs_archive_extract),
+        )
         // Phase B File Manager routes (local-only via lan_privacy_guard)
         .route("/api/fs/jobs/copy", post(fs_jobs::fs_jobs_copy))
         .route("/api/fs/jobs/move", post(fs_jobs::fs_jobs_move))
@@ -572,9 +745,18 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/fs/jobs", get(fs_jobs::fs_jobs_list))
         .route("/api/fs/jobs/{job_id}", get(fs_jobs::fs_jobs_get))
         .route("/api/fs/jobs/{job_id}/pause", post(fs_jobs::fs_jobs_pause))
-        .route("/api/fs/jobs/{job_id}/resume", post(fs_jobs::fs_jobs_resume))
-        .route("/api/fs/jobs/{job_id}/cancel", post(fs_jobs::fs_jobs_cancel))
-        .route("/api/fs/jobs/{job_id}/resolve", post(fs_jobs::fs_jobs_resolve))
+        .route(
+            "/api/fs/jobs/{job_id}/resume",
+            post(fs_jobs::fs_jobs_resume),
+        )
+        .route(
+            "/api/fs/jobs/{job_id}/cancel",
+            post(fs_jobs::fs_jobs_cancel),
+        )
+        .route(
+            "/api/fs/jobs/{job_id}/resolve",
+            post(fs_jobs::fs_jobs_resolve),
+        )
         .route("/api/fs/batch-rename", post(fs_jobs::fs_batch_rename))
         .route("/api/fs/shelf", get(fs_jobs::fs_shelf_list))
         .route("/api/fs/shelf/add", post(fs_jobs::fs_shelf_add))
@@ -586,7 +768,10 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/fs/shelf/convert", post(fs_jobs::fs_shelf_convert))
         .route("/api/fs/shelf/transfer", post(fs_jobs::fs_shelf_transfer))
         .fallback(spa_or_404)
-        .layer(middleware::from_fn_with_state(state.clone(), lan_privacy_guard))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            lan_privacy_guard,
+        ))
         .with_state(state)
 }
 

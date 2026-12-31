@@ -296,14 +296,7 @@ pub fn Performance() -> Element {
             let api = api.clone();
             spawn(async move {
                 fetch_snapshot(
-                    api,
-                    snapshot,
-                    snap_error,
-                    cpu_hist,
-                    mem_hist,
-                    rx_hist,
-                    tx_hist,
-                    refreshing,
+                    api, snapshot, snap_error, cpu_hist, mem_hist, rx_hist, tx_hist, refreshing,
                 )
                 .await;
             });
@@ -325,13 +318,7 @@ pub fn Performance() -> Element {
                     let ports_error = ports_error.clone();
                     let ports_refreshing = ports_refreshing.clone();
                     spawn(async move {
-                        fetch_ports(
-                            api,
-                            ports_data,
-                            ports_error,
-                            ports_refreshing,
-                        )
-                        .await;
+                        fetch_ports(api, ports_data, ports_error, ports_refreshing).await;
                     });
                 }
             }
@@ -343,13 +330,7 @@ pub fn Performance() -> Element {
                     let startup_error = startup_error.clone();
                     let startup_refreshing = startup_refreshing.clone();
                     spawn(async move {
-                        fetch_startup(
-                            api,
-                            startup_data,
-                            startup_error,
-                            startup_refreshing,
-                        )
-                        .await;
+                        fetch_startup(api, startup_data, startup_error, startup_refreshing).await;
                     });
                 }
             }
@@ -509,12 +490,8 @@ pub fn Performance() -> Element {
         None => Vec::new(),
     };
 
-    // Windows-only notice for deep tools tabs, derived from the Overview snapshot platform.
-    let is_windows = snap_opt.as_ref().map(|s| s.platform == "windows").unwrap_or(false);
-    let deep_tools_windows_only = matches!(
-        tab,
-        PerfTab::Ports | PerfTab::Locks | PerfTab::Startup
-    ) && !is_windows;
+    // Derived views
+    let snap_opt = snapshot();
 
     rsx! {
         section { class: "performance-page",
@@ -856,35 +833,29 @@ pub fn Performance() -> Element {
 
             // ---- Ports tab ----
             else if tab == PerfTab::Ports {
-                if deep_tools_windows_only {
-                    div { class: "empty-panel", style: "margin: 24px 0;",
-                        Icon { kind: IconKind::Alert, size: 20 }
-                        p { "Port enumeration is Windows-only. This device runs a non-Windows platform." }
+                div { class: "performance-deep-header",
+                    div { class: "performance-deep-title",
+                        Icon { kind: IconKind::Link, size: 16 }
+                        span { "Listening Ports" }
                     }
-                } else {
-                    div { class: "performance-deep-header",
-                        div { class: "performance-deep-title",
-                            Icon { kind: IconKind::Link, size: 16 }
-                            span { "Listening Ports" }
+                    div { class: "performance-deep-actions",
+                        input {
+                            class: "performance-deep-filter",
+                            placeholder: "Filter by protocol, address, port, PID or process…",
+                            value: ports_filter(),
+                            oninput: on_filter_ports,
                         }
-                        div { class: "performance-deep-actions",
-                            input {
-                                class: "performance-deep-filter",
-                                placeholder: "Filter by protocol, address, port, PID or process…",
-                                value: ports_filter(),
-                                oninput: on_filter_ports,
-                            }
-                            button {
-                                class: "btn-primary",
-                                r#type: "button",
-                                disabled: ports_refreshing(),
-                                onclick: on_refresh_ports,
-                                Icon { kind: IconKind::Refresh, size: 14 }
-                                span { if ports_refreshing() { "Loading…" } else { "Refresh" } }
-                            }
+                        button {
+                            class: "btn-primary",
+                            r#type: "button",
+                            disabled: ports_refreshing(),
+                            onclick: on_refresh_ports,
+                            Icon { kind: IconKind::Refresh, size: 14 }
+                            span { if ports_refreshing() { "Loading…" } else { "Refresh" } }
                         }
                     }
-                    if let Some(data) = &ports_data() {
+                }
+                if let Some(data) = &ports_data() {
                         if !data.supported {
                             div { class: "cleaner-notice",
                                 Icon { kind: IconKind::Alert, size: 15 }
@@ -931,49 +902,42 @@ pub fn Performance() -> Element {
                             p { "Click Refresh to enumerate listening ports." }
                         }
                     }
-                }
             }
 
             // ---- File Locks tab ----
             else if tab == PerfTab::Locks {
-                if deep_tools_windows_only {
-                    div { class: "empty-panel", style: "margin: 24px 0;",
-                        Icon { kind: IconKind::Alert, size: 20 }
-                        p { "File locks are Windows-only. This device runs a non-Windows platform." }
+                div { class: "performance-deep-header",
+                    div { class: "performance-deep-title",
+                        Icon { kind: IconKind::Lock, size: 16 }
+                        span { "File Locks" }
                     }
-                } else {
-                    div { class: "performance-deep-header",
-                        div { class: "performance-deep-title",
-                            Icon { kind: IconKind::Lock, size: 16 }
-                            span { "File Locks" }
-                        }
-                        div { class: "performance-deep-actions",
-                            div { class: "performance-lock-path-row",
-                                span { "Path:" }
-                                input {
-                                    class: "performance-lock-path-input",
-                                    placeholder: "C:\\path\\to\\file.pdf",
-                                    value: locks_path(),
-                                    oninput: on_locks_path_input,
-                                }
-                                button {
-                                    class: "btn-primary",
-                                    r#type: "button",
-                                    disabled: locks_refreshing() || locks_path().trim().is_empty(),
-                                    onclick: move |_| on_check_locks(()),
-                                    Icon { kind: IconKind::Search, size: 14 }
-                                    span { if locks_refreshing() { "Checking…" } else { "Check" } }
-                                }
-                            }
+                    div { class: "performance-deep-actions",
+                        div { class: "performance-lock-path-row",
+                            span { "Path:" }
                             input {
-                                class: "performance-deep-filter",
-                                placeholder: "Filter by process, PID, app, path…",
-                                value: locks_filter(),
-                                oninput: on_filter_locks,
+                                class: "performance-lock-path-input",
+                                placeholder: "C:\\path\\to\\file.pdf",
+                                value: locks_path(),
+                                oninput: on_locks_path_input,
+                            }
+                            button {
+                                class: "btn-primary",
+                                r#type: "button",
+                                disabled: locks_refreshing() || locks_path().trim().is_empty(),
+                                onclick: move |_| on_check_locks(()),
+                                Icon { kind: IconKind::Search, size: 14 }
+                                span { if locks_refreshing() { "Checking…" } else { "Check" } }
                             }
                         }
+                        input {
+                            class: "performance-deep-filter",
+                            placeholder: "Filter by process, PID, app, path…",
+                            value: locks_filter(),
+                            oninput: on_filter_locks,
+                        }
                     }
-                    if let Some(data) = &locks_data() {
+                }
+                if let Some(data) = &locks_data() {
                         if !data.supported {
                             div { class: "cleaner-notice",
                                 Icon { kind: IconKind::Alert, size: 15 }
@@ -1021,40 +985,33 @@ pub fn Performance() -> Element {
                             p { "Enter a file path and click Check to find locks." }
                         }
                     }
-                }
             }
 
             // ---- Startup tab ----
             else if tab == PerfTab::Startup {
-                if deep_tools_windows_only {
-                    div { class: "empty-panel", style: "margin: 24px 0;",
-                        Icon { kind: IconKind::Alert, size: 20 }
-                        p { "Startup apps are Windows-only. This device runs a non-Windows platform." }
+                div { class: "performance-deep-header",
+                    div { class: "performance-deep-title",
+                        Icon { kind: IconKind::Play, size: 16 }
+                        span { "Startup Apps" }
                     }
-                } else {
-                    div { class: "performance-deep-header",
-                        div { class: "performance-deep-title",
-                            Icon { kind: IconKind::Play, size: 16 }
-                            span { "Startup Apps" }
+                    div { class: "performance-deep-actions",
+                        input {
+                            class: "performance-deep-filter",
+                            placeholder: "Filter by name, location, command or scope…",
+                            value: startup_filter(),
+                            oninput: on_filter_startup,
                         }
-                        div { class: "performance-deep-actions",
-                            input {
-                                class: "performance-deep-filter",
-                                placeholder: "Filter by name, location, command or scope…",
-                                value: startup_filter(),
-                                oninput: on_filter_startup,
-                            }
-                            button {
-                                class: "btn-primary",
-                                r#type: "button",
-                                disabled: startup_refreshing(),
-                                onclick: on_refresh_startup,
-                                Icon { kind: IconKind::Refresh, size: 14 }
-                                span { if startup_refreshing() { "Loading…" } else { "Refresh" } }
-                            }
+                        button {
+                            class: "btn-primary",
+                            r#type: "button",
+                            disabled: startup_refreshing(),
+                            onclick: on_refresh_startup,
+                            Icon { kind: IconKind::Refresh, size: 14 }
+                            span { if startup_refreshing() { "Loading…" } else { "Refresh" } }
                         }
                     }
-                    if let Some(data) = &startup_data() {
+                }
+                if let Some(data) = &startup_data() {
                         if !data.supported {
                             div { class: "cleaner-notice",
                                 Icon { kind: IconKind::Alert, size: 15 }
@@ -1106,7 +1063,6 @@ pub fn Performance() -> Element {
                             p { "Click Refresh to enumerate startup entries." }
                         }
                     }
-                }
             }
         }
     }

@@ -12,9 +12,11 @@
 //! CPU usage and network rates are derived from the delta between consecutive
 //! raw counter samples. The first call sleeps ~100 ms for a baseline.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use axum::extract::Query;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -447,7 +449,11 @@ mod win {
                 String::new()
             };
             let mount = root.trim_end_matches(['\\', '/']).to_string();
-            let mount = if mount.is_empty() { root.clone() } else { mount };
+            let mount = if mount.is_empty() {
+                root.clone()
+            } else {
+                mount
+            };
             let used = total.saturating_sub(total_free);
             results.push(json!({
                 "mount": mount,
@@ -635,10 +641,7 @@ mod unix {
         let Ok(entries) = fs::read_dir("/sys/class/power_supply") else {
             return Value::Null;
         };
-        let mut paths: Vec<_> = entries
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .collect();
+        let mut paths: Vec<_> = entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
         paths.sort();
         for dir in paths {
             let kind = fs::read_to_string(dir.join("type"))
@@ -650,7 +653,9 @@ mod unix {
             let percent_raw = fs::read_to_string(dir.join("capacity"))
                 .ok()
                 .and_then(|s| s.trim().parse::<u8>().ok());
-            let percent = percent_raw.map(|p| json!(p.min(100))).unwrap_or(Value::Null);
+            let percent = percent_raw
+                .map(|p| json!(p.min(100)))
+                .unwrap_or(Value::Null);
             let status = fs::read_to_string(dir.join("status"))
                 .map(|s| s.trim().to_ascii_lowercase())
                 .unwrap_or_default();
@@ -876,6 +881,334 @@ pub async fn performance_snapshot() -> Response {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Performance Phase 2 — Android/Linux deep tools (read-only, no root)
+//
+// Ports        : /proc/net/tcp + /proc/net/udp, inode→PID via /proc/*/fd/
+// File locks   : /proc/*/fd/ symlink scan
+// Startup apps : honest Android notice (needs PackageManager via JNI)
+// ---------------------------------------------------------------------------
+
+/// Listening TCP/UDP ports with address, PID, process name.
+///
+/// Reads `/proc/net/tcp` (state `0A` = LISTEN) and `/proc/net/udp`,
+/// then resolves socket inodes to PIDs by scanning `/proc/*/fd/`
+/// symlinks of the form `socket:[<inode>]`.
+pub fn get_ports() -> Value {
+    let mut inode_to_pid: std::collections::HashMap<u64, (u32, String)> =
+        std::collections::HashMap::new();
+
+    // Build inode → (pid, cmdline) map from /proc.
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let pid_str = entry.file_name().to_string_lossy().to_string();
+            let Ok(pid): Result<u32, _> = pid_str.parse() else {
+                continue;
+            };
+            let fd_dir = format!("/proc/{pid}/fd");
+            if let Ok(fd_entries) = std::fs::read_dir(&fd_dir) {
+                for fd_entry in fd_entries.flatten() {
+                    if let Ok(target) = fd_entry.path().read_link() {
+                        let target_s = target.to_string_lossy().to_string();
+                        if let Some(inode_str) = target_s
+                            .strip_prefix("socket:[")
+                            .and_then(|s| s.strip_suffix(']'))
+                        {
+                            if let Ok(inode) = inode_str.parse::<u64>() {
+                                // Read process name from cmdline.
+                                let cmdline =
+                                    std::fs::read_to_string(format!("/proc/{pid}/cmdline"))
+                                        .unwrap_or_default();
+                                let proc_name =
+                                    cmdline.split('\0').next().unwrap_or("").trim().to_string();
+                                let proc_name = if proc_name.is_empty() {
+                                    format!("pid-{pid}")
+                                } else {
+                                    proc_name
+                                };
+                                inode_to_pid.insert(inode, (pid, proc_name));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut ports: Vec<Value> = Vec::new();
+
+    // TCP: state column is field 4 (0-indexed), 0x0A = LISTEN.
+    if let Some(tcp_entries) = parse_proc_net_tcp_udp("/proc/net/tcp") {
+        for entry in tcp_entries {
+            if entry.state != 0x0A {
+                continue;
+            }
+            let (pid, proc_name) = inode_to_pid
+                .get(&entry.inode)
+                .copied()
+                .unwrap_or((0, "unknown".to_string()));
+            ports.push(json!({
+                "protocol": "TCP",
+                "local_address": entry.local_address,
+                "local_port": entry.local_port,
+                "pid": pid,
+                "process_name": proc_name,
+                "exe_path": "",
+                "state": "LISTEN",
+            }));
+        }
+    }
+
+    // UDP: connectionless, all entries are bound/listening.
+    if let Some(udp_entries) = parse_proc_net_tcp_udp("/proc/net/udp") {
+        for entry in udp_entries {
+            let (pid, proc_name) = inode_to_pid
+                .get(&entry.inode)
+                .copied()
+                .unwrap_or((0, "unknown".to_string()));
+            ports.push(json!({
+                "protocol": "UDP",
+                "local_address": entry.local_address,
+                "local_port": entry.local_port,
+                "pid": pid,
+                "process_name": proc_name,
+                "exe_path": "",
+                "state": "BOUND",
+            }));
+        }
+    }
+
+    ports.sort_by(|a, b| {
+        a["protocol"]
+            .as_str()
+            .unwrap_or("")
+            .cmp(&b["protocol"].as_str().unwrap_or(""))
+            .then_with(|| {
+                a["local_address"]
+                    .as_str()
+                    .unwrap_or("")
+                    .cmp(&b["local_address"].as_str().unwrap_or(""))
+            })
+            .then_with(|| {
+                a["local_port"]
+                    .as_u64()
+                    .unwrap_or(0)
+                    .cmp(&b["local_port"].as_u64().unwrap_or(0))
+            })
+    });
+
+    json!({
+        "platform": platform_label(),
+        "supported": true,
+        "message": "",
+        "ports": ports,
+        "total": ports.len(),
+    })
+}
+
+/// Parses `/proc/net/tcp` or `/proc/net/udp` into entries.
+///
+/// Each line (after the header) has the format:
+///   sl  local_address rem_address   st tx_queue rx_queue ... inode
+struct NetEntry {
+    local_address: String,
+    local_port: u64,
+    state: u32,
+    inode: u64,
+}
+
+fn parse_proc_net_tcp_udp(path: &str) -> Option<Vec<NetEntry>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut entries = Vec::new();
+    for line in text.lines().skip(1) {
+        let mut cols = line.split_whitespace();
+        let _slot = cols.next()?;
+        let local_addr = cols.next()?;
+        let _remote_addr = cols.next()?;
+        let state_str = cols.next()?;
+        let _tx_queue = cols.next()?;
+        let _rx_queue = cols.next()?;
+        // Skip columns until we reach inode. The inode is typically the 10th
+        // field (index 9) for tcp and 9th (index 8) for udp, but we just scan
+        // the remaining tokens for the first pure-u64 value after the state.
+        let mut inode: Option<u64> = None;
+        for tok in cols.by_ref() {
+            if let Ok(val) = tok.parse::<u64>() {
+                inode = Some(val);
+                break;
+            }
+        }
+        let state = u32::from_str_radix(state_str, 16).unwrap_or(0);
+        // Split local_address "hexIP:hexPort".
+        let (ip_hex, port_hex) = local_addr.rsplit_once(':')?;
+        let port = u32::from_str_radix(port_hex, 16).unwrap_or(0) as u64;
+        let ip = hex_ip_to_dotted(ip_hex);
+        entries.push(NetEntry {
+            local_address: ip,
+            local_port: port,
+            state,
+            inode: inode.unwrap_or(0),
+        });
+    }
+    if entries.is_empty() {
+        None
+    } else {
+        Some(entries)
+    }
+}
+
+/// Converts a hex IP string (e.g. "00000000" or "0100007F") to dotted decimal.
+fn hex_ip_to_dotted(hex: &str) -> String {
+    let v = u32::from_str_radix(hex, 16).unwrap_or(0);
+    format!(
+        "{}.{}.{}.{}",
+        (v >> 24) & 0xFF,
+        (v >> 16) & 0xFF,
+        (v >> 8) & 0xFF,
+        v & 0xFF
+    )
+}
+
+/// Find processes holding `path` via `/proc/*/fd/` symlink scan.
+pub fn get_file_locks(path: &str) -> Value {
+    let canonical = match std::fs::canonicalize(path) {
+        Ok(p) => p.to_string_lossy().to_string(),
+        Err(_) => {
+            return json!({
+                "platform": platform_label(),
+                "supported": true,
+                "message": "File path does not exist.",
+                "path": path,
+                "locked": false,
+                "locks": [],
+            });
+        }
+    };
+
+    let mut locks: Vec<Value> = Vec::new();
+
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let pid_str = entry.file_name().to_string_lossy().to_string();
+            let Ok(_pid): Result<u32, _> = pid_str.parse() else {
+                continue;
+            };
+            let fd_dir = format!("/proc/{pid_str}/fd");
+            if let Ok(fd_entries) = std::fs::read_dir(&fd_dir) {
+                for fd_entry in fd_entries.flatten() {
+                    if let Ok(target) = fd_entry.path().read_link() {
+                        let target_s = target.to_string_lossy().to_string();
+                        if target_s == canonical || target_s == path {
+                            let cmdline =
+                                std::fs::read_to_string(format!("/proc/{pid_str}/cmdline"))
+                                    .unwrap_or_default();
+                            let proc_name =
+                                cmdline.split('\0').next().unwrap_or("").trim().to_string();
+                            let proc_name = if proc_name.is_empty() {
+                                format!("pid-{pid_str}")
+                            } else {
+                                proc_name
+                            };
+                            let pid: u64 = pid_str.parse().unwrap_or(0);
+                            locks.push(json!({
+                                "process_name": proc_name,
+                                "pid": pid,
+                                "app_name": "",
+                                "exe_path": "",
+                                "status": "Running",
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    locks.sort_by(|a, b| {
+        a["process_name"]
+            .as_str()
+            .unwrap_or("")
+            .cmp(&b["process_name"].as_str().unwrap_or(""))
+            .then_with(|| {
+                a["pid"]
+                    .as_u64()
+                    .unwrap_or(0)
+                    .cmp(&b["pid"].as_u64().unwrap_or(0))
+            })
+    });
+
+    json!({
+        "platform": platform_label(),
+        "supported": true,
+        "message": "",
+        "path": canonical,
+        "locked": !locks.is_empty(),
+        "locks": locks,
+    })
+}
+
+/// Startup apps enumeration.
+///
+/// On Android this requires the PackageManager (query apps with
+/// `BOOT_COMPLETED` receivers) which is only available via JNI/CoreBridge.
+/// Pure Rust core-rs cannot access it, so we return an honest
+/// `supported: false` payload.
+pub fn get_startup_apps() -> Value {
+    json!({
+        "platform": platform_label(),
+        "supported": false,
+        "message": "Startup apps enumeration requires Android PackageManager via JNI/CoreBridge - not available in core-rs.",
+        "items": [],
+        "total": 0,
+    })
+}
+
+/// `GET /api/performance/ports` — listening TCP/UDP ports.
+pub async fn performance_ports() -> Response {
+    match tokio::task::spawn_blocking(get_ports).await {
+        Ok(value) => Json(value).into_response(),
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "detail": "Port enumeration failed" })),
+        )
+            .into_response(),
+    }
+}
+
+/// `GET /api/performance/locks?path=` — processes holding a file.
+pub async fn performance_locks(
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let path = params.get("path").cloned().unwrap_or_default();
+    if path.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "detail": "path parameter is required" })),
+        )
+            .into_response();
+    }
+    match tokio::task::spawn_blocking(move || get_file_locks(&path)).await {
+        Ok(value) => Json(value).into_response(),
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "detail": "File lock lookup failed" })),
+        )
+            .into_response(),
+    }
+}
+
+/// `GET /api/performance/startup` — startup apps.
+pub async fn performance_startup() -> Response {
+    match tokio::task::spawn_blocking(get_startup_apps).await {
+        Ok(value) => Json(value).into_response(),
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "detail": "Startup enumeration failed" })),
+        )
+            .into_response(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -941,5 +1274,39 @@ mod tests {
         assert!(snap["network"]["available"].as_bool().unwrap_or(false));
         assert!(snap.get("battery").is_some());
         assert!(snap.get("temperature_c").is_some());
+    }
+
+    #[test]
+    fn hex_ip_to_dotted_converts_hex_to_dotted_decimal() {
+        assert_eq!(hex_ip_to_dotted("00000000"), "0.0.0.0");
+        assert_eq!(hex_ip_to_dotted("0100007F"), "127.0.0.1");
+        assert_eq!(hex_ip_to_dotted("0A00000A"), "10.0.0.10");
+        assert_eq!(hex_ip_to_dotted("AC100A0A"), "172.16.10.10");
+    }
+
+    #[test]
+    fn startup_apps_returns_unsupported_on_non_android() {
+        let result = get_startup_apps();
+        assert_eq!(result["platform"], json!(platform_label()));
+        assert_eq!(result["supported"], json!(false));
+        assert!(result["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("PackageManager"));
+        assert_eq!(result["items"], json!([]));
+        assert_eq!(result["total"], json!(0));
+    }
+
+    #[test]
+    fn get_file_locks_returns_not_existing_for_missing_path() {
+        let result = get_file_locks("/proc/nonexistent_file_xyz");
+        assert_eq!(result["platform"], json!(platform_label()));
+        assert_eq!(result["supported"], json!(true));
+        assert_eq!(result["locked"], json!(false));
+        assert_eq!(result["locks"], json!([]));
+        assert!(result["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("does not exist"));
     }
 }
