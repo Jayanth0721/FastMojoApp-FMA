@@ -67,10 +67,19 @@ class TestFsThumbnails(unittest.TestCase):
         with Image.open(io.BytesIO(r_small.content)) as out:
             self.assertLessEqual(max(out.size), 48)
 
+        # .txt now renders a document thumbnail (Low Impact roadmap item).
         txt = self.root / "notes.txt"
         txt.write_text("hello", encoding="utf-8")
         r_txt = self._get(txt, 128)
-        self.assertEqual(r_txt.status_code, 415)
+        self.assertEqual(r_txt.status_code, 200)
+        with Image.open(io.BytesIO(r_txt.content)) as out:
+            self.assertLessEqual(max(out.size), 128)
+
+        # Truly non-media file types are still rejected.
+        zipf = self.root / "archive.zip"
+        zipf.write_bytes(b"PK\x03\x04")
+        r_zip = self._get(zipf, 128)
+        self.assertEqual(r_zip.status_code, 415)
 
         r_dir = self._get(self.root, 128)
         self.assertEqual(r_dir.status_code, 400)
