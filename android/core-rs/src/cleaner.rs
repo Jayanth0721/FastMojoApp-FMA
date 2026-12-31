@@ -1446,7 +1446,15 @@ fn validate_leftover_paths_with(
             "Leftover cleanup is only available on Windows desktop.".to_string(),
         ));
     }
-    let root_keys: HashSet<String> = roots.iter().map(|r| norm_key(r)).collect();
+    let root_keys: HashSet<String> = roots
+        .iter()
+        .map(|r| {
+            let real = fs::canonicalize(r)
+                .map(|p| clean_path(&p))
+                .unwrap_or_else(|_| clean_path(r));
+            norm_key(&real)
+        })
+        .collect();
     let mut validated: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for raw in raw_paths {
