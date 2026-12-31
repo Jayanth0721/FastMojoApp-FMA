@@ -2197,3 +2197,99 @@ pub struct PerformanceSnapshot {
     #[serde(default)]
     pub temperature_c: Option<f64>,
 }
+
+// ---------------------------------------------------------------------------
+// Performance Phase 2 — Windows deep tools types
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PerformancePortEntry {
+    #[serde(default)]
+    pub protocol: String,
+    #[serde(default)]
+    pub local_address: String,
+    #[serde(default)]
+    pub local_port: u64,
+    #[serde(default)]
+    pub pid: u64,
+    #[serde(default)]
+    pub process_name: String,
+    #[serde(default)]
+    pub exe_path: String,
+    #[serde(default)]
+    pub state: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PerformancePortsResponse {
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub ports: Vec<PerformancePortEntry>,
+    #[serde(default)]
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PerformanceLockEntry {
+    #[serde(default)]
+    pub process_name: String,
+    #[serde(default)]
+    pub pid: u64,
+    #[serde(default)]
+    pub app_name: String,
+    #[serde(default)]
+    pub exe_path: String,
+    #[serde(default)]
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PerformanceLocksResponse {
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(default)]
+    pub locks: Vec<PerformanceLockEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PerformanceStartupEntry {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub location: String,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub entry_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PerformanceStartupResponse {
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub items: Vec<PerformanceStartupEntry>,
+    #[serde(default)]
+    pub total: usize,
+}

@@ -691,3 +691,579 @@ def reset_sampler() -> None:
     global _last_raw
     with _lock:
         _last_raw = None
+
+
+# ---------------------------------------------------------------------------
+# Performance Phase 2 — Windows deep tools (read-only, no admin/UAC)
+#
+# Ports        : listening TCP/UDP listeners via GetExtendedTcpTable/UdpTable
+# File locks   : processes holding a file via Windows Restart Manager
+# Startup apps : registry Run/RunOnce + Startup-folder entries
+#
+# Every reader below is Windows-only. On non-Windows platforms each function
+# returns an honest "Windows-only" supported=False payload instead of failing.
+# ---------------------------------------------------------------------------
+
+if IS_WINDOWS:
+    import socket
+    import struct
+    import winreg  # noqa: WPS433 - Windows-only stdlib module
+
+    from ctypes import wintypes
+
+    _IPHLPAPI_DLL: Optional[Any] = None
+    _KERNEL32_DLL: Optional[Any] = None
+    _PSAPI_DLL: Optional[Any] = None
+    _RSTRMGR_DLL: Optional[Any] = None
+
+    # TCP/IP table types (iphlpapi)
+    TCP_TABLE_OWNER_PID_ALL = 5
+    UDP_TABLE_OWNER_PID = 1
+    TCP_STATE_LISTEN = 2
+
+    # Process access rights (kernel32/psapi) — read-only, limited.
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+    # Restart Manager app status values
+    RmStatusRunning = 0
+
+    class _MIB_TCPROW_OWNER_PID(ctypes.Structure):
+        _fields_ = [
+            ("dwState", ctypes.c_uint32),
+            ("dwLocalAddr", ctypes.c_uint32),
+            ("dwLocalPort", ctypes.c_uint32),
+            ("dwRemoteAddr", ctypes.c_uint32),
+            ("dwRemotePort", ctypes.c_uint32),
+            ("dwOwningPid", ctypes.c_uint32),
+        ]
+
+    class _MIB_TCPTABLE_OWNER_PID(ctypes.Structure):
+        _fields_ = [
+            ("dwNumEntries", ctypes.c_uint32),
+            ("table", _MIB_TCPROW_OWNER_PID * 1),
+        ]
+
+    class _MIB_UDPROW_OWNER_PID(ctypes.Structure):
+        _fields_ = [
+            ("dwLocalAddr", ctypes.c_uint32),
+            ("dwLocalPort", ctypes.c_uint32),
+            ("dwOwningPid", ctypes.c_uint32),
+        ]
+
+    class _MIB_UDPTABLE_OWNER_PID(ctypes.Structure):
+        _fields_ = [
+            ("dwNumEntries", ctypes.c_uint32),
+            ("table", _MIB_UDPROW_OWNER_PID * 1),
+        ]
+
+    # Restart Manager (rstrtmgr)
+    class _RM_UNIQUE_PROCESS(ctypes.Structure):
+        _fields_ = [
+            ("dwProcessId", ctypes.c_uint32),
+            ("ProcessCreationTime", _FILETIME),
+        ]
+
+    class _RM_PROCESS_INFO(ctypes.Structure):
+        _fields_ = [
+            ("Process", _RM_UNIQUE_PROCESS),
+            ("AppName", ctypes.c_wchar * 256),
+            ("ServiceShortName", ctypes.c_wchar * 64),
+            ("ApplicationType", ctypes.c_uint32),
+            ("AppStatus", ctypes.c_uint32),
+            ("TSSessionId", ctypes.c_uint32),
+            ("Restartable", ctypes.c_bool),
+        ]
+
+    def _dlls() -> dict[str, Any]:
+        global _IPHLPAPI_DLL, _KERNEL32_DLL, _PSAPI_DLL, _RSTRMGR_DLL
+        if _IPHLPAPI_DLL is not None:
+            return {
+                "iphlpapi": _IPHLPAPI_DLL,
+                "kernel32": _KERNEL32_DLL,
+                "psapi": _PSAPI_DLL,
+                "rstrtmgr": _RSTRMGR_DLL,
+            }
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        iphlpapi = ctypes.WinDLL("iphlpapi", use_last_error=True)
+        rstrtmgr = ctypes.WinDLL("rstrtmgr", use_last_error=True)
+
+        kernel32.OpenProcess.argtypes = [
+            ctypes.c_uint32,
+            ctypes.c_bool,
+            ctypes.c_uint32,
+        ]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = ctypes.c_bool
+
+        psapi.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_uint32,
+            ctypes.c_wchar_p,
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        psapi.QueryFullProcessImageNameW.restype = ctypes.c_bool
+
+        psapi.GetModuleBaseNameW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.HANDLE,
+            ctypes.c_wchar_p,
+            ctypes.c_uint32,
+        ]
+        psapi.GetModuleBaseNameW.restype = ctypes.c_uint32
+
+        iphlpapi.GetExtendedTcpTable.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.c_bool,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_ulong,
+        ]
+        iphlpapi.GetExtendedTcpTable.restype = ctypes.c_uint32
+        iphlpapi.GetExtendedUdpTable.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.c_bool,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_ulong,
+        ]
+        iphlpapi.GetExtendedUdpTable.restype = ctypes.c_uint32
+
+        rstrtmgr.RmStartSession.argtypes = [
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.c_uint32,
+            ctypes.c_wchar * 256,
+        ]
+        rstrtmgr.RmStartSession.restype = ctypes.c_uint32
+        rstrtmgr.RmEndSession.argtypes = [ctypes.c_uint32]
+        rstrtmgr.RmEndSession.restype = ctypes.c_uint32
+        rstrtmgr.RmRegisterResources.argtypes = [
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_wchar_p),
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+        ]
+        rstrtmgr.RmRegisterResources.restype = ctypes.c_uint32
+        rstrtmgr.RmGetList.argtypes = [
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.POINTER(_RM_PROCESS_INFO),
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        rstrtmgr.RmGetList.restype = ctypes.c_uint32
+
+        _IPHLPAPI_DLL = iphlpapi
+        _KERNEL32_DLL = kernel32
+        _PSAPI_DLL = psapi
+        _RSTRMGR_DLL = rstrtmgr
+        return {
+            "iphlpapi": iphlpapi,
+            "kernel32": kernel32,
+            "psapi": psapi,
+            "rstrtmgr": rstrtmgr,
+        }
+
+    def _win_proc_info(pid: int) -> tuple[str, str]:
+        """Return (process_name, exe_path) for a PID, best-effort."""
+        dlls = _dlls()
+        kernel32 = dlls["kernel32"]
+        psapi = dlls["psapi"]
+        handle = kernel32.OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION, False, ctypes.c_uint32(pid)
+        )
+        if not handle:
+            return ("", "")
+        try:
+            buf = ctypes.create_unicode_buffer(261)
+            size = ctypes.c_uint32(ctypes.sizeof(buf))
+            if psapi.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                exe_path = buf.value
+            else:
+                exe_path = ""
+            base = ctypes.create_unicode_buffer(261)
+            if psapi.GetModuleBaseNameW(handle, None, base, ctypes.sizeof(base)):
+                proc_name = base.value
+            else:
+                proc_name = ""
+            return (proc_name, exe_path)
+        finally:
+            kernel32.CloseHandle(handle)
+
+    def _addr_port_from_dword(addr: int, port_raw: int) -> tuple[str, int]:
+        try:
+            ip_str = socket.inet_ntoa(struct.pack("<I", addr & 0xFFFFFFFF))
+        except (OSError, OverflowError):
+            ip_str = ""
+        port = socket.ntohs(port_raw & 0xFFFF)
+        return (ip_str, port)
+
+    def _read_table(
+        table_func: Any,
+        row_type: Any,
+        table_type: Any,
+        af_inet: int,
+    ) -> list[dict[str, Any]]:
+        dlls = _dlls()
+        iphlpapi = dlls["iphlpapi"]
+        size = ctypes.c_uint32(0)
+        # First call to get required buffer size.
+        ret = table_func(
+            None,
+            ctypes.byref(size),
+            False,
+            af_inet,
+            table_type,
+            0,
+        )
+        if ret != 0 and size.value == 0:
+            return []
+        buf = ctypes.create_string_buffer(size.value)
+        arr = ctypes.cast(buf, ctypes.POINTER(table_type))
+        ret = table_func(
+            buf,
+            ctypes.byref(size),
+            False,
+            af_inet,
+            table_type,
+            0,
+        )
+        if ret != 0:
+            return []
+        rows = arr.contents
+        out: list[dict[str, Any]] = []
+        for idx in range(int(rows.dwNumEntries)):
+            row = rows.table[idx]
+            out.append(
+                {
+                    "local_addr": "",
+                    "local_port": 0,
+                    "remote_addr": "",
+                    "remote_port": 0,
+                    "owning_pid": int(row.dwOwningPid),
+                    "state": int(row.dwState),
+                    "_row": row,
+                }
+            )
+        return out
+
+    def _tcp_listeners() -> list[dict[str, Any]]:
+        dlls = _dlls()
+        rows = _read_table(
+            dlls["iphlpapi"].GetExtendedTcpTable,
+            _MIB_TCPROW_OWNER_PID,
+            _MIB_TCPTABLE_OWNER_PID,
+            2,  # AF_INET
+        )
+        listeners: list[dict[str, Any]] = []
+        for entry in rows:
+            row = entry["_row"]
+            if int(row.dwState) != TCP_STATE_LISTEN:
+                continue
+            ip_str, port = _addr_port_from_dword(int(row.dwLocalAddr), int(row.dwLocalPort))
+            listeners.append(
+                {
+                    "protocol": "TCP",
+                    "local_address": ip_str,
+                    "local_port": port,
+                    "pid": entry["owning_pid"],
+                    "state": "LISTEN",
+                }
+            )
+        return listeners
+
+    def _udp_listeners() -> list[dict[str, Any]]:
+        dlls = _dlls()
+        rows = _read_table(
+            dlls["iphlpapi"].GetExtendedUdpTable,
+            _MIB_UDPROW_OWNER_PID,
+            _MIB_UDPTABLE_OWNER_PID,
+            2,  # AF_INET
+        )
+        listeners: list[dict[str, Any]] = []
+        for entry in rows:
+            row = entry["_row"]
+            ip_str, port = _addr_port_from_dword(int(row.dwLocalAddr), int(row.dwLocalPort))
+            listeners.append(
+                {
+                    "protocol": "UDP",
+                    "local_address": ip_str,
+                    "local_port": port,
+                    "pid": entry["owning_pid"],
+                    "state": "BOUND",
+                }
+            )
+        return listeners
+
+    def get_ports() -> dict[str, Any]:
+        """List listening TCP/UDP ports with address, PID, process name, exe path."""
+        try:
+            tcp = _tcp_listeners()
+            udp = _udp_listeners()
+        except Exception as exc:  # pragma: no cover - defensive
+            return {
+                "platform": "windows",
+                "supported": True,
+                "message": f"Port enumeration failed: {exc}",
+                "ports": [],
+                "total": 0,
+            }
+
+        # Resolve process info for unique PIDs (bounded, best-effort).
+        seen_pids: dict[int, tuple[str, str]] = {}
+        ports: list[dict[str, Any]] = []
+        for entry in tcp + udp:
+            pid = int(entry["pid"])
+            if pid not in seen_pids:
+                proc_name, exe_path = _win_proc_info(pid) if pid else ("", "")
+                seen_pids[pid] = (proc_name, exe_path)
+            proc_name, exe_path = seen_pids[pid]
+            ports.append(
+                {
+                    "protocol": entry["protocol"],
+                    "local_address": entry["local_address"],
+                    "local_port": entry["local_port"],
+                    "pid": pid,
+                    "process_name": proc_name,
+                    "exe_path": exe_path,
+                    "state": entry["state"],
+                }
+            )
+
+        ports.sort(key=lambda p: (p["protocol"], p["local_address"], p["local_port"]))
+        return {
+            "platform": "windows",
+            "supported": True,
+            "message": "",
+            "ports": ports,
+            "total": len(ports),
+        }
+
+    def get_file_locks(path: str) -> dict[str, Any]:
+        """Find processes holding ``path`` using Windows Restart Manager."""
+        if not path or not os.path.exists(path):
+            return {
+                "platform": "windows",
+                "supported": True,
+                "message": "File path does not exist.",
+                "path": path,
+                "locked": False,
+                "locks": [],
+            }
+        dlls = _dlls()
+        rstrtmgr = dlls["rstrtmgr"]
+        session = ctypes.c_uint32(0)
+        key = ctypes.create_unicode_buffer(256)
+        try:
+            ret = rstrtmgr.RmStartSession(ctypes.byref(session), 0, key)
+            if ret != 0:
+                return {
+                    "platform": "windows",
+                    "supported": True,
+                    "message": "Restart Manager session could not be started.",
+                    "path": path,
+                    "locked": False,
+                    "locks": [],
+                }
+            try:
+                abs_path = str(Path(path).resolve())
+                resources = (ctypes.c_wchar_p * 1)(abs_path)
+                ret = rstrtmgr.RmRegisterResources(
+                    session, 1, resources, 0, None, 0, None
+                )
+                if ret != 0:
+                    return {
+                        "platform": "windows",
+                        "supported": True,
+                        "message": "Could not register file with Restart Manager.",
+                        "path": path,
+                        "locked": False,
+                        "locks": [],
+                    }
+                needed = ctypes.c_uint32(0)
+                ret = rstrtmgr.RmGetList(
+                    session, ctypes.byref(needed), None, None, None
+                )
+                if ret not in (0, 234):  # 234 == ERROR_MORE_DATA
+                    return {
+                        "platform": "windows",
+                        "supported": True,
+                        "message": "Restart Manager query failed.",
+                        "path": path,
+                        "locked": False,
+                        "locks": [],
+                    }
+                count = max(1, int(needed.value))
+                proc_arr = (_RM_PROCESS_INFO * count)()
+                proc_needed = ctypes.c_uint32(count)
+                session_must_reboot = ctypes.c_uint32(0)
+                ret = rstrtmgr.RmGetList(
+                    session,
+                    ctypes.byref(proc_needed),
+                    ctypes.byref(session_must_reboot),
+                    proc_arr,
+                    ctypes.byref(needed),
+                )
+                locks: list[dict[str, Any]] = []
+                if ret == 0:
+                    for idx in range(int(proc_needed.value)):
+                        info = proc_arr[idx]
+                        pid = int(info.Process.dwProcessId)
+                        proc_name, exe_path = _win_proc_info(pid) if pid else ("", "")
+                        locks.append(
+                            {
+                                "process_name": info.AppName or proc_name or "",
+                                "pid": pid,
+                                "app_name": info.AppName or "",
+                                "exe_path": exe_path,
+                                "status": "Running"
+                                if int(info.AppStatus) == RmStatusRunning
+                                else "Other",
+                            }
+                        )
+                locks.sort(key=lambda l: (l["process_name"], l["pid"]))
+                return {
+                    "platform": "windows",
+                    "supported": True,
+                    "message": "",
+                    "path": abs_path,
+                    "locked": len(locks) > 0,
+                    "locks": locks,
+                }
+            finally:
+                rstrtmgr.RmEndSession(session)
+        except Exception as exc:  # pragma: no cover - defensive
+            return {
+                "platform": "windows",
+                "supported": True,
+                "message": f"File lock lookup failed: {exc}",
+                "path": path,
+                "locked": False,
+                "locks": [],
+            }
+
+    def _reg_run_values(hive: Any, subkey: str) -> list[dict[str, Any]]:
+        """Read one registry Run/RunOnce key, returning entry dicts."""
+        items: list[dict[str, Any]] = []
+        try:
+            with winreg.OpenKey(hive, subkey, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+                idx = 0
+                while True:
+                    try:
+                        name, value, _vtype = winreg.EnumValue(key, idx)
+                    except OSError:
+                        break
+                    idx += 1
+                    # Disabled entries are commonly prefixed with "~" or have empty value.
+                    enabled = not str(name).startswith("~") and bool(str(value).strip())
+                    items.append(
+                        {
+                            "name": name,
+                            "location": f"{subkey}",
+                            "command": str(value).strip(),
+                            "enabled": enabled,
+                            "scope": "system" if hive == winreg.HKEY_LOCAL_MACHINE else "user",
+                            "entry_type": "registry",
+                        }
+                    )
+        except (FileNotFoundError, OSError, PermissionError):
+            pass
+        return items
+
+    def _startup_folder_items() -> list[dict[str, Any]]:
+        """Read per-user and all-users Startup folders."""
+        items: list[dict[str, Any]] = []
+        for env_var, scope in (
+            ("APPDATA", "user"),
+            ("ALLUSERSPROFILE", "system"),
+        ):
+            base = os.environ.get(env_var)
+            if not base:
+                continue
+            startup_dir = Path(base) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+            if not startup_dir.is_dir():
+                continue
+            for entry in sorted(startup_dir.iterdir()):
+                if entry.is_file() or entry.is_symlink():
+                    items.append(
+                        {
+                            "name": entry.name,
+                            "location": str(startup_dir),
+                            "command": str(entry),
+                            "enabled": True,
+                            "scope": scope,
+                            "entry_type": "startup_folder",
+                        }
+                    )
+        return items
+
+    def get_startup_apps() -> dict[str, Any]:
+        """List registry Run/RunOnce and Startup-folder auto-start entries."""
+        try:
+            keys = [
+                (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run"),
+                (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\RunOnce"),
+                (
+                    winreg.HKEY_LOCAL_MACHINE,
+                    r"Software\Microsoft\Windows\CurrentVersion\Run",
+                ),
+                (
+                    winreg.HKEY_LOCAL_MACHINE,
+                    r"Software\Microsoft\Windows\CurrentVersion\RunOnce",
+                ),
+            ]
+            items: list[dict[str, Any]] = []
+            for hive, subkey in keys:
+                items.extend(_reg_run_values(hive, subkey))
+            items.extend(_startup_folder_items())
+            items.sort(key=lambda i: (i["scope"], i["location"], i["name"]))
+            return {
+                "platform": "windows",
+                "supported": True,
+                "message": "",
+                "items": items,
+                "total": len(items),
+            }
+        except Exception as exc:  # pragma: no cover - defensive
+            return {
+                "platform": "windows",
+                "supported": True,
+                "message": f"Startup enumeration failed: {exc}",
+                "items": [],
+                "total": 0,
+            }
+
+else:
+    def get_ports() -> dict[str, Any]:
+        return {
+            "platform": "linux" if sys.platform.startswith("linux") else sys.platform,
+            "supported": False,
+            "message": "Port enumeration is Windows-only.",
+            "ports": [],
+            "total": 0,
+        }
+
+    def get_file_locks(path: str) -> dict[str, Any]:
+        return {
+            "platform": "linux" if sys.platform.startswith("linux") else sys.platform,
+            "supported": False,
+            "message": "File locks are Windows-only.",
+            "path": path,
+            "locked": False,
+            "locks": [],
+        }
+
+    def get_startup_apps() -> dict[str, Any]:
+        return {
+            "platform": "linux" if sys.platform.startswith("linux") else sys.platform,
+            "supported": False,
+            "message": "Startup apps are Windows-only.",
+            "items": [],
+            "total": 0,
+        }

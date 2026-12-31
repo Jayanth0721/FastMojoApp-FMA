@@ -2571,6 +2571,55 @@ impl ApiClient {
         fs_parse_json(resp).await
     }
 
+    pub async fn performance_ports(&self) -> Result<PerformancePortsResponse, String> {
+        let resp = self
+            .client
+            .get(self.url("/api/performance/ports"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json::<PerformancePortsResponse>()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn performance_locks(&self, path: &str) -> Result<PerformanceLocksResponse, String> {
+        let url = self.url(&format!(
+            "/api/performance/locks?path={}",
+            encode_uri_component(path)
+        ));
+        let resp = self
+            .client
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json::<PerformanceLocksResponse>()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
+    pub async fn performance_startup(&self) -> Result<PerformanceStartupResponse, String> {
+        let resp = self
+            .client
+            .get(self.url("/api/performance/startup"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP error: {}", resp.status()));
+        }
+        resp.json::<PerformanceStartupResponse>()
+            .await
+            .map_err(|e| format!("JSON parse error: {e}"))
+    }
+
     pub async fn fs_category_counts(&self) -> Result<FsCategoryCountsResponse, String> {
         let resp = self
             .client

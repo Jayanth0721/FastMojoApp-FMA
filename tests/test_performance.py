@@ -129,5 +129,118 @@ class TestPerformanceEndpoint(unittest.TestCase):
                 self.assertEqual(local.status_code, 200, local.text)
 
 
+class TestPerformancePorts(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(fastmojo_app.app)
+        self.remote = TestClient(fastmojo_app.app, client=("192.168.1.50", 51000))
+
+    def test_ports_endpoint_shape(self):
+        r = self.client.get("/api/performance/ports")
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        self.assertIn("platform", body)
+        self.assertIn("supported", body)
+        self.assertIn("message", body)
+        self.assertIn("ports", body)
+        self.assertIn("total", body)
+        self.assertIsInstance(body["ports"], list)
+        self.assertIsInstance(body["total"], int)
+        for port in body["ports"]:
+            self.assertIn("protocol", port)
+            self.assertIn("local_address", port)
+            self.assertIn("local_port", port)
+            self.assertIn("pid", port)
+            self.assertIn("process_name", port)
+            self.assertIn("exe_path", port)
+            self.assertIn("state", port)
+            self.assertIn(port["protocol"], ("TCP", "UDP"))
+
+    def test_remote_lan_guard_blocks_ports(self):
+        with patch.dict(os.environ, {"FASTMOJO_DESKTOP_LAN_LOCK": "1"}):
+            with patch(
+                "backend.routers.cleaner.get_settings", return_value={"lan_full_access": False}
+            ):
+                r = self.remote.get("/api/performance/ports")
+                self.assertEqual(r.status_code, 403)
+                local = self.client.get("/api/performance/ports")
+                self.assertEqual(local.status_code, 200, local.text)
+
+
+class TestPerformanceLocks(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(fastmojo_app.app)
+        self.remote = TestClient(fastmojo_app.app, client=("192.168.1.50", 51000))
+
+    def test_locks_requires_path(self):
+        r = self.client.get("/api/performance/locks")
+        self.assertEqual(r.status_code, 400, r.text)
+
+    def test_locks_endpoint_shape(self):
+        r = self.client.get("/api/performance/locks?path=/nonexistent/file.txt")
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        self.assertIn("platform", body)
+        self.assertIn("supported", body)
+        self.assertIn("message", body)
+        self.assertIn("path", body)
+        self.assertIn("locked", body)
+        self.assertIn("locks", body)
+        self.assertIsInstance(body["locks"], list)
+        self.assertIsInstance(body["locked"], bool)
+        for lock in body["locks"]:
+            self.assertIn("process_name", lock)
+            self.assertIn("pid", lock)
+            self.assertIn("app_name", lock)
+            self.assertIn("exe_path", lock)
+            self.assertIn("status", lock)
+
+    def test_remote_lan_guard_blocks_locks(self):
+        with patch.dict(os.environ, {"FASTMOJO_DESKTOP_LAN_LOCK": "1"}):
+            with patch(
+                "backend.routers.cleaner.get_settings", return_value={"lan_full_access": False}
+            ):
+                r = self.remote.get("/api/performance/locks?path=foo.txt")
+                self.assertEqual(r.status_code, 403)
+                local = self.client.get("/api/performance/locks?path=foo.txt")
+                self.assertEqual(local.status_code, 200, local.text)
+
+
+class TestPerformanceStartup(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(fastmojo_app.app)
+        self.remote = TestClient(fastmojo_app.app, client=("192.168.1.50", 51000))
+
+    def test_startup_endpoint_shape(self):
+        r = self.client.get("/api/performance/startup")
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        self.assertIn("platform", body)
+        self.assertIn("supported", body)
+        self.assertIn("message", body)
+        self.assertIn("items", body)
+        self.assertIn("total", body)
+        self.assertIsInstance(body["items"], list)
+        self.assertIsInstance(body["total"], int)
+        for item in body["items"]:
+            self.assertIn("name", item)
+            self.assertIn("location", item)
+            self.assertIn("command", item)
+            self.assertIn("enabled", item)
+            self.assertIn("scope", item)
+            self.assertIn("entry_type", item)
+            self.assertIn(item["scope"], ("user", "system"))
+            self.assertIn(item["entry_type"], ("registry", "startup_folder"))
+
+    def test_remote_lan_guard_blocks_startup(self):
+        with patch.dict(os.environ, {"FASTMOJO_DESKTOP_LAN_LOCK": "1"}):
+            with patch(
+                "backend.routers.cleaner.get_settings", return_value={"lan_full_access": False}
+            ):
+                r = self.remote.get("/api/performance/startup")
+                self.assertEqual(r.status_code, 403)
+                local = self.client.get("/api/performance/startup")
+                self.assertEqual(local.status_code, 200, local.text)
+
+
 if __name__ == "__main__":
     unittest.main()
