@@ -1060,12 +1060,13 @@ fn parse_proc_net_tcp_udp(path: &str) -> Option<Vec<NetEntry>> {
 /// Converts a hex IP string (e.g. "00000000" or "0100007F") to dotted decimal.
 fn hex_ip_to_dotted(hex: &str) -> String {
     let v = u32::from_str_radix(hex, 16).unwrap_or(0);
+    // /proc/net/tcp and /proc/net/udp encode IPv4 addresses in little-endian host order on ARM/x86.
     format!(
         "{}.{}.{}.{}",
-        (v >> 24) & 0xFF,
-        (v >> 16) & 0xFF,
+        v & 0xFF,
         (v >> 8) & 0xFF,
-        v & 0xFF
+        (v >> 16) & 0xFF,
+        (v >> 24) & 0xFF
     )
 }
 
@@ -1281,7 +1282,7 @@ mod tests {
         assert_eq!(hex_ip_to_dotted("00000000"), "0.0.0.0");
         assert_eq!(hex_ip_to_dotted("0100007F"), "127.0.0.1");
         assert_eq!(hex_ip_to_dotted("0A00000A"), "10.0.0.10");
-        assert_eq!(hex_ip_to_dotted("AC100A0A"), "172.16.10.10");
+        assert_eq!(hex_ip_to_dotted("0A0A10AC"), "172.16.10.10");
     }
 
     #[test]
