@@ -2,6 +2,19 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.62]
+### Added
+- **DOCX/PPTX/TXT page-1 thumbnails** (Low Impact roadmap):
+  - Backend: `_render_text_thumbnail()` renders `.txt`/`.md`/`.rtf` to JPEG via Pillow
+  - Backend: `_render_document_thumbnail()` converts `.docx`/`.pptx` to PDF (LibreOffice/Word) then renders page 1 via PyMuPDF
+  - Backend: `GET /api/fs/thumbnail?path=` now serves document thumbnails with disk cache (THUMB_VERSION v2)
+  - Frontend: `files.rs` renders document thumbnails instead of format badges for `.docx`/`.pptx`/`.txt`/`.md`
+- **Inline `document::eval(...)` cleanup** (Low Impact roadmap):
+  - New `frontend/src/components/js_bridge.rs` with typed JS bridge helpers
+  - Helpers: `player_toggle`, `player_seek`, `set_player_volume`, `player_mute_toggle`,
+    `player_screenshot`, `print_page`, `sleep`, `click_element`, `open_new_tab`, `set_orientation`
+  - Migrated ~15 repeated `document::eval` patterns in `media.rs` to the helpers
+
 ## [v0.9.61]
 ### Added
 - **Performance Phase 3 — Android Detailed Mode** (read-only, no root):
