@@ -111,8 +111,8 @@ Lead with the 3 daily jobs FastMojoApp replaces:
 ### Low Impact
 - [ ] **Deduplicate double-layer `app.css` overrides** — consolidate older rules superseded by bottom `@media` / `!important` overrides so future layout changes stay predictable.
 - [ ] **PPTX/DOCX edge-case layout fidelity** — nested tables, SmartArt, charts, equations, and exact font-wrap metrics (hand-rolled XML parser vs LibreOffice/native renderer).
-- [ ] **DOCX/PPTX/TXT page-1 thumbnails** — currently PDF has real page-1 thumbnails; Word/PPT/TXT still show format badges.
-- [ ] **Inline `document::eval(...)` cleanup** — move repeated snippets into a small typed JS bridge helper module.
+- [x] **DOCX/PPTX/TXT page-1 thumbnails** — backend generates page-1 thumbnails for `.docx`/`.pptx` (via LibreOffice/Word → PDF → PyMuPDF page-1 render) and `.txt`/`.md`/`.rtf` (Pillow text render); served via `GET /api/fs/thumbnail?path=...` with disk cache; frontend `files.rs` renders thumbnails instead of format badges for these types.
+- [x] **Inline `document::eval(...)` cleanup** — added `frontend/src/components/js_bridge.rs` with typed helpers (`player_toggle`, `player_seek`, `set_player_volume`, `player_mute_toggle`, `player_screenshot`, `print_page`, `sleep`, `click_element`, `open_new_tab`, `set_orientation`, etc.); migrated ~15 repeated `document::eval` patterns in `media.rs` key-handler and UI buttons to the helpers.
 
 ---
 

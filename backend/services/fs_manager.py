@@ -42,7 +42,7 @@ MAX_FOLDER_SIZE_ENTRIES = 50_000
 THUMB_MIN_SIZE = 48
 THUMB_MAX_SIZE = 1024
 THUMB_DEFAULT_SIZE = 256
-THUMB_VERSION = "v1"
+THUMB_VERSION = "v2"
 FFMPEG_THUMB_TIMEOUT_SEC = 3.5
 
 
@@ -55,6 +55,7 @@ def thumb_cache_dir() -> Path:
 _IMAGE_EXTS = set(cfg.IMAGE_EXTENSIONS) | {".heic", ".avif", ".ico", ".raw", ".jfif"}
 _AUDIO_EXTS = set(cfg.AUDIO_EXTENSIONS) | {".opus", ".aiff", ".amr"}
 _VIDEO_EXTS = set(cfg.VIDEO_EXTENSIONS) | {".ts", ".mts", ".m2ts", ".3gp"}
+_DOCUMENT_THUMB_EXTS = {".docx", ".pptx", ".txt", ".md", ".markdown", ".rtf"}
 _DOCUMENT_EXTS = {
     ".pdf", ".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx",
     ".txt", ".md", ".markdown", ".rtf", ".odt", ".ods", ".odp",
@@ -1401,7 +1402,7 @@ def _render_video_thumbnail(path: Path, size: int) -> bytes:
 
 
 def build_thumbnail_response(raw_path: str, size: int = THUMB_DEFAULT_SIZE) -> Response:
-    """Return a disk-cached JPEG thumbnail for an image or video file.
+    """Return a disk-cached JPEG thumbnail for an image, video, or document file.
 
     Cache entries are keyed by path, size, mtime and byte length so edits automatically
     invalidate stale thumbnails without any watcher or cleanup daemon.
@@ -1417,7 +1418,7 @@ def build_thumbnail_response(raw_path: str, size: int = THUMB_DEFAULT_SIZE) -> R
         raise HTTPException(status_code=400, detail="Thumbnails are only available for files")
     size = max(THUMB_MIN_SIZE, min(THUMB_MAX_SIZE, int(size)))
     ext = path.suffix.lower()
-    if ext not in _IMAGE_EXTS and ext not in _VIDEO_EXTS:
+    if ext not in _IMAGE_EXTS and ext not in _VIDEO_EXTS and ext not in _DOCUMENT_THUMB_EXTS:
         raise HTTPException(status_code=415, detail="No thumbnail available for this file type")
     cache_dir = thumb_cache_dir()
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -1436,8 +1437,12 @@ def build_thumbnail_response(raw_path: str, size: int = THUMB_DEFAULT_SIZE) -> R
             pass
     if ext in _VIDEO_EXTS:
         data = _render_video_thumbnail(path, size)
-    else:
+    elif ext in _IMAGE_EXTS:
         data = _render_image_thumbnail(path, size)
+    elif ext in _DOCUMENT_THUMB_EXTS:
+        data = _render_document_thumbnail(path, size)
+    else:
+        raise HTTPException(status_code=415, detail="No thumbnail available for this file type")
     tmp = cache_dir / f"{key}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
         tmp.write_bytes(data)
@@ -1452,6 +1457,95 @@ def build_thumbnail_response(raw_path: str, size: int = THUMB_DEFAULT_SIZE) -> R
         media_type="image/jpeg",
         headers={"Cache-Control": "private, max-age=3600", "X-Thumb-Cache": "miss"},
     )
+
+
+def _render_text_thumbnail(path: Path, size: int) -> bytes:
+    """Render .txt/.md/.rtf content to a JPEG thumbnail using Pillow."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError as exc:
+        raise HTTPException(status_code=503, detail="Document thumbnails require Pillow") from exc
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        raw = ""
+    lines = raw.splitlines()[:12]
+    if not lines:
+        lines = ["(empty)"]
+    # Estimate font size from thumbnail size.
+    font_size = max(10, size // 10)
+    try:
+        font = ImageFont.truetype("consola.ttf", font_size)
+    except OSError:
+        try:
+            font = ImageFont.truetype("cour.ttf", font_size)
+        except OSError:
+            font = ImageFont.load_default()
+    # Measure text.
+    dummy = Image.new("RGB", (1, 1))
+    draw = ImageDraw.Draw(dummy)
+    max_w = max(draw.textlength(line, font=font) for line in lines)
+    line_h = font.getbbox("Ay")[3] - font.getbbox("Ay")[1]
+    pad = 20
+    img_w = int(max_w) + pad * 2
+    img_h = len(lines) * line_h + pad * 2 + 40
+    img = Image.new("RGB", (img_w, img_h), (24, 27, 35))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([pad, pad, pad + 60, pad + 60], fill=(100, 116, 139))
+    draw.text((pad + 16, pad + 16), "TXT", fill=(255, 255, 255), font=font)
+    y = pad + 80
+    for line in lines:
+        draw.text((pad * 2 + 10, y), line[:80], fill=(229, 231, 235), font=font)
+        y += line_h + 4
+    img.thumbnail((size, size), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=82, optimize=True)
+    return buf.getvalue()
+
+
+def _render_document_thumbnail(path: Path, size: int) -> bytes:
+    """Render page 1 of .docx/.pptx/.txt/.md/.rtf to a JPEG thumbnail."""
+    ext = path.suffix.lower()
+    # Plain text / Markdown / RTF → render directly with Pillow.
+    if ext in {".txt", ".md", ".markdown", ".rtf"}:
+        return _render_text_thumbnail(path, size)
+    # DOCX / PPTX → convert to PDF via existing converter, then render page 1.
+    if ext in {".docx", ".pptx"}:
+        try:
+            from backend.services import converter
+        except ImportError as exc:
+            raise HTTPException(status_code=503, detail="Converter service unavailable") from exc
+        try:
+            import pymupdf
+        except ImportError as exc:
+            raise HTTPException(status_code=503, detail="Document thumbnails require PyMuPDF") from exc
+        pdf_bytes = path.read_bytes()
+        tmp_pdf = Path(tempfile.gettempdir()) / f"fma_thumb_{uuid.uuid4().hex}.pdf"
+        try:
+            if ext == ".docx":
+                converter.convert_docx_to_pdf(pdf_bytes, str(tmp_pdf))
+            else:
+                converter.convert_pptx_to_pdf(pdf_bytes, str(tmp_pdf))
+            doc = pymupdf.open(str(tmp_pdf))
+            try:
+                page = doc.load_page(0)
+                pix = page.get_pixmap(matrix=pymupdf.Matrix(1.0, 1.0), alpha=False)
+                img_bytes = pix.tobytes("jpeg")
+                # Re-encode to target size via Pillow.
+                from PIL import Image
+                img = Image.open(io.BytesIO(img_bytes))
+                img.thumbnail((size, size), Image.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                img.save(buf, format="JPEG", quality=82, optimize=True)
+                return buf.getvalue()
+            finally:
+                doc.close()
+        finally:
+            try:
+                tmp_pdf.unlink(missing_ok=True)
+            except OSError:
+                pass
+    raise HTTPException(status_code=415, detail="No thumbnail available for this file type")
 
 
 def read_text_preview(raw_path: str, max_bytes: int = MAX_TEXT_PREVIEW_BYTES) -> dict[str, Any]:

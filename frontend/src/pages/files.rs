@@ -248,29 +248,50 @@ pub fn Files() -> Element {
                             let primary = r
                                 .roots
                                 .iter()
-                                .find(|rt| rt.id == "drive:internal" || rt.path == "/storage/emulated/0" || rt.path == "/sdcard")
-                                .or_else(|| r.roots.iter().find(|rt| rt.kind == "drive" && !rt.path.trim().is_empty()))
+                                .find(|rt| {
+                                    rt.id == "drive:internal"
+                                        || rt.path == "/storage/emulated/0"
+                                        || rt.path == "/sdcard"
+                                })
+                                .or_else(|| {
+                                    r.roots
+                                        .iter()
+                                        .find(|rt| rt.kind == "drive" && !rt.path.trim().is_empty())
+                                })
                                 .map(|rt| rt.path.clone())
                                 .filter(|p| !p.trim().is_empty())
                                 .or_else(|| (!r.home.trim().is_empty()).then_some(r.home.clone()))
-                                .or_else(|| (!r.default_path.trim().is_empty()).then_some(r.default_path.clone()));
+                                .or_else(|| {
+                                    (!r.default_path.trim().is_empty())
+                                        .then_some(r.default_path.clone())
+                                });
                             let conv = r
                                 .roots
                                 .iter()
-                                .find(|rt| rt.id == "workspace:converted" && !rt.path.trim().is_empty())
+                                .find(|rt| {
+                                    rt.id == "workspace:converted" && !rt.path.trim().is_empty()
+                                })
                                 .map(|rt| rt.path.clone());
                             (primary, conv)
                         }
                         Err(_) => (None, None),
                     };
-                    match api_c.fs_search("type:document", scan_root.as_deref(), 3000, false).await {
+                    match api_c
+                        .fs_search("type:document", scan_root.as_deref(), 3000, false)
+                        .await
+                    {
                         Ok(r) => {
                             let mut entries = r.entries;
                             entries.retain(|e| !e.is_dir);
                             let mut seen: std::collections::HashSet<String> =
                                 entries.iter().map(|e| e.path.to_lowercase()).collect();
                             if let Ok(ppt_res) = api_c
-                                .fs_search("ext:ppt ext:pptx ext:odp ext:pps ext:ppsx ext:pptm", scan_root.as_deref(), 500, false)
+                                .fs_search(
+                                    "ext:ppt ext:pptx ext:odp ext:pps ext:ppsx ext:pptm",
+                                    scan_root.as_deref(),
+                                    500,
+                                    false,
+                                )
                                 .await
                             {
                                 for e in ppt_res.entries {
@@ -280,7 +301,9 @@ pub fn Files() -> Element {
                                 }
                             }
                             if let Some(cr) = conv_root.as_deref() {
-                                if let Ok(cr_res) = api_c.fs_search("type:document", Some(cr), 300, false).await {
+                                if let Ok(cr_res) =
+                                    api_c.fs_search("type:document", Some(cr), 300, false).await
+                                {
                                     for e in cr_res.entries {
                                         if !e.is_dir && seen.insert(e.path.to_lowercase()) {
                                             entries.push(e);
@@ -494,14 +517,15 @@ pub fn Files() -> Element {
             loop {
                 let active_now = state.peek().jobs_active_count;
                 let delay = if active_now > 0 { 350 } else { 1500 };
-                let _ =
-                    document::eval(&format!("new Promise(r => setTimeout(r, {delay}))")).await;
+                let _ = document::eval(&format!("new Promise(r => setTimeout(r, {delay}))")).await;
                 let (prev_active, prev_finished, had_jobs) = {
                     let st = state.peek();
                     let finished = st
                         .jobs
                         .iter()
-                        .filter(|j| matches!(j.status.as_str(), "completed" | "cancelled" | "failed"))
+                        .filter(|j| {
+                            matches!(j.status.as_str(), "completed" | "cancelled" | "failed")
+                        })
                         .count();
                     (st.jobs_active_count, finished, !st.jobs.is_empty())
                 };
@@ -1017,8 +1041,12 @@ pub fn Files() -> Element {
         }
         let target = {
             let st = state.read();
-            st.active_pane()
-                .and_then(|p| p.entries.iter().find(|e| p.selected.contains(&e.path)).cloned())
+            st.active_pane().and_then(|p| {
+                p.entries
+                    .iter()
+                    .find(|e| p.selected.contains(&e.path))
+                    .cloned()
+            })
         };
         if let Some(entry) = target {
             state.write().quick_look = Some(entry);
@@ -1141,19 +1169,17 @@ pub fn Files() -> Element {
     });
 
     let clear_search = Callback::new(move |_: ()| {
-        {
-            let mut st = state.write();
-            st.search_query.clear();
-            st.search_results.clear();
-            st.search_total = 0;
-            st.search_truncated = false;
-            st.search_indexing = false;
-            st.search_loading = false;
-            st.search_source.clear();
-            st.search_error = None;
-            st.search_open = false;
-            st.search_seq += 1;
-        }
+        let mut st = state.write();
+        st.search_query.clear();
+        st.search_results.clear();
+        st.search_total = 0;
+        st.search_truncated = false;
+        st.search_indexing = false;
+        st.search_loading = false;
+        st.search_source.clear();
+        st.search_error = None;
+        st.search_open = false;
+        st.search_seq += 1;
     });
 
     let api_result = api.clone();
@@ -1231,10 +1257,7 @@ pub fn Files() -> Element {
                         }
                     }
                     if res.entry_count > 0 {
-                        toast.success(format!(
-                            "Index ready: {} entries",
-                            res.entry_count
-                        ));
+                        toast.success(format!("Index ready: {} entries", res.entry_count));
                     }
                     run_search.call(());
                 }
@@ -1282,10 +1305,7 @@ pub fn Files() -> Element {
                             st.index_error = Some(err);
                         }
                     }
-                    toast.success(format!(
-                        "Index rebuilt: {} entries",
-                        res.entry_count
-                    ));
+                    toast.success(format!("Index rebuilt: {} entries", res.entry_count));
                     run_search.call(());
                 }
                 Err(err) => {
@@ -1831,7 +1851,13 @@ pub fn Files() -> Element {
     let active_path_display = friendly_storage_path(&active_path);
     let active_total_items = active_tab
         .and_then(|t| t.panes.get(t.active_pane))
-        .map(|p| if p.total > 0 { p.total } else { p.entries.len() })
+        .map(|p| {
+            if p.total > 0 {
+                p.total
+            } else {
+                p.entries.len()
+            }
+        })
         .unwrap_or(0);
     let active_selected_count = active_tab
         .and_then(|t| t.panes.get(t.active_pane))
@@ -4457,6 +4483,14 @@ pub fn Files() -> Element {
                                                                         img {
                                                                             class: "docs-thumb-img",
                                                                             src: "{api.fs_pdf_page_url(&entry.path, 1, 0.45)}",
+                                                                            alt: "",
+                                                                            loading: "lazy",
+                                                                            decoding: "async",
+                                                                        }
+                                                                    } else if matches!(ext_raw, "docx" | "pptx" | "txt" | "md" | "markdown" | "rtf") {
+                                                                        img {
+                                                                            class: "docs-thumb-img",
+                                                                            src: "{api.fs_thumbnail_url(&entry.path, 128, 2)}",
                                                                             alt: "",
                                                                             loading: "lazy",
                                                                             decoding: "async",

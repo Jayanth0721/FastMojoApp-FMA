@@ -1,5 +1,6 @@
 use dioxus::prelude::*;
 
+use super::media_helpers::*;
 use crate::api::types::{
     LocalFolderItem, LocalMediaFolder, MediaAudioTrack, MediaSubtitleTrack,
     NormalStreamEnableResponse, PartyCreateResponse, TransferCreateResponse, TransferFileEntry,
@@ -8,11 +9,14 @@ use crate::api::{use_api_client, ApiClient, MediaListResponse};
 use crate::app::{HandoffState, Route, ThemeState, UpdateState};
 use crate::components::blueprint::{BlueprintGraphic, BlueprintKind};
 use crate::components::icons::{Icon, IconKind};
+use crate::components::js_bridge::{
+    click_element, player_mute_toggle, player_screenshot, player_seek, player_toggle, print_page,
+    set_player_volume, sleep,
+};
 use crate::components::music_player::{parse_music_meta, use_music_player, MusicTrack};
 use crate::components::toast::use_toast;
 use crate::components::update_modal::{now_epoch_ms, stamp_last_check};
 use crate::pages::LostAtSeaView;
-use super::media_helpers::*;
 
 const DEFAULT_MUSIC_COVER: Asset = asset!("/assets/music_cover_default.svg");
 
@@ -86,17 +90,16 @@ fn sync_favorites_to_device(api: &ApiClient, ids: &[String], favorite: bool) {
 }
 
 /// Best-effort MediaStore trash request fallback when raw filesystem delete is denied.
-async fn fallback_trash_local_media(
-    api: &ApiClient,
-    ids: &[String],
-) -> Result<bool, String> {
+async fn fallback_trash_local_media(api: &ApiClient, ids: &[String]) -> Result<bool, String> {
     let targets: Vec<String> = ids
         .iter()
         .filter(|id| is_mediastore_media_id(id))
         .cloned()
         .collect();
     if targets.is_empty() {
-        return Err("File path unavailable - delete from File Manager to move to Trash.".to_string());
+        return Err(
+            "File path unavailable - delete from File Manager to move to Trash.".to_string(),
+        );
     }
     let res = api.trash_local_media(&targets).await?;
     if res.ok {
@@ -383,13 +386,16 @@ pub fn Media() -> Element {
             let api_tx = api_tx.clone();
             spawn(async move {
                 loop {
-                    let _ = document::eval("new Promise(r => setTimeout(r, 3000))").await;
+                    sleep(3000).await;
                     if !transfer_modal_open() {
                         break;
                     }
                     let sess_opt = transfer_session.peek().clone();
                     if let Some(sess) = sess_opt {
-                        if let Ok(res) = api_tx.list_transfer_files(&sess.session_id, &sess.session_token).await {
+                        if let Ok(res) = api_tx
+                            .list_transfer_files(&sess.session_id, &sess.session_token)
+                            .await
+                        {
                             transfer_files.set(res.files);
                         }
                     }
@@ -414,8 +420,8 @@ pub fn Media() -> Element {
                 save_recently_played(&rec);
             }
             let ext = item.name.rsplit('.').next().unwrap_or("").to_lowercase();
-            let is_audio = ["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac", "wma"]
-                .contains(&ext.as_str());
+            let is_audio =
+                ["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac", "wma"].contains(&ext.as_str());
             if !is_audio {
                 return;
             }
@@ -454,7 +460,11 @@ pub fn Media() -> Element {
                 }
             }
             // Prefer active folder items when inside a folder; otherwise include all timeline audio items (`lf_all_files`).
-            for f in local_folder_items.peek().iter().chain(lf_all_files.peek().iter()) {
+            for f in local_folder_items
+                .peek()
+                .iter()
+                .chain(lf_all_files.peek().iter())
+            {
                 if f.category == "audio" {
                     let (a, t) = parse_music_meta(&f.name, true);
                     push_unique(MusicTrack {
@@ -535,7 +545,7 @@ pub fn Media() -> Element {
         let api = api_perm_poll.clone();
         spawn(async move {
             loop {
-                let _ = document::eval("new Promise(r => setTimeout(r, 1200))").await;
+                sleep(1200).await;
                 if !local_browser_open() || !local_folders_perm_req() {
                     break;
                 }
@@ -548,7 +558,11 @@ pub fn Media() -> Element {
                         if let Some((fid, _)) = local_active_folder.peek().clone() {
                             if let Ok(items) = api.list_local_folder_items(&fid).await {
                                 let mut fav_sig = gallery_favorites;
-                                merge_media_store_favorites(&mut fav_sig, &items.items, items.favorite_supported);
+                                merge_media_store_favorites(
+                                    &mut fav_sig,
+                                    &items.items,
+                                    items.favorite_supported,
+                                );
                                 local_folder_items.set(items.items);
                             }
                         }
@@ -2450,7 +2464,7 @@ pub fn Media() -> Element {
                                                                 }
                                                                 let mut granted = false;
                                                                 for _ in 0..40 {
-                                                                    let _ = document::eval("new Promise(r => setTimeout(r, 400))").await;
+                                                                    sleep(400).await;
                                                                     match api.list_local_folders().await {
                                                                         Ok(res) => {
                                                                             local_folders_supported.set(res.supported);
@@ -5691,8 +5705,9 @@ fn extract_local_stream_id(url: &str) -> Option<String> {
     let id = rest.split('/').next().unwrap_or("").trim();
     let is_desktop_hash =
         id.starts_with("f_") && id.len() == 18 && id[2..].bytes().all(|b| b.is_ascii_hexdigit());
-    let is_android_id =
-        (id.starts_with("v_") || id.starts_with("a_")) && id.len() > 2 && id[2..].bytes().all(|b| b.is_ascii_digit());
+    let is_android_id = (id.starts_with("v_") || id.starts_with("a_"))
+        && id.len() > 2
+        && id[2..].bytes().all(|b| b.is_ascii_digit());
     if is_desktop_hash || is_android_id {
         Some(id.to_string())
     } else {
@@ -5978,7 +5993,8 @@ fn MediaPlayerModal(
         }
         let tracks_snap = audio_tracks.read();
         let cur_idx = selected_audio_track();
-        let selected_meta = cur_idx.and_then(|idx| tracks_snap.iter().find(|t| t.audio_index == idx));
+        let selected_meta =
+            cur_idx.and_then(|idx| tracks_snap.iter().find(|t| t.audio_index == idx));
         let has_source = !is_local || extract_local_stream_id(&url_for_audio_sync).is_some();
         let needs_alt = !html5_audio_tracks_mode()
             && !alt_audio_failed()
@@ -6748,7 +6764,7 @@ fn MediaPlayerModal(
             let hsec = party.host_secret.clone();
             spawn(async move {
                 loop {
-                    let _ = document::eval("new Promise(r => setTimeout(r, 1000))").await;
+                    sleep(1000).await;
                     if active_party.peek().is_none() {
                         break;
                     }
@@ -6854,7 +6870,7 @@ fn MediaPlayerModal(
                     }
                     Key::Character(ref c) if c == " " => {
                         spawn(async move {
-                            let _ = document::eval("let v = document.querySelector('.player-video'); if (v) { if (v.paused) v.play(); else v.pause(); }");
+                            player_toggle();
                         });
                     }
                     Key::ArrowLeft => {
@@ -6864,7 +6880,7 @@ fn MediaPlayerModal(
                             }
                         } else {
                             spawn(async move {
-                                let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.currentTime -= 5;");
+                                player_seek(-5.0);
                             });
                         }
                     }
@@ -6875,37 +6891,37 @@ fn MediaPlayerModal(
                             }
                         } else {
                             spawn(async move {
-                                let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.currentTime += 5;");
+                                player_seek(5.0);
                             });
                         }
                     }
                     Key::Character(ref c) if c == "j" || c == "J" => {
                         spawn(async move {
-                            let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.currentTime -= 10;");
+                            player_seek(-10.0);
                         });
                     }
                     Key::Character(ref c) if c == "l" || c == "L" => {
                         spawn(async move {
-                            let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.currentTime += 10;");
+                            player_seek(10.0);
                         });
                     }
                     Key::ArrowUp => {
                         let new_v = (volume() + 10.0).min(200.0);
                         volume.set(new_v);
                         spawn(async move {
-                            let _ = document::eval(&format!("if (window.__fastmojo_player) window.__fastmojo_player.setVolume({new_v});"));
+                            set_player_volume(new_v as u32);
                         });
                     }
                     Key::ArrowDown => {
                         let new_v = (volume() - 10.0).max(0.0);
                         volume.set(new_v);
                         spawn(async move {
-                            let _ = document::eval(&format!("if (window.__fastmojo_player) window.__fastmojo_player.setVolume({new_v});"));
+                            set_player_volume(new_v as u32);
                         });
                     }
                     Key::Character(ref c) if c == "m" || c == "M" => {
                         spawn(async move {
-                            let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.muted = !v.muted;");
+                            player_mute_toggle();
                         });
                     }
                     Key::Character(ref c) if c == "f" || c == "F" => {
@@ -6934,7 +6950,7 @@ fn MediaPlayerModal(
                     Key::Character(ref c) if c == "s" || c == "S" => {
                         let fn_copy = filename.clone();
                         spawn(async move {
-                            let _ = document::eval(&format!("if (window.__fastmojo_player) window.__fastmojo_player.takeScreenshot('{fn_copy}');"));
+                            player_screenshot(&fn_copy);
                         });
                     }
                     Key::Character(ref c) if c == "k" || c == "K" => {
@@ -7549,7 +7565,7 @@ fn MediaPlayerModal(
                                     aria_label: "Rewind 10 seconds",
                                     onclick: move |_| {
                                         spawn(async move {
-                                            let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.currentTime -= 10;");
+                                            player_seek(-10.0);
                                         });
                                     },
                                     Icon { kind: IconKind::Rewind10, size: 19 }
@@ -7561,7 +7577,7 @@ fn MediaPlayerModal(
                                     aria_label: "Forward 10 seconds",
                                     onclick: move |_| {
                                         spawn(async move {
-                                            let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.currentTime += 10;");
+                                            player_seek(10.0);
                                         });
                                     },
                                     Icon { kind: IconKind::Forward10, size: 19 }
@@ -7762,7 +7778,7 @@ fn MediaPlayerModal(
                                             aria_label: "Forward 10 seconds",
                                             onclick: move |_| {
                                                 spawn(async move {
-                                                    let _ = document::eval("let v = document.querySelector('.player-video'); if (v) v.currentTime += 10;");
+                                                    player_seek(10.0);
                                                 });
                                             },
                                             Icon { kind: IconKind::Forward10, size: 24 }
@@ -7836,7 +7852,7 @@ fn MediaPlayerModal(
                                             if let Ok(val) = e.value().parse::<f64>() {
                                                 volume.set(val);
                                                 spawn(async move {
-                                                    let _ = document::eval(&format!("if (window.__fastmojo_player) window.__fastmojo_player.setVolume({val});"));
+                                                    set_player_volume(val as u32);
                                                 });
                                             }
                                         },
@@ -7917,7 +7933,7 @@ fn MediaPlayerModal(
                                                 aria_label: "Print image",
                                                 onclick: move |_| {
                                                     spawn(async move {
-                                                        let _ = document::eval("window.print();");
+                                                        print_page();
                                                     });
                                                 },
                                                 Icon { kind: IconKind::File, size: 16 }
@@ -9321,7 +9337,7 @@ fn MediaPlayerModal(
                                             if let Ok(val) = e.value().parse::<f64>() {
                                                 volume.set(val);
                                                 spawn(async move {
-                                                    let _ = document::eval(&format!("if (window.__fastmojo_player) window.__fastmojo_player.setVolume({val});"));
+                                                    set_player_volume(val as u32);
                                                 });
                                             }
                                         },
@@ -10788,4 +10804,3 @@ fn EqBandSlider(
         }
     }
 }
-

@@ -4,6 +4,7 @@ pub mod fs_jobs_drawer;
 pub mod fs_pane;
 pub mod fs_quick_look;
 pub mod icons;
+pub mod js_bridge;
 pub mod logo;
 pub mod music_player;
 pub mod setup_wizard;
