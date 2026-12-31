@@ -2033,3 +2033,73 @@ pub struct CleanerDuplicatesResponse {
     #[serde(default)]
     pub total_wasted_bytes: u64,
 }
+
+// Cleaner Phase 2 (Windows safe leftover cleaner) types
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct CleanerLeftoverEntry {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub root: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub modified_ms: u64,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub confidence: String,
+    #[serde(default)]
+    pub matched_app: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct CleanerOrphanEntry {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub publisher: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub install_location: String,
+    #[serde(default)]
+    pub uninstall_string: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub registry_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct CleanerLeftoversResponse {
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub scanned_roots: Vec<String>,
+    #[serde(default)]
+    pub installed_apps: usize,
+    #[serde(default)]
+    pub orphan_entries: Vec<CleanerOrphanEntry>,
+    #[serde(default)]
+    pub orphan_entries_total: usize,
+    #[serde(default)]
+    pub entries: Vec<CleanerLeftoverEntry>,
+    #[serde(default)]
+    pub entries_total: usize,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub scan_ms: u64,
+}

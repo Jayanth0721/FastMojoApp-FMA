@@ -20504,6 +20504,11 @@ video.player-video::-webkit-media-text-track-container {
     background: var(--bg-surface-elevated);
 }
 
+.cleaner-row.is-readonly {
+    cursor: default;
+    background: var(--bg-surface);
+}
+
 .cleaner-check {
     flex: none;
     width: 20px;

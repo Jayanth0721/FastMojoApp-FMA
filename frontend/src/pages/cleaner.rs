@@ -3,7 +3,8 @@ use std::collections::HashSet;
 use dioxus::prelude::*;
 
 use crate::api::types::{
-    CleanerDuplicatesResponse, CleanerJunkSummary, CleanerScanResponse, FsRoot,
+    CleanerDuplicatesResponse, CleanerJunkSummary, CleanerLeftoversResponse, CleanerScanResponse,
+    FsRoot,
 };
 use crate::api::{use_api_client, ApiClient};
 use crate::components::icons::{Icon, IconKind};
@@ -144,6 +145,20 @@ async fn run_duplicates(
     dup_loading.set(false);
 }
 
+async fn run_leftovers(
+    api: ApiClient,
+    mut leftovers: Signal<Option<CleanerLeftoversResponse>>,
+    mut leftovers_loading: Signal<bool>,
+    mut toast: ToastState,
+) {
+    leftovers_loading.set(true);
+    match api.cleaner_leftovers().await {
+        Ok(res) => leftovers.set(Some(res)),
+        Err(e) => toast.error(e),
+    }
+    leftovers_loading.set(false);
+}
+
 async fn init_cleaner(
     api: ApiClient,
     mut roots: Signal<Vec<FsRoot>>,
@@ -242,6 +257,42 @@ async fn delete_paths_async(
     deleting.set(false);
 }
 
+async fn delete_leftovers_async(
+    api: ApiClient,
+    paths: Vec<String>,
+    mut leftover_selected: Signal<HashSet<String>>,
+    mut confirm_trash: Signal<bool>,
+    mut deleting: Signal<bool>,
+    mut leftovers: Signal<Option<CleanerLeftoversResponse>>,
+    mut leftovers_loading: Signal<bool>,
+    mut toast: ToastState,
+) {
+    if paths.is_empty() {
+        confirm_trash.set(false);
+        return;
+    }
+    deleting.set(true);
+    match api.cleaner_leftovers_delete(&paths).await {
+        Ok(res) => {
+            let n = if res.count > 0 { res.count } else { paths.len() };
+            toast.success(format!("Moved {n} leftover item(s) to Trash"));
+            leftover_selected.write().clear();
+            confirm_trash.set(false);
+            leftovers_loading.set(true);
+            match api.cleaner_leftovers().await {
+                Ok(res) => leftovers.set(Some(res)),
+                Err(e) => toast.error(e),
+            }
+            leftovers_loading.set(false);
+        }
+        Err(e) => {
+            toast.error(e);
+            confirm_trash.set(false);
+        }
+    }
+    deleting.set(false);
+}
+
 #[component]
 pub fn Cleaner() -> Element {
     let api = use_api_client();
@@ -256,7 +307,10 @@ pub fn Cleaner() -> Element {
     let mut dup_min_size = use_signal(|| 1024u64 * 1024u64);
     let duplicates = use_signal(|| Option::<CleanerDuplicatesResponse>::None);
     let dup_loading = use_signal(|| false);
+    let leftovers = use_signal(|| Option::<CleanerLeftoversResponse>::None);
+    let leftovers_loading = use_signal(|| false);
     let mut selected = use_signal(HashSet::<String>::new);
+    let mut leftover_selected = use_signal(HashSet::<String>::new);
     let mut confirm_trash = use_signal(|| false);
     let deleting = use_signal(|| false);
     let mut initialized = use_signal(|| false);
@@ -286,21 +340,30 @@ pub fn Cleaner() -> Element {
     let roots_list = roots();
     let current_scan = scan();
     let dup_data = duplicates();
+    let leftovers_data = leftovers();
     let cur_path = current_path();
     let active_tab = tab();
+    let on_leftovers_tab = active_tab == "leftovers";
     let hidden_now = include_hidden();
     let scanning_now = scanning();
     let dup_loading_now = dup_loading();
+    let leftovers_loading_now = leftovers_loading();
     let deleting_now = deleting();
-    let sel_count = selected.read().len();
+    let sel_count = if on_leftovers_tab {
+        leftover_selected.read().len()
+    } else {
+        selected.read().len()
+    };
     let min_size_now = dup_min_size();
     let root_known = roots_list.iter().any(|r| r.path == cur_path);
     let api_rescan = api.clone();
+    let api_leftovers_rescan = api.clone();
     let api_root = api.clone();
     let api_hidden = api.clone();
     let api_dup_min = api.clone();
     let api_dup_btn = api.clone();
     let api_trash = api.clone();
+    let api_leftover_trash = api.clone();
 
     rsx! {
         section { class: "cleaner-page",
@@ -313,8 +376,19 @@ pub fn Cleaner() -> Element {
                     button {
                         class: "btn-primary cleaner-rescan-btn",
                         r#type: "button",
-                        disabled: scanning_now || cur_path.trim().is_empty(),
+                        disabled: if on_leftovers_tab {
+                            leftovers_loading_now
+                        } else {
+                            scanning_now || cur_path.trim().is_empty()
+                        },
                         onclick: move |_| {
+                            if on_leftovers_tab {
+                                let api = api_leftovers_rescan.clone();
+                                spawn(async move {
+                                    run_leftovers(api, leftovers, leftovers_loading, toast).await;
+                                });
+                                return;
+                            }
                             let p = current_path();
                             if p.trim().is_empty() {
                                 return;
@@ -335,7 +409,7 @@ pub fn Cleaner() -> Element {
                             });
                         },
                         Icon { kind: IconKind::Refresh, size: 15 }
-                        span { if scanning_now { "Scanning." } else { "Rescan" } }
+                        span { if on_leftovers_tab && leftovers_loading_now { "Scanning." } else if scanning_now { "Scanning." } else { "Rescan" } }
                     }
                 }
             }
@@ -450,6 +524,7 @@ pub fn Cleaner() -> Element {
                         ("files", "Large files"),
                         ("duplicates", "Duplicates"),
                         ("junk", "Junk"),
+                        ("leftovers", "Leftovers"),
                     ] {
                         {
                             let api_tab = api.clone();
@@ -477,6 +552,21 @@ pub fn Cleaner() -> Element {
                                                     hid,
                                                     duplicates,
                                                     dup_loading,
+                                                    toast,
+                                                )
+                                                .await;
+                                            });
+                                        }
+                                        if id == "leftovers"
+                                            && leftovers().is_none()
+                                            && !leftovers_loading()
+                                        {
+                                            let api = api_tab.clone();
+                                            spawn(async move {
+                                                run_leftovers(
+                                                    api,
+                                                    leftovers,
+                                                    leftovers_loading,
                                                     toast,
                                                 )
                                                 .await;
@@ -881,6 +971,150 @@ pub fn Cleaner() -> Element {
                             }
                         }
                     }
+                } else if active_tab == "leftovers" {
+                    div { class: "cleaner-panel",
+                        if leftovers_loading_now && leftovers_data.is_none() {
+                            div { class: "cleaner-empty",
+                                p { "Scanning AppData leftovers and the Uninstall registry." }
+                            }
+                        } else if let Some(ref lr) = leftovers_data {
+                            if !lr.supported {
+                                div { class: "cleaner-empty",
+                                    Icon { kind: IconKind::Alert, size: 28 }
+                                    p { if lr.message.is_empty() { "Leftover cleanup is only available on the Windows desktop app." } else { "{lr.message}" } }
+                                }
+                            } else {
+                                div { class: "cleaner-summary-grid",
+                                    div { class: "cleaner-stat-card",
+                                        span { class: "cleaner-stat-label", "Leftover candidates" }
+                                        strong { class: "cleaner-stat-value", "{fmt_bytes(lr.total_bytes)}" }
+                                        span { class: "cleaner-stat-sub", "{lr.entries_total} item(s) - review first" }
+                                    }
+                                    div { class: "cleaner-stat-card",
+                                        span { class: "cleaner-stat-label", "Installed apps" }
+                                        strong { class: "cleaner-stat-value", "{lr.installed_apps}" }
+                                        span { class: "cleaner-stat-sub", "Uninstall registry entries" }
+                                    }
+                                    div { class: "cleaner-stat-card",
+                                        span { class: "cleaner-stat-label", "Orphan registry entries" }
+                                        strong { class: "cleaner-stat-value", "{lr.orphan_entries_total}" }
+                                        span { class: "cleaner-stat-sub", "read-only, never removed" }
+                                    }
+                                    div { class: "cleaner-stat-card",
+                                        span { class: "cleaner-stat-label", "Scan time" }
+                                        strong { class: "cleaner-stat-value", "{lr.scan_ms} ms" }
+                                        span { class: "cleaner-stat-sub", "nothing selected automatically" }
+                                    }
+                                }
+                                div { class: "cleaner-notice",
+                                    Icon { kind: IconKind::Alert, size: 15 }
+                                    span { "Review before deleting. Only direct children of AppData / ProgramData roots can move to FastMojo Trash. Registry entries are shown read-only and are never modified." }
+                                }
+                                if lr.truncated {
+                                    div { class: "cleaner-notice",
+                                        Icon { kind: IconKind::Alert, size: 15 }
+                                        span { "Scan stopped at the safety limit. Some entries may not be listed." }
+                                    }
+                                }
+                                if lr.entries.is_empty() {
+                                    div { class: "cleaner-empty",
+                                        Icon { kind: IconKind::Check, size: 28 }
+                                        p { "No leftover app-data candidates found." }
+                                    }
+                                } else {
+                                    div { class: "cleaner-list-head",
+                                        span { "App data leftovers" }
+                                        span { "Size" }
+                                    }
+                                    for e_item in lr.entries.iter() {
+                                        {
+                                            let path_sel = e_item.path.clone();
+                                            let name = e_item.name.clone();
+                                            let parent = parent_of(&e_item.path);
+                                            let reason = e_item.reason.clone();
+                                            let is_sel = leftover_selected.read().contains(&path_sel);
+                                            let conf_badge = if e_item.confidence == "likely" {
+                                                "Likely leftover"
+                                            } else {
+                                                "Review"
+                                            };
+                                            let kind = if e_item.kind == "dir" {
+                                                IconKind::Folder
+                                            } else {
+                                                IconKind::File
+                                            };
+                                            rsx! {
+                                                div {
+                                                    key: "{path_sel}",
+                                                    class: if is_sel { "cleaner-row is-selected" } else { "cleaner-row" },
+                                                    onclick: move |_| toggle_selected(&path_sel, leftover_selected),
+                                                    span {
+                                                        class: if is_sel { "cleaner-check is-checked" } else { "cleaner-check" },
+                                                        if is_sel {
+                                                            Icon { kind: IconKind::Check, size: 12 }
+                                                        }
+                                                    }
+                                                    div { class: "cleaner-row-main",
+                                                        div { class: "cleaner-row-title",
+                                                            Icon { kind, size: 16 }
+                                                            span { class: "cleaner-row-name", "{name}" }
+                                                            span { class: "cleaner-badge", "{conf_badge}" }
+                                                        }
+                                                        span { class: "cleaner-row-sub", "{reason} - {parent}" }
+                                                    }
+                                                    div { class: "cleaner-row-side",
+                                                        strong { class: "cleaner-row-size", "{fmt_bytes(e_item.size)}" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if !lr.orphan_entries.is_empty() {
+                                    div { class: "cleaner-section-head",
+                                        span { "Orphan uninstall registry entries" }
+                                        span { "Read-only" }
+                                    }
+                                    for o in lr.orphan_entries.iter() {
+                                        {
+                                            let title = if o.publisher.is_empty() {
+                                                o.name.clone()
+                                            } else {
+                                                format!("{} - {}", o.name, o.publisher)
+                                            };
+                                            let sub = if o.install_location.is_empty() {
+                                                o.reason.clone()
+                                            } else {
+                                                format!("{} - {}", o.reason, o.install_location)
+                                            };
+                                            rsx! {
+                                                div { key: "{o.registry_path}", class: "cleaner-row is-readonly",
+                                                    div { class: "cleaner-row-main",
+                                                        div { class: "cleaner-row-title",
+                                                            Icon { kind: IconKind::Alert, size: 16 }
+                                                            span { class: "cleaner-row-name", "{title}" }
+                                                            span { class: "cleaner-badge", "Registry - read-only" }
+                                                        }
+                                                        span { class: "cleaner-row-sub", "{sub}" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if !lr.scanned_roots.is_empty() {
+                                    div { class: "cleaner-empty",
+                                        p { "Scanned roots: {lr.scanned_roots.join(\", \")}" }
+                                    }
+                                }
+                            }
+                        } else {
+                            div { class: "cleaner-empty",
+                                Icon { kind: IconKind::Alert, size: 28 }
+                                p { "Run Rescan to check Windows AppData leftovers." }
+                            }
+                        }
+                    }
                 }
             } else if !scanning_now {
                 div { class: "empty-panel", style: "margin: 24px 0;",
@@ -904,7 +1138,11 @@ pub fn Cleaner() -> Element {
                             r#type: "button",
                             disabled: deleting_now,
                             onclick: move |_| {
-                                selected.write().clear();
+                                if on_leftovers_tab {
+                                    leftover_selected.write().clear();
+                                } else {
+                                    selected.write().clear();
+                                }
                             },
                             "Clear"
                         }
@@ -935,7 +1173,7 @@ pub fn Cleaner() -> Element {
                         onclick: move |e| e.stop_propagation(),
                         h3 { class: "fma-del-title", "Move to Trash?" }
                         p { class: "fma-del-body",
-                            "Move {sel_count} selected item(s) to FastMojo Trash? You can restore them from Trash later."
+                            "Move {sel_count} selected item(s) to FastMojo Trash? You can restore files from Trash later. Registry entries are never modified."
                         }
                         div { class: "fma-del-actions",
                             button {
@@ -950,30 +1188,50 @@ pub fn Cleaner() -> Element {
                                 r#type: "button",
                                 disabled: deleting_now,
                                 onclick: move |_| {
-                                    let paths: Vec<String> =
-                                        selected.read().iter().cloned().collect();
-                                    let api = api_trash.clone();
+                                    let paths: Vec<String> = if on_leftovers_tab {
+                                        leftover_selected.read().iter().cloned().collect()
+                                    } else {
+                                        selected.read().iter().cloned().collect()
+                                    };
                                     let hidden = include_hidden();
                                     let min_sz = dup_min_size();
                                     let p = current_path();
-                                    spawn(async move {
-                                        delete_paths_async(
-                                            api,
-                                            paths,
-                                            hidden,
-                                            min_sz,
-                                            p,
-                                            selected,
-                                            confirm_trash,
-                                            deleting,
-                                            scan,
-                                            scanning,
-                                            duplicates,
-                                            dup_loading,
-                                            toast,
-                                        )
-                                        .await;
-                                    });
+                                    if on_leftovers_tab {
+                                        let api = api_leftover_trash.clone();
+                                        spawn(async move {
+                                            delete_leftovers_async(
+                                                api,
+                                                paths,
+                                                leftover_selected,
+                                                confirm_trash,
+                                                deleting,
+                                                leftovers,
+                                                leftovers_loading,
+                                                toast,
+                                            )
+                                            .await;
+                                        });
+                                    } else {
+                                        let api = api_trash.clone();
+                                        spawn(async move {
+                                            delete_paths_async(
+                                                api,
+                                                paths,
+                                                hidden,
+                                                min_sz,
+                                                p,
+                                                selected,
+                                                confirm_trash,
+                                                deleting,
+                                                scan,
+                                                scanning,
+                                                duplicates,
+                                                dup_loading,
+                                                toast,
+                                            )
+                                            .await;
+                                        });
+                                    }
                                 },
                                 if deleting_now { "Moving." } else { "Move to Trash" }
                             }

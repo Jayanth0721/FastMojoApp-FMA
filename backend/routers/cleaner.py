@@ -7,14 +7,20 @@ import os
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel
 
-from backend.services import cleaner
+from backend.services import cleaner, cleaner_leftovers
 from backend.services.storage_db import get_settings
 
 router = APIRouter()
 
 CLEANER_SCAN_TIMEOUT_SEC = 45.0
 CLEANER_DUPLICATES_TIMEOUT_SEC = 90.0
+CLEANER_LEFTOVERS_TIMEOUT_SEC = 60.0
+
+
+class CleanerLeftoverDeleteRequest(BaseModel):
+    paths: list[str]
 
 
 def _is_remote_locked(request: Request) -> bool:
@@ -78,4 +84,26 @@ async def cleaner_duplicates(
         path,
         min_size=min_size,
         include_hidden=include_hidden,
+    )
+
+
+@router.get("/api/cleaner/leftovers")
+async def cleaner_leftovers_scan(request: Request) -> dict[str, Any]:
+    _require_local(request)
+    return await _run_bounded(
+        cleaner_leftovers.scan_leftovers,
+        CLEANER_LEFTOVERS_TIMEOUT_SEC,
+    )
+
+
+@router.post("/api/cleaner/leftovers/delete")
+async def cleaner_leftovers_delete(
+    request: Request,
+    payload: CleanerLeftoverDeleteRequest,
+) -> dict[str, Any]:
+    _require_local(request)
+    return await _run_bounded(
+        cleaner_leftovers.delete_leftovers,
+        CLEANER_LEFTOVERS_TIMEOUT_SEC,
+        payload.paths,
     )

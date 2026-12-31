@@ -527,6 +527,11 @@ pub fn build_app(state: AppState) -> Router {
         // Phase A File Manager routes (local-only via lan_privacy_guard)
         .route("/api/cleaner/scan", get(cleaner::cleaner_scan))
         .route("/api/cleaner/duplicates", get(cleaner::cleaner_duplicates))
+        .route("/api/cleaner/leftovers", get(cleaner::cleaner_leftovers))
+        .route(
+            "/api/cleaner/leftovers/delete",
+            post(cleaner::cleaner_leftovers_delete),
+        )
         .route("/api/fs/roots", get(fs_manager::fs_roots))
         .route("/api/fs/category-counts", get(fs_manager::fs_category_counts))
         .route("/api/fs/list", get(fs_manager::fs_list))

@@ -2,6 +2,13 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.55]
+### Feat - Cleaner Phase 2 (Windows Safe Leftover Cleaner)
+- **Read-only leftover scan** - new `GET /api/cleaner/leftovers` endpoint (Python + Rust parity) reads Windows Uninstall registry entries and compares direct children of `%APPDATA%`, `%LOCALAPPDATA%` and `%ProgramData%` against installed programs.
+- **Review-before-delete UI** - new Cleaner **Leftovers** tab lists app-data folder/file candidates with size, reason and confidence, plus orphan uninstall registry entries shown read-only (never modified or deleted).
+- **Trash-only cleanup** - dedicated `POST /api/cleaner/leftovers/delete` accepts only direct children of the allowed app-data roots, rejects protected/hidden/system/link paths, limits selection to 300 items, and always moves items to FastMojo Trash.
+- **Tests** - Python regression suite (`tests/test_cleaner_leftovers.py`) and Rust unit tests cover matching, orphan detection, protected paths, traversal rejection and LAN lock blocking.
+
 ## [v0.9.54]
 ### Security
 - **LAN lock hardening** - normalized and percent-decoded request path checks, strict Host/Origin/`Sec-Fetch-Site` validation, loopback-only CORS, and host-only party/transfer creation now enforced in both Python and Rust.

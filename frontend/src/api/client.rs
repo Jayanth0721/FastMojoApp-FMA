@@ -2537,6 +2537,30 @@ impl ApiClient {
         fs_parse_json(resp).await
     }
 
+    pub async fn cleaner_leftovers(&self) -> Result<CleanerLeftoversResponse, String> {
+        let resp = self
+            .client
+            .get(self.url("/api/cleaner/leftovers"))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
+    pub async fn cleaner_leftovers_delete(
+        &self,
+        paths: &[String],
+    ) -> Result<FsOpResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/cleaner/leftovers/delete"))
+            .json(&serde_json::json!({ "paths": paths }))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
     pub async fn fs_category_counts(&self) -> Result<FsCategoryCountsResponse, String> {
         let resp = self
             .client
