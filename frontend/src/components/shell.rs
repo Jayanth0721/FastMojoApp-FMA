@@ -22,7 +22,6 @@ pub fn AppShell() -> Element {
     let handoff = use_context::<HandoffState>();
     let mut desktop_open = use_signal(|| true);
     let mut mobile_open = use_signal(|| false);
-    let mut upcoming_modal = use_signal(|| Option::<&'static str>::None);
     let mut palette_open = use_signal(|| false);
     let mut palette_query = use_signal(String::new);
     let mut palette_active = use_signal(|| 0usize);
@@ -208,6 +207,14 @@ pub fn AppShell() -> Element {
             is_refresh: false,
         },
         CmdEntry {
+            label: "Performance Monitor",
+            hint: "Live CPU, RAM, disk, network & battery",
+            icon: IconKind::Speedometer,
+            route: Some(Route::Performance {}),
+            is_theme: false,
+            is_refresh: false,
+        },
+        CmdEntry {
             label: "Settings & Server",
             hint: "Appearance, NAS & Diagnostics",
             icon: IconKind::Settings,
@@ -383,16 +390,12 @@ pub fn AppShell() -> Element {
                         Icon { kind: IconKind::Sliders, size: 17 }
                         span { "Cleaner" }
                     }
-                    button {
-                        class: "sidebar-link",
-                        r#type: "button",
-                        onclick: move |_| {
-                            mobile_open.set(false);
-                            upcoming_modal.set(Some("performance"));
-                        },
+                    Link {
+                        class: if matches!(current_route, Route::Performance {}) { "sidebar-link active" } else { "sidebar-link" },
+                        to: Route::Performance {},
+                        onclick: move |_| mobile_open.set(false),
                         Icon { kind: IconKind::Speedometer, size: 17 }
-                        span { style: "flex: 1; text-align: left;", "Performance" }
-                        span { class: "sidebar-soon-badge", "Soon" }
+                        span { "Performance" }
                     }
 
                     div { class: "sidebar-divider" }
@@ -973,51 +976,6 @@ pub fn AppShell() -> Element {
                                         }
                                     }
                                 }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if upcoming_modal().is_some() {
-                div {
-                    class: "fma-upcoming-backdrop",
-                    onclick: move |_| upcoming_modal.set(None),
-                    div {
-                        class: "fma-upcoming-card",
-                        role: "dialog",
-                        "aria-modal": "true",
-                        onclick: move |e: MouseEvent| e.stop_propagation(),
-                        div { class: "fma-upcoming-head",
-                            div { class: "fma-upcoming-icon",
-                                Icon { kind: IconKind::Speedometer, size: 22 }
-                            }
-                            div { style: "min-width: 0; flex: 1;",
-                                div { class: "fma-upcoming-pill", "UPCOMING" }
-                                h3 { class: "fma-upcoming-title", "Performance Monitor" }
-                            }
-                            button {
-                                class: "icon-button sm",
-                                r#type: "button",
-                                aria_label: "Close",
-                                onclick: move |_| upcoming_modal.set(None),
-                                Icon { kind: IconKind::Close, size: 16 }
-                            }
-                        }
-                        p { class: "fma-upcoming-desc",
-                            "Cross-platform Rust Task Manager - live CPU, RAM, disk, network, temps, and running process insights."
-                        }
-                        ul { class: "fma-upcoming-list",
-                            li { "Windows: inspired by RustWTM (process tree, GPU/disk/net timelines, port & lock inspector)" }
-                            li { "Android: inspired by android-rust-taskmanager (Basic Mode built-in + optional Shizuku / Wireless Debugging for per-app CPU & temps)" }
-                            li { "Zero background telemetry - all metrics stay on your device" }
-                        }
-                        div { class: "fma-upcoming-foot",
-                            button {
-                                class: "btn btn-primary",
-                                r#type: "button",
-                                onclick: move |_| upcoming_modal.set(None),
-                                "Got it"
                             }
                         }
                     }

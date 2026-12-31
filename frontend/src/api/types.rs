@@ -2103,3 +2103,97 @@ pub struct CleanerLeftoversResponse {
     #[serde(default)]
     pub scan_ms: u64,
 }
+
+// ---------------------------------------------------------------------------
+// Performance (Task Manager) types
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PerformanceCpu {
+    #[serde(default)]
+    pub usage_percent: f64,
+    #[serde(default)]
+    pub logical_cores: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PerformanceMemory {
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub used_bytes: u64,
+    #[serde(default)]
+    pub available_bytes: u64,
+    #[serde(default)]
+    pub usage_percent: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PerformanceDisk {
+    #[serde(default)]
+    pub mount: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub used_bytes: u64,
+    #[serde(default)]
+    pub free_bytes: u64,
+    #[serde(default)]
+    pub usage_percent: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PerformanceNetwork {
+    #[serde(default)]
+    pub rx_bytes_per_sec: u64,
+    #[serde(default)]
+    pub tx_bytes_per_sec: u64,
+    #[serde(default)]
+    pub total_rx_bytes: u64,
+    #[serde(default)]
+    pub total_tx_bytes: u64,
+    #[serde(default)]
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PerformanceBattery {
+    #[serde(default)]
+    pub present: bool,
+    #[serde(default)]
+    pub percent: Option<u8>,
+    #[serde(default)]
+    pub charging: bool,
+    #[serde(default)]
+    pub plugged_in: bool,
+    #[serde(default)]
+    pub time_remaining_sec: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PerformanceSnapshot {
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub timestamp_ms: u64,
+    #[serde(default)]
+    pub sample_ms: u64,
+    #[serde(default)]
+    pub cpu: PerformanceCpu,
+    #[serde(default)]
+    pub memory: PerformanceMemory,
+    #[serde(default)]
+    pub disks: Vec<PerformanceDisk>,
+    #[serde(default)]
+    pub network: PerformanceNetwork,
+    #[serde(default)]
+    pub battery: Option<PerformanceBattery>,
+    #[serde(default)]
+    pub temperature_c: Option<f64>,
+}

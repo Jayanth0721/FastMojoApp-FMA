@@ -2,6 +2,13 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.56]
+### Feat - Performance Phase 1 (Cross-platform Live Task Manager)
+- **Live Performance page** - new **Performance** sidebar entry (replacing the upcoming preview popup) at `/performance` with polished CPU, memory, network, drive and battery/thermal cards, rolling sparklines, 2-second auto-refresh, pause/resume and manual refresh.
+- **Read-only snapshot API** - new `GET /api/performance/snapshot` (Python + Rust parity), local-only and LAN-lock guarded. Windows uses direct Win32 APIs (`GetSystemTimes`, `GlobalMemoryStatusEx`, fixed-drive enumeration, `GetIfTable2`, `GetSystemPowerStatus`); Android/Linux reads `/proc`, `statvfs`, power-supply and thermal sysfs.
+- **Zero extra dependencies or permissions** - no third-party monitoring packages, admin prompt or background service; CPU/network rates are derived from delta sampling between polls, and unavailable sensors are reported honestly as null.
+- **Tests** - Python parser/endpoint/LAN-lock tests (`tests/test_performance.py`) and Rust unit tests cover `/proc` parsers, delta rate math and cross-platform snapshot parity.
+
 ## [v0.9.55]
 ### Feat - Cleaner Phase 2 (Windows Safe Leftover Cleaner)
 - **Read-only leftover scan** - new `GET /api/cleaner/leftovers` endpoint (Python + Rust parity) reads Windows Uninstall registry entries and compares direct children of `%APPDATA%`, `%LOCALAPPDATA%` and `%ProgramData%` against installed programs.

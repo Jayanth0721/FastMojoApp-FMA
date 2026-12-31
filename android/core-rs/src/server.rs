@@ -13,7 +13,7 @@ use serde_json::json;
 use tokio_util::io::ReaderStream;
 
 use crate::config::safe_resolve;
-use crate::{cleaner, cloud, convert_docs_media, fs_archives, fs_index, fs_jobs, fs_manager, media, party, pdf_core, pdf_edit, transfer, vault};
+use crate::{cleaner, cloud, convert_docs_media, fs_archives, fs_index, fs_jobs, fs_manager, media, party, pdf_core, pdf_edit, performance, transfer, vault};
 use crate::system::{self, AppState};
 
 fn hex_val(byte: u8) -> Option<u8> {
@@ -531,6 +531,10 @@ pub fn build_app(state: AppState) -> Router {
         .route(
             "/api/cleaner/leftovers/delete",
             post(cleaner::cleaner_leftovers_delete),
+        )
+        .route(
+            "/api/performance/snapshot",
+            get(performance::performance_snapshot),
         )
         .route("/api/fs/roots", get(fs_manager::fs_roots))
         .route("/api/fs/category-counts", get(fs_manager::fs_category_counts))
