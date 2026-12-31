@@ -2,6 +2,16 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.61]
+### Added
+- **Performance Phase 3 — Android Detailed Mode** (read-only, no root):
+  - `GET /api/performance/ports` — listening TCP/UDP ports via `/proc/net/tcp` + `/proc/net/udp`, with inode→PID resolution through `/proc/*/fd/`.
+  - `GET /api/performance/locks?path=` — processes holding a file via `/proc/*/fd/` symlink scan.
+  - `GET /api/performance/startup` — honest Android PackageManager notice (not available in core-rs).
+- Frontend `Overview | Ports | File Locks | Startup` tabs render on all platforms; backend `supported` flag gates data.
+- Rust unit tests for hex IP conversion, startup-apps unsupported state, and file-lock missing-path handling.
+- Routes registered in Android Axum server (`server.rs`).
+
 ## [v0.9.60]
 ### Added
 - **Performance Phase 2 — Windows deep tools** (read-only, no admin/UAC):
