@@ -6152,6 +6152,7 @@ fn MediaPlayerModal(
                         let activeId = null;
                         let startX = 0, startY = 0, startVol = 100, startBright = 0.75, startTime = 0, startDur = 0;
                         let lastX = 0, lastY = 0;
+                        let pendingSeekTime = null;
                         let stageRect = null;
                         let dragMode = null;
                         let fmtSeek = function(sec) {
@@ -6178,6 +6179,7 @@ fn MediaPlayerModal(
                             startBright = typeof window.__fma_brightness === 'number' ? window.__fma_brightness : 0.75;
                             startTime = v ? (v.currentTime || 0) : 0;
                             startDur = v && isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+                            pendingSeekTime = null;
                             dragMode = null;
                             return true;
                         };
@@ -6203,7 +6205,7 @@ fn MediaPlayerModal(
                                 let deltaSec = (dx / Math.max(180, stageRect.width)) * 90;
                                 let maxT = startDur > 0 ? startDur : startTime + 90;
                                 let nextT = Math.max(0, Math.min(maxT, startTime + deltaSec));
-                                v.currentTime = nextT;
+                                pendingSeekTime = nextT;
                                 self.syncScrubberUi(nextT, startDur);
                                 let dRounded = Math.round(nextT - startTime);
                                 let sign = dRounded >= 0 ? '+' : '-';
@@ -6223,12 +6225,25 @@ fn MediaPlayerModal(
                         let finishGesture = function(id, tapX) {
                             if (activeId === null || id !== activeId) return;
                             let wasDrag = dragMode !== null;
+                            let wasMode = dragMode;
+                            let seekCommit = pendingSeekTime;
                             let rect = stageRect;
                             let x = typeof tapX === 'number' ? tapX : lastX;
                             activeId = null;
                             dragMode = null;
+                            pendingSeekTime = null;
                             stageRect = null;
-                            if (wasDrag || !rect) return;
+                            if (wasDrag) {
+                                if (wasMode === 'seek' && seekCommit !== null) {
+                                    let vSeek = document.querySelector('.player-video');
+                                    if (vSeek) {
+                                        try { vSeek.currentTime = seekCommit; } catch (_) {}
+                                        self.syncScrubberUi(seekCommit, vSeek.duration || startDur);
+                                    }
+                                }
+                                return;
+                            }
+                            if (!rect) return;
                             let root = document.getElementById('fastmojo-theatre-root');
                             if (root && root.classList.contains('is-locked')) return;
                             let v = document.querySelector('.player-video');
@@ -6259,6 +6274,7 @@ fn MediaPlayerModal(
                             if (activeId !== null && id === activeId) {
                                 activeId = null;
                                 dragMode = null;
+                                pendingSeekTime = null;
                                 stageRect = null;
                             }
                         };
@@ -6266,8 +6282,10 @@ fn MediaPlayerModal(
                         stage.addEventListener('touchstart', function(ev) {
                             if (!ev.touches || ev.touches.length !== 1) return;
                             let t = ev.touches[0];
-                            beginGesture('t' + t.identifier, t.clientX, t.clientY, ev.target);
-                        }, { passive: true });
+                            if (beginGesture('t' + t.identifier, t.clientX, t.clientY, ev.target) && ev.cancelable) {
+                                ev.preventDefault();
+                            }
+                        }, { passive: false });
                         stage.addEventListener('touchmove', function(ev) {
                             if (!ev.touches || ev.touches.length !== 1) return;
                             let t = ev.touches[0];

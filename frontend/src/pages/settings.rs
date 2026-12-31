@@ -78,7 +78,7 @@ pub fn Settings() -> Element {
                     div { class: "setting-row",
                         div {
                             h2 { "Appearance" }
-                            p { "Choose between Light, Obsidian Dark, Flux, or frosted sky-blue Glass theme." }
+                            p { "Choose between Light, Obsidian Dark, or frosted sky-blue Glass theme." }
                         }
                         div { class: "segmented-control",
                             button {
@@ -92,12 +92,6 @@ pub fn Settings() -> Element {
                                 onclick: move |_| theme.mode.set("dark".to_string()),
                                 Icon { kind: IconKind::Moon, size: 15 }
                                 span { "Dark" }
-                            }
-                            button {
-                                class: if theme_mode == "flux" { "selected" } else { "" },
-                                onclick: move |_| theme.mode.set("flux".to_string()),
-                                Icon { kind: IconKind::Layers, size: 15 }
-                                span { "Flux" }
                             }
                             button {
                                 class: if theme_mode == "glass" { "selected" } else { "" },
@@ -691,7 +685,7 @@ pub fn Settings() -> Element {
                             p { "Fast, offline software for the files you already own." }
                         }
                         div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap;",
-                            span { style: "font-size: 0.82rem; color: var(--text-muted); font-weight: 500;", "v0.9.57 • AGPL-3.0 Open Source" }
+                            span { style: "font-size: 0.82rem; color: var(--text-muted); font-weight: 500;", "v0.9.58 • AGPL-3.0 Open Source" }
                             button {
                                 class: "button secondary sm",
                                 disabled: checking_update(),

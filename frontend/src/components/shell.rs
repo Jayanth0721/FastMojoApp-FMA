@@ -265,7 +265,7 @@ pub fn AppShell() -> Element {
         CmdEntry {
             label: match theme_mode.as_str() {
                 "light" => "Switch to Dark Professional",
-                "dark" => "Switch to Flux Modern Glass",
+                "dark" => "Switch to Glass Theme",
                 _ => "Switch to Light Professional",
             },
             hint: "Appearance Theme",
@@ -295,8 +295,6 @@ pub fn AppShell() -> Element {
         let mut cls = String::from("app app-shell");
         if theme_mode == "dark" {
             cls.push_str(" dark");
-        } else if theme_mode == "flux" {
-            cls.push_str(" flux");
         } else if theme_mode == "glass" {
             cls.push_str(" glass");
         }
@@ -479,16 +477,14 @@ pub fn AppShell() -> Element {
                         r#type: "button",
                         title: match theme_mode.as_str() {
                             "light" => "Theme: Light — tap to switch to Dark",
-                            "dark" => "Theme: Dark — tap to switch to Flux",
-                            "flux" => "Theme: Flux — tap to switch to Glass",
+                            "dark" => "Theme: Dark — tap to switch to Glass",
                             _ => "Theme: Glass — tap to switch to Light",
                         },
                         aria_label: "Switch color theme",
                         onclick: move |_| {
                             let next = match theme.mode.read().as_str() {
                                 "light" => "dark",
-                                "dark" => "flux",
-                                "flux" => "glass",
+                                "dark" => "glass",
                                 _ => "light",
                             };
                             theme.mode.set(next.to_string());
@@ -497,7 +493,6 @@ pub fn AppShell() -> Element {
                             kind: match theme_mode.as_str() {
                                 "light" => IconKind::Sun,
                                 "dark" => IconKind::Moon,
-                                "flux" => IconKind::Layers,
                                 _ => IconKind::Eye,
                             },
                             size: 17
@@ -507,7 +502,6 @@ pub fn AppShell() -> Element {
                                 match theme_mode.as_str() {
                                     "light" => "Theme: Light",
                                     "dark" => "Theme: Dark",
-                                    "flux" => "Theme: Flux",
                                     _ => "Theme: Glass",
                                 }
                             }
@@ -825,8 +819,7 @@ pub fn AppShell() -> Element {
                                                             PaletteAction::Theme => {
                                                                 let next_t = match theme.mode.read().as_str() {
                                                                     "light" => "dark",
-                                                                    "dark" => "flux",
-                                                                    "flux" => "glass",
+                                                                    "dark" => "glass",
                                                                     _ => "light",
                                                                 };
                                                                 theme.mode.set(next_t.to_string());
@@ -935,8 +928,7 @@ pub fn AppShell() -> Element {
                                                             PaletteAction::Theme => {
                                                                 let next_t = match theme.mode.read().as_str() {
                                                                     "light" => "dark",
-                                                                    "dark" => "flux",
-                                                                    "flux" => "glass",
+                                                                    "dark" => "glass",
                                                                     _ => "light",
                                                                 };
                                                                 theme.mode.set(next_t.to_string());

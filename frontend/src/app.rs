@@ -153,7 +153,10 @@ fn get_initial_theme() -> String {
     {
         if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
             if let Ok(Some(val)) = storage.get_item("theme") {
-                if val == "dark" || val == "flux" || val == "glass" || val == "light" {
+                if val == "flux" {
+                    return "dark".to_string();
+                }
+                if val == "dark" || val == "glass" || val == "light" {
                     return val;
                 }
             }
@@ -173,7 +176,8 @@ fn get_initial_theme() -> String {
 
 fn apply_theme_to_dom(theme_val: &str) {
     let val = match theme_val {
-        "dark" | "flux" | "glass" => theme_val,
+        "dark" | "glass" => theme_val,
+        "flux" => "dark",
         _ => "light",
     };
     #[cfg(target_arch = "wasm32")]

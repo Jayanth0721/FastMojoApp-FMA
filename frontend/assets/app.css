@@ -3370,6 +3370,7 @@ select.input option {
   outline: none;
   background: #000;
   touch-action: none;
+  pointer-events: none;
   -webkit-user-select: none;
   user-select: none;
 }
@@ -20213,19 +20214,19 @@ video.player-video::-webkit-media-text-track-container {
         height: 24px;
     }
 
-    /* Edge-to-edge full-width & full-height File Manager list with larger fonts */
+    /* Edge-to-edge full-width & full-height File Manager list synced to active app theme */
     .fs-explorer {
         padding: 0 !important;
         margin: 0 !important;
         height: 100dvh !important;
         min-height: 100dvh !important;
         gap: 0 !important;
-        background: #0b0f16 !important;
+        background: var(--bg-canvas) !important;
     }
     .fs-explorer .fs-title-row {
         padding: 10px 12px 10px !important;
-        background: #0b0f16 !important;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
+        background: var(--bg-surface) !important;
+        border-bottom: 1px solid var(--border-subtle) !important;
     }
     .fs-explorer .fs-panes,
     .fs-explorer .fs-pane,
@@ -20235,12 +20236,61 @@ video.player-video::-webkit-media-text-track-container {
         border-radius: 0 !important;
         margin: 0 !important;
         box-shadow: none !important;
-        background: #0b0f16 !important;
+        background: var(--bg-surface) !important;
         width: 100% !important;
         max-width: 100% !important;
         padding-left: 0 !important;
         padding-right: 0 !important;
         padding-bottom: 0 !important;
+    }
+    /* Glass theme: translucent frosted blue glass instead of solid black */
+    [data-theme="glass"] .fs-explorer,
+    .app.glass .fs-explorer {
+        background: transparent !important;
+    }
+    [data-theme="glass"] .fs-explorer .fs-title-row,
+    .app.glass .fs-explorer .fs-title-row {
+        background: rgba(15, 23, 42, 0.36) !important;
+        backdrop-filter: blur(20px) saturate(150%);
+        -webkit-backdrop-filter: blur(20px) saturate(150%);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.18) !important;
+        color: #ffffff !important;
+    }
+    [data-theme="glass"] .fs-explorer .fs-panes,
+    [data-theme="glass"] .fs-explorer .fs-pane,
+    [data-theme="glass"] .fs-explorer .fs-pane-host,
+    [data-theme="glass"] .fs-explorer .fs-content,
+    .app.glass .fs-explorer .fs-panes,
+    .app.glass .fs-explorer .fs-pane,
+    .app.glass .fs-explorer .fs-pane-host,
+    .app.glass .fs-explorer .fs-content {
+        background: rgba(15, 23, 42, 0.32) !important;
+        backdrop-filter: blur(18px) saturate(145%);
+        -webkit-backdrop-filter: blur(18px) saturate(145%);
+        color: #f8fafc !important;
+    }
+    [data-theme="glass"] .fs-explorer .fs-row,
+    .app.glass .fs-explorer .fs-row {
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+    }
+    [data-theme="glass"] .fs-explorer .fs-entry-name,
+    [data-theme="glass"] .fs-explorer .fs-title-left h1,
+    .app.glass .fs-explorer .fs-entry-name,
+    .app.glass .fs-explorer .fs-title-left h1 {
+        color: #ffffff !important;
+    }
+    [data-theme="glass"] .fs-explorer .fs-entry-sub-mobile,
+    [data-theme="glass"] .fs-explorer .fs-title-path,
+    .app.glass .fs-explorer .fs-entry-sub-mobile,
+    .app.glass .fs-explorer .fs-title-path {
+        color: rgba(255, 255, 255, 0.78) !important;
+    }
+    /* Light theme: crisp white header & list with dark readable text */
+    [data-theme="light"] .fs-mob-circle-btn,
+    .app.light .fs-mob-circle-btn {
+        background: rgba(15, 23, 42, 0.06) !important;
+        border-color: rgba(15, 23, 42, 0.12) !important;
+        color: #0f172a !important;
     }
     .fs-explorer .fs-details-header {
         padding: 10px 14px !important;

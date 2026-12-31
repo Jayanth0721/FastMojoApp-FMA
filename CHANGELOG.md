@@ -2,6 +2,14 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.58]
+### Improved
+- **File Manager theme sync** — Synced File Manager header, list, and buttons cleanly across **Light**, **Dark**, and frosted **Glass** themes (instead of hardcoded dark black).
+- **Simplified 3-theme selector** — Removed the near-duplicate **Flux** theme; cycle is now **Light → Dark → Glass** (any saved `"flux"` preference auto-migrates to **Dark**).
+
+### Fixed
+- **Silky video swipe-to-seek** — Switched horizontal seek swipes to preview live during drag (`pendingSeekTime`) and commit `currentTime` once on release (no more 60×/sec seek thrashing), added `pointer-events: none` on `.player-video`, and made `touchstart` non-passive so Android WebView stops hijacking swipes.
+
 ## [v0.9.57]
 ### Added
 - **Random dotted geometric loaders** — Added 4 lightweight ExpoKit-style inline SVG/CSS loaders (**Sphere**, **Infinity `∞`**, **5-Petal Star**, **Isometric Cube**) chosen randomly on mount for **Photos / Videos / Audio** and **Documents** loading states.
