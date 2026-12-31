@@ -4487,7 +4487,7 @@ pub fn Files() -> Element {
                                                                             loading: "lazy",
                                                                             decoding: "async",
                                                                         }
-                                                                    } else if matches!(ext_raw, "docx" | "pptx" | "txt" | "md" | "markdown" | "rtf") {
+                                                                    } else if matches!(ext_raw.as_str(), "docx" | "pptx" | "txt" | "md" | "markdown" | "rtf") {
                                                                         img {
                                                                             class: "docs-thumb-img",
                                                                             src: "{api.fs_thumbnail_url(&entry.path, 128, 2)}",

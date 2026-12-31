@@ -110,13 +110,3 @@ pub fn set_orientation(mode: &str) {
     );
     eval_js_now(&js);
 }
-
-// ---------------------------------------------------------------------------
-// Re-export for glob use
-// ---------------------------------------------------------------------------
-
-pub use {
-    click_element, eval_js, eval_js_now, open_new_tab, player_bind_scrubber, player_bind_video,
-    player_mute_toggle, player_screenshot, player_seek, player_set_rate, player_toggle, print_page,
-    set_orientation, set_player_volume, sleep,
-};

@@ -945,7 +945,7 @@ pub fn get_ports() -> Value {
             }
             let (pid, proc_name) = inode_to_pid
                 .get(&entry.inode)
-                .copied()
+                .cloned()
                 .unwrap_or((0, "unknown".to_string()));
             ports.push(json!({
                 "protocol": "TCP",
@@ -964,7 +964,7 @@ pub fn get_ports() -> Value {
         for entry in udp_entries {
             let (pid, proc_name) = inode_to_pid
                 .get(&entry.inode)
-                .copied()
+                .cloned()
                 .unwrap_or((0, "unknown".to_string()));
             ports.push(json!({
                 "protocol": "UDP",
