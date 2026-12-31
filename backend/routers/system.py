@@ -9,12 +9,14 @@ import urllib.error
 import urllib.request
 from typing import Any, Optional
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Depends, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
 from backend.config import BASE_DIR
 import backend.config as cfg
+from backend.routers.fs_manager import _require_local
+from backend.services.security import MAX_UPDATE_DOWNLOAD_BYTES
 from backend.services.converter import get_converter_capabilities
 from backend.services.media import has_ffprobe, has_pillow
 from backend.services.party import detect_lan_ip, get_projector_status, set_manual_projector_mode
@@ -57,7 +59,7 @@ def _has_local_ocr() -> bool:
     return bool(shutil.which("tesseract") or (sys.platform == "win32" and WIN_OCR_SCRIPT.exists()))
 
 
-APP_VERSION = "0.9.53"
+APP_VERSION = "0.9.54"
 GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/Jayanth0721/FastMojoApp-FMA/releases/latest"
 GITHUB_LATEST_RELEASE_PAGE = "https://github.com/Jayanth0721/FastMojoApp-FMA/releases/latest"
 
@@ -169,12 +171,14 @@ def api_health() -> dict:
 
 
 @router.get("/api/system/storage")
-def get_system_storage() -> dict:
+def get_system_storage(request: Request) -> dict:
+    _require_local(request)
     return cfg.get_storage_state()
 
 
 @router.post("/api/system/storage")
-def update_system_storage(req: StorageUpdateRequest) -> dict:
+def update_system_storage(request: Request, req: StorageUpdateRequest) -> dict:
+    _require_local(request)
     state = cfg.update_storage_directories(
         workspace_root=req.workspace_root,
         uploads=req.uploads,
@@ -188,8 +192,9 @@ def update_system_storage(req: StorageUpdateRequest) -> dict:
 
 
 @router.post("/api/system/pick-folder")
-def pick_system_folder() -> dict:
+def pick_system_folder(request: Request) -> dict:
     """Open native OS folder picker dialog and return selected path."""
+    _require_local(request)
     if sys.platform == "win32":
         ps_script = (
             "Add-Type -AssemblyName System.Windows.Forms; "
@@ -223,8 +228,9 @@ def pick_system_folder() -> dict:
 
 
 @router.post("/api/system/pick-file")
-def pick_system_file() -> dict:
+def pick_system_file(request: Request) -> dict:
     """Open native OS media file picker dialog and register the file for local streaming."""
+    _require_local(request)
     from backend.services.media import register_direct_local_file
 
     if sys.platform == "win32":
@@ -259,8 +265,9 @@ def pick_system_file() -> dict:
 
 
 @router.post("/api/system/pick-files")
-def pick_system_files() -> dict:
+def pick_system_files(request: Request) -> dict:
     """Open native OS multi-select media file picker and register every file cleanly."""
+    _require_local(request)
     from backend.services.media import register_direct_local_file
 
     if sys.platform == "win32":
@@ -294,17 +301,20 @@ def pick_system_files() -> dict:
 
 
 @router.get("/api/settings")
-def get_app_settings() -> dict[str, Any]:
+def get_app_settings(request: Request) -> dict[str, Any]:
+    _require_local(request)
     return get_settings()
 
 
 @router.patch("/api/settings")
-def patch_app_settings(patch: dict[str, Any] = Body(...)) -> dict[str, Any]:
+def patch_app_settings(request: Request, patch: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    _require_local(request)
     return {"success": True, "settings": update_settings(patch)}
 
 
 @router.get("/api/backup/export")
-def export_full_backup() -> Response:
+def export_full_backup(request: Request) -> Response:
+    _require_local(request)
     payload = build_full_backup_zip()
     return Response(
         content=payload,
@@ -314,7 +324,8 @@ def export_full_backup() -> Response:
 
 
 @router.get("/api/events")
-async def sse_events() -> StreamingResponse:
+async def sse_events(request: Request) -> StreamingResponse:
+    _require_local(request)
     return StreamingResponse(
         subscribe_events(),
         media_type="text/event-stream",
@@ -323,16 +334,22 @@ async def sse_events() -> StreamingResponse:
 
 
 @router.get("/api/system/projector")
-def get_projector_state() -> dict[str, Any]:
+def get_projector_state(request: Request) -> dict[str, Any]:
+    _require_local(request)
     return get_projector_status()
 
 
 @router.post("/api/system/projector")
-def toggle_projector_state(req: ProjectorToggleRequest) -> dict[str, Any]:
+def toggle_projector_state(request: Request, req: ProjectorToggleRequest) -> dict[str, Any]:
+    _require_local(request)
     return set_manual_projector_mode(req.enabled)
 
 
-@router.get("/api/system/check-update")
+def _require_local_dep(request: Request) -> None:
+    _require_local(request)
+
+
+@router.get("/api/system/check-update", dependencies=[Depends(_require_local_dep)])
 def check_update() -> dict[str, Any]:
     """Query GitHub latest release for the current desktop platform (fails quietly when offline)."""
     platform_name = "windows" if sys.platform == "win32" else sys.platform
@@ -442,10 +459,12 @@ def _run_update_download_worker(url: str, asset_name: str) -> None:
                     chunk = resp.read(65536)
                     if not chunk:
                         break
+                    downloaded += len(chunk)
+                    if downloaded > MAX_UPDATE_DOWNLOAD_BYTES:
+                        raise RuntimeError("Update download exceeds size limit.")
                     if len(first_bytes) < 2:
                         first_bytes += chunk[: 2 - len(first_bytes)]
                     out.write(chunk)
-                    downloaded += len(chunk)
                     pct = round((downloaded / total) * 100.0, 1) if total > 0 else 0.0
                     with _UPDATE_DL_LOCK:
                         _UPDATE_DL_STATE["downloaded_bytes"] = downloaded
@@ -489,7 +508,8 @@ def _run_update_download_worker(url: str, asset_name: str) -> None:
 
 
 @router.post("/api/system/download-update")
-def start_update_download(req: UpdateDownloadRequest) -> dict[str, Any]:
+def start_update_download(request: Request, req: UpdateDownloadRequest) -> dict[str, Any]:
+    _require_local(request)
     url = (req.download_url or "").strip()
     if not _is_allowed_update_url(url):
         return {
@@ -527,13 +547,15 @@ def start_update_download(req: UpdateDownloadRequest) -> dict[str, Any]:
 
 
 @router.get("/api/system/download-update/status")
-def get_update_download_status() -> dict[str, Any]:
+def get_update_download_status(request: Request) -> dict[str, Any]:
+    _require_local(request)
     with _UPDATE_DL_LOCK:
         return dict(_UPDATE_DL_STATE)
 
 
 @router.post("/api/system/install-update")
-def install_downloaded_update() -> dict[str, Any]:
+def install_downloaded_update(request: Request) -> dict[str, Any]:
+    _require_local(request)
     with _UPDATE_DL_LOCK:
         state = dict(_UPDATE_DL_STATE)
     path_str = state.get("file_path") or ""

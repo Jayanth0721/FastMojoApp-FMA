@@ -258,25 +258,47 @@ pub fn safe_resolve(base: &Path, rel: &str) -> Result<PathBuf, StatusCode> {
 
     let base_canon = fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
     let candidate = base_canon.join(&out);
-    if candidate.exists() {
-        let cand_canon = fs::canonicalize(&candidate).map_err(|_| StatusCode::BAD_REQUEST)?;
+
+    // Walk up to the deepest existing ancestor so symlinked parents cannot escape `base`
+    // even when the requested nested path does not exist yet.
+    let mut existing = candidate.clone();
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if fs::symlink_metadata(&existing).is_ok() {
+            break;
+        }
+        let Some(name) = existing.file_name().map(|n| n.to_os_string()) else {
+            return Err(StatusCode::BAD_REQUEST);
+        };
+        missing.push(name);
+        let Some(parent) = existing.parent() else {
+            return Err(StatusCode::BAD_REQUEST);
+        };
+        existing = parent.to_path_buf();
+    }
+    let existing_canon = fs::canonicalize(&existing).map_err(|_| StatusCode::BAD_REQUEST)?;
+    if !existing_canon.starts_with(&base_canon) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let mut resolved = existing_canon;
+    for name in missing.into_iter().rev() {
+        resolved.push(name);
+    }
+    if resolved == base_canon {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if resolved.exists() {
+        let cand_canon = fs::canonicalize(&resolved).map_err(|_| StatusCode::BAD_REQUEST)?;
         if !cand_canon.starts_with(&base_canon) || cand_canon == base_canon {
             return Err(StatusCode::BAD_REQUEST);
         }
         return Ok(cand_canon);
     }
-    if let Some(parent) = candidate.parent() {
-        if parent.exists() {
-            let parent_canon = fs::canonicalize(parent).map_err(|_| StatusCode::BAD_REQUEST)?;
-            if !parent_canon.starts_with(&base_canon) {
-                return Err(StatusCode::BAD_REQUEST);
-            }
-        }
-    }
-    Ok(candidate)
+    Ok(resolved)
 }
 
-/// Checks single filename segments (rejects separators, parent components `..`, or null bytes).
+/// Checks single filename segments (rejects separators, parent components `..`, control
+/// characters, or null bytes). Windows-only checks mirror the Python backend.
 pub fn safe_filename(name: &str) -> Result<String, StatusCode> {
     if name.contains('\0') || name.contains('/') || name.contains('\\') {
         return Err(StatusCode::BAD_REQUEST);
@@ -284,6 +306,36 @@ pub fn safe_filename(name: &str) -> Result<String, StatusCode> {
     let trimmed = name.trim();
     if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
         return Err(StatusCode::BAD_REQUEST);
+    }
+    if trimmed
+        .chars()
+        .any(|ch| (ch as u32) < 32 || ch as u32 == 127)
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if cfg!(windows) {
+        if trimmed.ends_with('.') || trimmed.ends_with(' ') {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        if trimmed
+            .chars()
+            .any(|ch| matches!(ch, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+        {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let stem = trimmed
+            .split('.')
+            .next()
+            .unwrap_or(trimmed)
+            .to_ascii_uppercase();
+        let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+                && stem.len() == 4
+                && stem.as_bytes()[3].is_ascii_digit()
+                && stem.as_bytes()[3] != b'0');
+        if reserved {
+            return Err(StatusCode::BAD_REQUEST);
+        }
     }
     Ok(trimmed.to_string())
 }

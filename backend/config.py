@@ -1,6 +1,7 @@
 """Configuration, directory setup, and path safety utilities."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -168,9 +169,6 @@ CORS_ORIGINS = [
     "http://localhost:8000",
     "http://127.0.0.1:8080",
     "http://localhost:8080",
-    "null",
-    "file://",
-    "dioxus://index.html",
 ]
 
 
@@ -208,12 +206,27 @@ def safe_resolve(base_dir: Path, relative_path: str) -> Path:
 
 
 def safe_filename(filename: str) -> str:
-    """Extract and validate a plain filename without directory components."""
+    """Validate a plain filename without directory components or unsafe characters."""
     if not filename or "\x00" in filename:
         raise HTTPException(status_code=400, detail="Invalid filename")
-    name = Path(filename).name.strip()
+    name = filename.strip()
     if not name or name in {".", ".."}:
         raise HTTPException(status_code=400, detail="Invalid filename")
+    if any(sep in name for sep in ("/", "\\")):
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    if os.name == "nt":
+        if name.endswith((".", " ")):
+            raise HTTPException(status_code=400, detail="Invalid filename")
+        if any(ch in '<>:"|?*' for ch in name):
+            raise HTTPException(status_code=400, detail="Invalid filename")
+        stem = name.split(".", 1)[0].upper()
+        reserved = {"CON", "PRN", "AUX", "NUL"} | {
+            f"{prefix}{i}" for prefix in ("COM", "LPT") for i in range(1, 10)
+        }
+        if stem in reserved:
+            raise HTTPException(status_code=400, detail="Invalid filename")
     return name
 
 

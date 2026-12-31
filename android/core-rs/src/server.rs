@@ -16,6 +16,120 @@ use crate::config::safe_resolve;
 use crate::{cleaner, cloud, convert_docs_media, fs_archives, fs_index, fs_jobs, fs_manager, media, party, pdf_core, pdf_edit, transfer, vault};
 use crate::system::{self, AppState};
 
+fn hex_val(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Percent-decodes and canonicalizes an incoming path; returns `None` for traversal tricks.
+fn normalized_lock_path(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = hex_val(bytes[i + 1])?;
+            let lo = hex_val(bytes[i + 2])?;
+            decoded.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            decoded.push(bytes[i]);
+            i += 1;
+        }
+    }
+    if decoded.contains(&0) || decoded.contains(&b'\\') {
+        return None;
+    }
+    let text = String::from_utf8(decoded).ok()?;
+    if text.split('/').any(|seg| seg == "..") {
+        return None;
+    }
+    let parts: Vec<&str> = text
+        .split('/')
+        .filter(|seg| !seg.is_empty() && *seg != ".")
+        .collect();
+    if parts.is_empty() {
+        Some("/".to_string())
+    } else {
+        Some(format!("/{}", parts.join("/")))
+    }
+}
+
+fn host_without_port(raw: &str) -> String {
+    let host = raw.trim().to_ascii_lowercase();
+    if host.starts_with('[') {
+        return match host.find(']') {
+            Some(end) => host[..=end].to_string(),
+            None => host,
+        };
+    }
+    if host.matches(':').count() == 1 {
+        return host.rsplit_once(':').map(|(h, _)| h.to_string()).unwrap_or(host);
+    }
+    host
+}
+
+fn trusted_lock_host(host: &str) -> bool {
+    let trimmed = host.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let bare = trimmed.trim_matches('[').trim_matches(']');
+    if matches!(bare, "localhost" | "testclient" | "testserver") {
+        return true;
+    }
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+            IpAddr::V6(v6) => v6.is_loopback(),
+        };
+    }
+    if bare.ends_with(".local") || bare.ends_with(".ts.net") {
+        return true;
+    }
+    let machine = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    !machine.is_empty() && bare == machine
+}
+
+fn origin_allowed(origin: &str, host_header: &str, loopback_client: bool) -> bool {
+    let origin = origin.trim();
+    if origin.is_empty() {
+        return true;
+    }
+    if origin.eq_ignore_ascii_case("null") {
+        return false;
+    }
+    let Some((scheme, rest)) = origin.split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return false;
+    }
+    let authority = rest.split('/').next().unwrap_or("").to_ascii_lowercase();
+    if authority.is_empty() {
+        return false;
+    }
+    if !host_header.trim().is_empty() && authority == host_header.trim().to_ascii_lowercase() {
+        return true;
+    }
+    if loopback_client {
+        let origin_host = host_without_port(&authority);
+        return matches!(origin_host.as_str(), "localhost" | "127.0.0.1" | "[::1]");
+    }
+    false
+}
+
 /// Restricts non-loopback LAN clients (and requests without peer address) to stream/watch/party/asset routes.
 async fn lan_privacy_guard(
     State(state): State<AppState>,
@@ -27,9 +141,52 @@ async fn lan_privacy_guard(
             .extensions()
             .get::<ConnectInfo<SocketAddr>>()
             .map(|c| c.0.ip());
+        let loopback_client = matches!(client_ip, Some(ip) if ip.is_loopback());
 
-        if !matches!(client_ip, Some(ip) if ip.is_loopback()) {
-            let path = req.uri().path();
+        let host_header = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        if !trusted_lock_host(&host_without_port(&host_header)) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "detail": "Untrusted Host header" })),
+            )
+                .into_response();
+        }
+        if let Some(site) = req.headers().get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+            if site.trim().eq_ignore_ascii_case("cross-site") {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "detail": "Cross-site requests are not allowed" })),
+                )
+                    .into_response();
+            }
+        }
+        let origin = req
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if !origin_allowed(origin, &host_header, loopback_client) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "detail": "Cross-origin request rejected" })),
+            )
+                .into_response();
+        }
+
+        if !loopback_client {
+            let Some(path) = normalized_lock_path(req.uri().path()) else {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "detail": "Invalid request path" })),
+                )
+                    .into_response();
+            };
+            let path = path.as_str();
             if path == "/health" || path == "/api/health" {
                 return Json(json!({
                     "status": "ok",
@@ -42,14 +199,29 @@ async fn lan_privacy_guard(
                 .into_response();
             }
 
+            if path == "/api/party/create" {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "detail": "Host-only party route" })),
+                )
+                    .into_response();
+            }
+            if path == "/api/transfer/create"
+                || (path.starts_with("/api/transfer/") && path.ends_with("/stop"))
+            {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "detail": "Host-only transfer route" })),
+                )
+                    .into_response();
+            }
+
             let allowed = path.starts_with("/watch/")
                 || path.starts_with("/party/")
                 || path.starts_with("/transfer/")
                 || path.starts_with("/api/watch/")
-                || (path.starts_with("/api/party/") && path != "/api/party/create")
-                || (path.starts_with("/api/transfer/")
-                    && path != "/api/transfer/create"
-                    && !path.ends_with("/stop"))
+                || path.starts_with("/api/party/")
+                || path.starts_with("/api/transfer/")
                 || path.starts_with("/uploads/")
                 || path.starts_with("/api/media/audio-stream/")
                 || path.starts_with("/assets/")

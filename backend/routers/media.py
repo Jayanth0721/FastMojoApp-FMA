@@ -89,14 +89,21 @@ def _is_remote_locked(request: Request) -> bool:
     return client_host not in ("127.0.0.1", "::1", "localhost", "testclient", "")
 
 
+def _require_local(request: Request) -> None:
+    if _is_remote_locked(request):
+        raise HTTPException(status_code=403, detail="Media library is only accessible on this device.")
+
+
 @router.post("/api/media/upload")
-async def upload_media(files: list[UploadFile] = File(...)) -> dict:
+async def upload_media(request: Request, files: list[UploadFile] = File(...)) -> dict:
+    _require_local(request)
     uploaded = await save_uploaded_media(files)
     return {"files": uploaded}
 
 
 @router.get("/api/media/list")
-def list_media() -> dict:
+def list_media(request: Request) -> dict:
+    _require_local(request)
     return list_media_files()
 
 
@@ -262,8 +269,9 @@ def api_stream_local_media_item(
 
 
 @router.post("/api/media/open-local-file")
-def api_open_local_file(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+def api_open_local_file(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     """Register an arbitrary local media path so the Theatre Player can stream it by opaque ID."""
+    _require_local(request)
     item = register_direct_local_file(str(payload.get("path", "")))
     if item is None:
         raise HTTPException(status_code=400, detail="Unsupported or missing local media file")
@@ -271,7 +279,8 @@ def api_open_local_file(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
 
 
 @router.get("/api/media/tracks/{filename}")
-def get_media_tracks(filename: str) -> dict:
+def get_media_tracks(filename: str, request: Request) -> dict:
+    _require_local(request)
     return {
         "filename": filename,
         "tracks": probe_audio_tracks(filename),
@@ -280,7 +289,8 @@ def get_media_tracks(filename: str) -> dict:
 
 
 @router.get("/api/media/subtitles/{filename}")
-def get_media_subtitles(filename: str, track: int = 0) -> Response:
+def get_media_subtitles(filename: str, request: Request, track: int = 0) -> Response:
+    _require_local(request)
     vtt = extract_subtitle_webvtt(filename, track)
     return Response(content=vtt, media_type="text/vtt; charset=utf-8")
 
@@ -321,25 +331,29 @@ def serve_media(filename: str, request: Request, audio_track: int | None = None,
 
 
 @router.delete("/api/media/delete/{filename}")
-def delete_media(filename: str) -> dict:
+def delete_media(filename: str, request: Request) -> dict:
+    _require_local(request)
     removed = delete_media_file(filename)
     return {"success": True, "filename": removed}
 
 
 @router.post("/api/media/rename/{old_name}")
-def rename_media(old_name: str, new_name: str = Form(...)) -> dict:
+def rename_media(old_name: str, request: Request, new_name: str = Form(...)) -> dict:
+    _require_local(request)
     old_clean, new_clean = rename_media_file(old_name, new_name)
     return {"success": True, "old_name": old_clean, "new_name": new_clean}
 
 
 @router.post("/api/media/trim")
 def trim_media_endpoint(
+    request: Request,
     filename: str = Form(...),
     source_area: str = Form("uploads"),
     start_sec: float = Form(0.0),
     end_sec: float = Form(10.0),
     output_name: str = Form(""),
 ) -> dict:
+    _require_local(request)
     try:
         return trim_media_clip(
             filename=filename,
@@ -354,11 +368,13 @@ def trim_media_endpoint(
 
 @router.post("/api/stream/normal/enable")
 def enable_normal_lan_stream(req: NormalStreamRequest, request: Request) -> dict[str, Any]:
+    _require_local(request)
     return enable_normal_stream(req.filename, host_header=request.headers.get("host", ""))
 
 
 @router.post("/api/stream/normal/disable")
-def disable_normal_lan_stream(req: NormalStreamRequest) -> dict[str, Any]:
+def disable_normal_lan_stream(req: NormalStreamRequest, request: Request) -> dict[str, Any]:
+    _require_local(request)
     return disable_normal_stream(req.filename)
 
 
@@ -369,6 +385,7 @@ def watch_stream_meta(filename: str, request: Request) -> dict[str, Any]:
 
 @router.post("/api/party/create")
 def party_create(req: PartyCreateRequest, request: Request) -> dict[str, Any]:
+    _require_local(request)
     return create_party(
         filename=req.filename,
         auth_mode=req.auth_mode,

@@ -2,8 +2,17 @@
 
 import json
 from typing import Optional
-from fastapi import APIRouter, File, Form, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
+from backend.routers.fs_manager import _require_local
+from backend.services.security import (
+    MAX_PDF_FIELDS,
+    MAX_PDF_MULTI_FILES,
+    MAX_PDF_TEXT_FIELD_BYTES,
+    MAX_PDF_UPLOAD_BYTES,
+    read_uploads_bounded,
+)
 from backend.services.pdf_studio import (
     add_page_numbers_and_watermark,
     annotate_pdf_text,
@@ -34,7 +43,62 @@ from backend.services.pdf_studio import (
     update_pdf_security_and_meta,
 )
 
-router = APIRouter()
+_SINGLE_FILE_FIELDS = frozenset({"file", "image", "file_a", "file_b", "pfx_file"})
+
+
+async def _pdf_form_guard(request: Request) -> None:
+    """Enforce Rust-parity multipart field caps before PDF handlers see the form."""
+    content_type = (request.headers.get("content-type") or "").lower()
+    if not (
+        content_type.startswith("multipart/form-data")
+        or content_type.startswith("application/x-www-form-urlencoded")
+    ):
+        return
+    form = await request.form()
+    field_names: set[str] = set()
+    file_counts: dict[str, int] = {}
+    for key, value in form.multi_items():
+        if isinstance(value, StarletteUploadFile):
+            file_counts[key] = file_counts.get(key, 0) + 1
+            continue
+        if key not in field_names:
+            if len(field_names) >= MAX_PDF_FIELDS:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Too many form fields (max {MAX_PDF_FIELDS}).",
+                )
+            field_names.add(key)
+        if isinstance(value, str) and len(value.encode("utf-8")) > MAX_PDF_TEXT_FIELD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="Form field exceeds maximum allowed size.",
+            )
+    for key in _SINGLE_FILE_FIELDS:
+        if file_counts.get(key, 0) > 1:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Duplicate '{key}' file field is not allowed.",
+            )
+
+
+def _require_local_dep(request: Request) -> None:
+    _require_local(request)
+
+
+router = APIRouter(dependencies=[Depends(_require_local_dep), Depends(_pdf_form_guard)])
+
+
+async def _read_pdf_uploads(uploads: list[UploadFile]) -> list[bytes]:
+    return await read_uploads_bounded(
+        uploads,
+        MAX_PDF_UPLOAD_BYTES,
+        "PDF upload",
+        max_files=MAX_PDF_MULTI_FILES,
+    )
+
+
+async def _read_pdf_upload(upload: UploadFile) -> bytes:
+    return (await _read_pdf_uploads([upload]))[0]
 
 
 @router.post("/api/pdf/inspect")
@@ -43,8 +107,10 @@ async def pdf_inspect_endpoint(
     password: str = Form(""),
 ) -> dict:
     try:
-        content = await file.read()
+        content = await _read_pdf_upload(file)
         return inspect_pdf(content, password=password)
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -57,8 +123,11 @@ async def pdf_images_to_pdf_endpoint(
     output_name: str = Form("Scanned_Document"),
 ) -> dict:
     try:
-        entries = [(f.filename or f"image_{idx}.png", await f.read()) for idx, f in enumerate(files, 1)]
+        raw_files = await _read_pdf_uploads(files)
+        entries = [(f.filename or f"image_{idx}.png", data) for idx, (f, data) in enumerate(zip(files, raw_files), 1)]
         return images_to_pdf(entries, scan_enhance=scan_enhance, page_size=page_size, output_name=output_name)
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -69,8 +138,11 @@ async def pdf_merge_endpoint(
     output_name: str = Form("Merged_Document"),
 ) -> dict:
     try:
-        entries = [(f.filename or f"doc_{idx}.pdf", await f.read()) for idx, f in enumerate(files, 1)]
+        raw_files = await _read_pdf_uploads(files)
+        entries = [(f.filename or f"doc_{idx}.pdf", data) for idx, (f, data) in enumerate(zip(files, raw_files), 1)]
         return merge_pdfs(entries, output_name=output_name)
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -83,7 +155,7 @@ async def pdf_organize_endpoint(
     output_name: str = Form(""),
 ) -> dict:
     try:
-        content = await file.read()
+        content = await _read_pdf_upload(file)
         return organize_pdf(
             content,
             source_name=file.filename or "document.pdf",
@@ -91,6 +163,8 @@ async def pdf_organize_endpoint(
             rotate_deg=rotate_deg,
             output_name=output_name,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -106,7 +180,7 @@ async def pdf_page_numbers_endpoint(
     output_name: str = Form(""),
 ) -> dict:
     try:
-        content = await file.read()
+        content = await _read_pdf_upload(file)
         return add_page_numbers_and_watermark(
             content,
             source_name=file.filename or "document.pdf",
@@ -117,6 +191,8 @@ async def pdf_page_numbers_endpoint(
             watermark=watermark,
             output_name=output_name,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -135,8 +211,9 @@ async def pdf_stamp_image_endpoint(
     output_name: str = Form(""),
 ) -> dict:
     try:
-        pdf_bytes = await file.read()
-        img_bytes = await image.read() if image is not None else None
+        pair = await _read_pdf_uploads([file] + ([image] if image is not None else []))
+        pdf_bytes = pair[0]
+        img_bytes = pair[1] if image is not None else None
         return stamp_image_or_signature(
             pdf_bytes,
             source_name=file.filename or "document.pdf",
@@ -150,6 +227,8 @@ async def pdf_stamp_image_endpoint(
             remove_white_bg=remove_white_bg,
             output_name=output_name,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -167,7 +246,7 @@ async def pdf_annotate_text_endpoint(
     output_name: str = Form(""),
 ) -> dict:
     try:
-        pdf_bytes = await file.read()
+        pdf_bytes = await _read_pdf_upload(file)
         return annotate_pdf_text(
             pdf_bytes,
             source_name=file.filename or "document.pdf",
@@ -180,6 +259,8 @@ async def pdf_annotate_text_endpoint(
             whiteout_bg=whiteout_bg,
             output_name=output_name,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -193,7 +274,7 @@ async def pdf_ocr_endpoint(
     binarize: bool = Form(False),
 ) -> dict:
     try:
-        content = await file.read()
+        content = await _read_pdf_upload(file)
         return run_ocr_on_file(
             file.filename or "scan.png",
             content,
@@ -202,6 +283,8 @@ async def pdf_ocr_endpoint(
             pre_cleanup=pre_cleanup,
             binarize=binarize,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -214,7 +297,7 @@ async def pdf_apply_cards_endpoint(
     output_name: str = Form(""),
 ) -> dict:
     try:
-        content = await file.read()
+        content = await _read_pdf_upload(file)
         return apply_page_cards(
             content,
             source_name=file.filename or "document.pdf",
@@ -222,6 +305,8 @@ async def pdf_apply_cards_endpoint(
             password=password,
             output_name=output_name,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -234,7 +319,7 @@ async def pdf_markup_endpoint(
     output_name: str = Form(""),
 ) -> dict:
     try:
-        content = await file.read()
+        content = await _read_pdf_upload(file)
         return apply_pdf_markup(
             content,
             source_name=file.filename or "document.pdf",
@@ -242,6 +327,8 @@ async def pdf_markup_endpoint(
             password=password,
             output_name=output_name,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -259,7 +346,7 @@ async def pdf_security_meta_endpoint(
     output_name: str = Form(""),
 ) -> dict:
     try:
-        content = await file.read()
+        content = await _read_pdf_upload(file)
         return update_pdf_security_and_meta(
             content,
             source_name=file.filename or "document.pdf",
@@ -272,6 +359,8 @@ async def pdf_security_meta_endpoint(
             clean_rewrite=clean_rewrite,
             output_name=output_name,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -284,7 +373,7 @@ async def pdf_split_zip_endpoint(
     output_name: str = Form(""),
 ) -> dict:
     try:
-        content = await file.read()
+        content = await _read_pdf_upload(file)
         return split_pdf_to_zip(
             content,
             source_name=file.filename or "document.pdf",
@@ -292,6 +381,8 @@ async def pdf_split_zip_endpoint(
             password=password,
             output_name=output_name,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -305,7 +396,7 @@ async def pdf_render_page_endpoint(
     hidden_layers_json: str = Form("[]"),
 ) -> dict:
     try:
-        content = await file.read()
+        content = await _read_pdf_upload(file)
         try:
             hidden_layers = json.loads(hidden_layers_json or "[]")
             if not isinstance(hidden_layers, list):
@@ -319,6 +410,8 @@ async def pdf_render_page_endpoint(
             password=password,
             hidden_layers=hidden_layers,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -330,8 +423,10 @@ async def pdf_extract_attachment_endpoint(
     password: str = Form(""),
 ) -> dict:
     try:
-        content = await file.read()
+        content = await _read_pdf_upload(file)
         return extract_pdf_attachment(content, name=name, password=password)
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -342,8 +437,10 @@ async def pdf_xfdf_export_endpoint(
     password: str = Form(""),
 ) -> dict:
     try:
-        content = await file.read()
+        content = await _read_pdf_upload(file)
         return export_pdf_xfdf(content, password=password)
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -356,8 +453,10 @@ async def pdf_xfdf_import_endpoint(
     password: str = Form(""),
 ) -> dict:
     try:
-        content = await file.read()
+        content = await _read_pdf_upload(file)
         return import_pdf_xfdf(content, xfdf_xml=xfdf_xml, output_name=output_name, password=password)
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -368,8 +467,10 @@ async def pdf_preflight_endpoint(
     password: str = Form(""),
 ) -> dict:
     try:
-        content = await file.read()
+        content = await _read_pdf_upload(file)
         return audit_pdf_preflight(content, password=password)
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -381,8 +482,10 @@ async def pdf_thumbnails_endpoint(
     password: str = Form(""),
 ) -> dict:
     try:
-        content = await file.read()
+        content = await _read_pdf_upload(file)
         return render_pdf_thumbnails(content, max_pages=max_pages, password=password)
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -394,8 +497,10 @@ async def pdf_search_endpoint(
     password: str = Form(""),
 ) -> dict:
     try:
-        content = await file.read()
+        content = await _read_pdf_upload(file)
         return search_pdf_text(content, query=query, password=password)
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -407,13 +512,15 @@ async def pdf_compress_endpoint(
     output_name: str = Form(""),
 ) -> dict:
     try:
-        content = await file.read()
+        content = await _read_pdf_upload(file)
         return compress_pdf(
             content,
             source_name=file.filename or "document.pdf",
             password=password,
             output_name=output_name,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -426,8 +533,7 @@ async def pdf_compare_endpoint(
     password_b: str = Form(""),
 ) -> dict:
     try:
-        bytes_a = await file_a.read()
-        bytes_b = await file_b.read()
+        bytes_a, bytes_b = await _read_pdf_uploads([file_a, file_b])
         return compare_pdfs(
             bytes_a,
             bytes_b,
@@ -436,6 +542,8 @@ async def pdf_compare_endpoint(
             password_left=password_a,
             password_right=password_b,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -446,8 +554,10 @@ async def pdf_forms_inspect_endpoint(
     password: str = Form(""),
 ) -> dict:
     try:
-        content = await file.read()
+        content = await _read_pdf_upload(file)
         return inspect_pdf_forms(content, password=password)
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -462,7 +572,7 @@ async def pdf_forms_apply_endpoint(
     output_name: str = Form(""),
 ) -> dict:
     try:
-        content = await file.read()
+        content = await _read_pdf_upload(file)
         return apply_pdf_form_ops(
             content,
             source_name=file.filename or "document.pdf",
@@ -472,6 +582,8 @@ async def pdf_forms_apply_endpoint(
             password=password,
             output_name=output_name,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -491,8 +603,9 @@ async def pdf_cert_sign_endpoint(
     output_name: str = Form(""),
 ) -> dict:
     try:
-        content = await file.read()
-        pfx_bytes = await pfx_file.read() if pfx_file is not None else None
+        pair = await _read_pdf_uploads([file] + ([pfx_file] if pfx_file is not None else []))
+        content = pair[0]
+        pfx_bytes = pair[1] if pfx_file is not None else None
         return sign_pdf_with_certificate(
             content,
             source_name=file.filename or "document.pdf",
@@ -507,6 +620,8 @@ async def pdf_cert_sign_endpoint(
             password=password,
             output_name=output_name,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -517,8 +632,10 @@ async def pdf_cert_inspect_endpoint(
     password: str = Form(""),
 ) -> dict:
     try:
-        content = await file.read()
+        content = await _read_pdf_upload(file)
         return inspect_pdf_signatures(content, password=password)
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -531,7 +648,7 @@ async def pdf_standards_endpoint(
     output_name: str = Form(""),
 ) -> dict:
     try:
-        content = await file.read()
+        content = await _read_pdf_upload(file)
         return apply_pdf_standards(
             content,
             source_name=file.filename or "document.pdf",
@@ -539,6 +656,8 @@ async def pdf_standards_endpoint(
             password=password,
             output_name=output_name,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -551,7 +670,7 @@ async def pdf_guided_pipeline_endpoint(
     output_name: str = Form(""),
 ) -> dict:
     try:
-        content = await file.read()
+        content = await _read_pdf_upload(file)
         return run_guided_pdf_pipeline(
             content,
             source_name=file.filename or "document.pdf",
@@ -559,5 +678,7 @@ async def pdf_guided_pipeline_endpoint(
             password=password,
             output_name=output_name,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "error": str(exc)}

@@ -44,6 +44,12 @@ except ImportError:
 
 WIN_OCR_SCRIPT = Path(__file__).resolve().parent / "_win_ocr.ps1"
 
+# Keep these limits in sync with android/core-rs/src/pdf_edit.rs.
+MAX_MARKUP_ITEMS = 500
+MAX_CARDS_COUNT = 500
+MAX_NEW_FORM_FIELDS = 64
+MAX_PIPELINE_STEPS = 32
+
 
 def _save_pdf_writer(writer: PdfWriter, output_name: str, default_stem: str) -> str:
     """Persist a ``PdfWriter`` atomically via temp file into ``CONVERT_DIR`` and return the saved filename."""
@@ -979,6 +985,8 @@ def apply_pdf_form_ops(
         new_fields = []
     if not fill_values and not new_fields and not flatten:
         raise ValueError("Provide field values to fill or add at least one new form field.")
+    if len(new_fields) > MAX_NEW_FORM_FIELDS:
+        raise ValueError(f"Too many new form fields (max {MAX_NEW_FORM_FIELDS}).")
 
     CONVERT_DIR.mkdir(parents=True, exist_ok=True)
     default_stem = f"{Path(safe_filename(source_name)).stem}_form"
@@ -1522,6 +1530,8 @@ def run_guided_pdf_pipeline(
     steps = json.loads(steps_json or "[]")
     if not isinstance(steps, list) or not steps:
         raise ValueError("Select at least one guided action step.")
+    if len(steps) > MAX_PIPELINE_STEPS:
+        raise ValueError(f"Too many pipeline steps (max {MAX_PIPELINE_STEPS}).")
 
     working = pdf_bytes
     cur_pwd = password
@@ -2264,6 +2274,8 @@ def apply_page_cards(
     cards = json.loads(cards_json or "[]")
     if not isinstance(cards, list) or not cards:
         raise ValueError("Keep at least 1 page card before saving.")
+    if len(cards) > MAX_CARDS_COUNT:
+        raise ValueError(f"Too many page cards (max {MAX_CARDS_COUNT}).")
 
     writer = PdfWriter()
     total_src = len(reader.pages)
@@ -2297,6 +2309,8 @@ def apply_pdf_markup(
     items = json.loads(items_json or "[]")
     if not isinstance(items, list) or not items:
         raise ValueError("Add at least one highlight, redaction, comment, or stamp first.")
+    if len(items) > MAX_MARKUP_ITEMS:
+        raise ValueError(f"Too many markup items (max {MAX_MARKUP_ITEMS}).")
 
     redactions = [it for it in items if str(it.get("kind", "")).strip().lower() == "redact"]
     non_redactions = [it for it in items if str(it.get("kind", "")).strip().lower() != "redact"]

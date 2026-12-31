@@ -283,7 +283,7 @@ async fn test_movie_party_300s_expiry_returns_410_for_new_guest_and_200_for_join
     let app = build_app(state.clone());
     let local_ip = ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 41000)));
 
-    let mut create_req = Request::builder()
+    let mut create_req = Request::builder().header(header::HOST, "127.0.0.1:8000")
         .method("POST")
         .uri("/api/party/create")
         .header(header::CONTENT_TYPE, "application/json")
@@ -307,7 +307,7 @@ async fn test_movie_party_300s_expiry_returns_410_for_new_guest_and_200_for_join
     let qr_token = created["qr_token"].as_str().unwrap();
 
     // Guest 1 joins inside 300s window and receives fastmojo_party_token cookie
-    let mut join1_req = Request::builder()
+    let mut join1_req = Request::builder().header(header::HOST, "127.0.0.1:8000")
         .method("POST")
         .uri(format!("/api/party/{pid}/join"))
         .header(header::CONTENT_TYPE, "application/json")
@@ -331,7 +331,7 @@ async fn test_movie_party_300s_expiry_returns_410_for_new_guest_and_200_for_join
     state.inner.parties.advance_clock_secs(301.0);
 
     // New guest 2 cannot join after 300s even with valid OTP or QR token -> 410 Gone
-    let mut late_req = Request::builder()
+    let mut late_req = Request::builder().header(header::HOST, "127.0.0.1:8000")
         .method("POST")
         .uri(format!("/api/party/{pid}/join"))
         .header(header::CONTENT_TYPE, "application/json")
@@ -341,7 +341,7 @@ async fn test_movie_party_300s_expiry_returns_410_for_new_guest_and_200_for_join
     assert_eq!(app.clone().oneshot(late_req).await.unwrap().status(), StatusCode::GONE);
 
     // Existing joined Guest 1 keeps watching -> 200 OK on state & reconnect
-    let mut state_req = Request::builder()
+    let mut state_req = Request::builder().header(header::HOST, "127.0.0.1:8000")
         .method("GET")
         .uri(format!("/api/party/{pid}/state"))
         .header("X-Party-Token", &guest1_tok)
@@ -351,7 +351,7 @@ async fn test_movie_party_300s_expiry_returns_410_for_new_guest_and_200_for_join
     let state_resp = app.clone().oneshot(state_req).await.unwrap();
     assert_eq!(state_resp.status(), StatusCode::OK);
 
-    let mut reconnect_req = Request::builder()
+    let mut reconnect_req = Request::builder().header(header::HOST, "127.0.0.1:8000")
         .method("POST")
         .uri(format!("/api/party/{pid}/join"))
         .header(header::CONTENT_TYPE, "application/json")
@@ -375,23 +375,23 @@ async fn test_non_loopback_uploads_403_isolation_and_range_edge_cases() {
     let remote_ip = ConnectInfo(SocketAddr::from(([192, 168, 1, 88], 55100)));
 
     // 1. Non-loopback client cannot read /uploads/* or /api/watch/* or create parties when lan_full_access=false
-    let mut unauth_media = Request::builder().uri("/uploads/private.mp4").body(Body::empty()).unwrap();
+    let mut unauth_media = Request::builder().header(header::HOST, "192.168.1.10:8000").uri("/uploads/private.mp4").body(Body::empty()).unwrap();
     unauth_media.extensions_mut().insert(remote_ip);
     assert_eq!(app.clone().oneshot(unauth_media).await.unwrap().status(), StatusCode::FORBIDDEN);
 
-    let mut unauth_watch = Request::builder().uri("/api/watch/private.mp4").body(Body::empty()).unwrap();
+    let mut unauth_watch = Request::builder().header(header::HOST, "192.168.1.10:8000").uri("/api/watch/private.mp4").body(Body::empty()).unwrap();
     unauth_watch.extensions_mut().insert(remote_ip);
     assert_eq!(app.clone().oneshot(unauth_watch).await.unwrap().status(), StatusCode::FORBIDDEN);
 
     // Unshared non-existent path must return 403 (not 404) so remote probes cannot enumerate uploads
-    let mut oracle_watch = Request::builder()
+    let mut oracle_watch = Request::builder().header(header::HOST, "192.168.1.10:8000")
         .uri("/api/watch/does_not_exist.mp4")
         .body(Body::empty())
         .unwrap();
     oracle_watch.extensions_mut().insert(remote_ip);
     assert_eq!(app.clone().oneshot(oracle_watch).await.unwrap().status(), StatusCode::FORBIDDEN);
 
-    let mut remote_create = Request::builder()
+    let mut remote_create = Request::builder().header(header::HOST, "192.168.1.10:8000")
         .method("POST")
         .uri("/api/party/create")
         .header(header::CONTENT_TYPE, "application/json")
@@ -401,7 +401,7 @@ async fn test_non_loopback_uploads_403_isolation_and_range_edge_cases() {
     assert_eq!(app.clone().oneshot(remote_create).await.unwrap().status(), StatusCode::FORBIDDEN);
 
     // 2. Host enables Normal Cast -> remote peer can stream /uploads/private.mp4 + Range 206 (including suffix/open-end/HEAD/416)
-    let mut en_req = Request::builder()
+    let mut en_req = Request::builder().header(header::HOST, "127.0.0.1:8000")
         .method("POST")
         .uri("/api/stream/normal/enable")
         .header(header::CONTENT_TYPE, "application/json")
@@ -410,7 +410,7 @@ async fn test_non_loopback_uploads_403_isolation_and_range_edge_cases() {
     en_req.extensions_mut().insert(local_ip);
     assert_eq!(app.clone().oneshot(en_req).await.unwrap().status(), StatusCode::OK);
 
-    let mut head_req = Request::builder()
+    let mut head_req = Request::builder().header(header::HOST, "192.168.1.10:8000")
         .method("HEAD")
         .uri("/uploads/private.mp4")
         .body(Body::empty())
@@ -421,7 +421,7 @@ async fn test_non_loopback_uploads_403_isolation_and_range_edge_cases() {
     assert_eq!(head_resp.headers()[header::ACCEPT_RANGES], "bytes");
     assert_eq!(head_resp.headers()[header::CONTENT_LENGTH], "128");
 
-    let mut suffix_req = Request::builder()
+    let mut suffix_req = Request::builder().header(header::HOST, "192.168.1.10:8000")
         .uri("/uploads/private.mp4")
         .header(header::RANGE, "bytes=-16")
         .body(Body::empty())
@@ -432,7 +432,7 @@ async fn test_non_loopback_uploads_403_isolation_and_range_edge_cases() {
     assert_eq!(suffix_resp.headers()[header::CONTENT_RANGE], "bytes 112-127/128");
     assert_eq!(suffix_resp.into_body().collect().await.unwrap().to_bytes().as_ref(), &media_bytes[112..128]);
 
-    let mut bad_range_req = Request::builder()
+    let mut bad_range_req = Request::builder().header(header::HOST, "192.168.1.10:8000")
         .uri("/uploads/private.mp4")
         .header(header::RANGE, "bytes=9999-")
         .body(Body::empty())
@@ -443,12 +443,12 @@ async fn test_non_loopback_uploads_403_isolation_and_range_edge_cases() {
     assert_eq!(bad_range_resp.headers()[header::CONTENT_RANGE], "bytes */128");
 
     // Other unshared file remains 403
-    let mut other_req = Request::builder().uri("/uploads/other.mp4").body(Body::empty()).unwrap();
+    let mut other_req = Request::builder().header(header::HOST, "192.168.1.10:8000").uri("/uploads/other.mp4").body(Body::empty()).unwrap();
     other_req.extensions_mut().insert(remote_ip);
     assert_eq!(app.clone().oneshot(other_req).await.unwrap().status(), StatusCode::FORBIDDEN);
 
     // 3. Disable Normal Cast -> remote access returns 403 again
-    let mut dis_req = Request::builder()
+    let mut dis_req = Request::builder().header(header::HOST, "127.0.0.1:8000")
         .method("POST")
         .uri("/api/stream/normal/disable")
         .header(header::CONTENT_TYPE, "application/json")
@@ -457,12 +457,12 @@ async fn test_non_loopback_uploads_403_isolation_and_range_edge_cases() {
     dis_req.extensions_mut().insert(local_ip);
     assert_eq!(app.clone().oneshot(dis_req).await.unwrap().status(), StatusCode::OK);
 
-    let mut blocked_again = Request::builder().uri("/uploads/private.mp4").body(Body::empty()).unwrap();
+    let mut blocked_again = Request::builder().header(header::HOST, "192.168.1.10:8000").uri("/uploads/private.mp4").body(Body::empty()).unwrap();
     blocked_again.extensions_mut().insert(remote_ip);
     assert_eq!(app.clone().oneshot(blocked_again).await.unwrap().status(), StatusCode::FORBIDDEN);
 
     // 4. Movie Party viewer cookie grants /uploads/private.mp4 until host stops party
-    let mut pc_req = Request::builder()
+    let mut pc_req = Request::builder().header(header::HOST, "127.0.0.1:8000")
         .method("POST")
         .uri("/api/party/create")
         .header(header::CONTENT_TYPE, "application/json")
@@ -475,7 +475,7 @@ async fn test_non_loopback_uploads_403_isolation_and_range_edge_cases() {
     let qr_tok = party["qr_token"].as_str().unwrap();
     let hsec = party["host_secret"].as_str().unwrap();
 
-    let mut join_req = Request::builder()
+    let mut join_req = Request::builder().header(header::HOST, "192.168.1.10:8000")
         .method("POST")
         .uri(format!("/api/party/{pid}/join"))
         .header(header::CONTENT_TYPE, "application/json")
@@ -488,7 +488,7 @@ async fn test_non_loopback_uploads_403_isolation_and_range_edge_cases() {
         .unwrap()
         .to_string();
 
-    let mut party_stream = Request::builder()
+    let mut party_stream = Request::builder().header(header::HOST, "192.168.1.10:8000")
         .uri(format!("/uploads/private.mp4?party={pid}"))
         .header(header::COOKIE, format!("fastmojo_party_token={vtok}"))
         .header(header::RANGE, "bytes=100-")
@@ -500,7 +500,7 @@ async fn test_non_loopback_uploads_403_isolation_and_range_edge_cases() {
     assert_eq!(party_stream_resp.into_body().collect().await.unwrap().to_bytes().as_ref(), &media_bytes[100..128]);
 
     // Host stops party -> remote stream access immediately returns 403
-    let mut stop_req = Request::builder()
+    let mut stop_req = Request::builder().header(header::HOST, "127.0.0.1:8000")
         .method("POST")
         .uri(format!("/api/party/{pid}/control"))
         .header(header::CONTENT_TYPE, "application/json")
@@ -509,7 +509,7 @@ async fn test_non_loopback_uploads_403_isolation_and_range_edge_cases() {
     stop_req.extensions_mut().insert(local_ip);
     assert_eq!(app.clone().oneshot(stop_req).await.unwrap().status(), StatusCode::OK);
 
-    let mut post_stop_stream = Request::builder()
+    let mut post_stop_stream = Request::builder().header(header::HOST, "192.168.1.10:8000")
         .uri(format!("/uploads/private.mp4?party={pid}"))
         .header(header::COOKIE, format!("fastmojo_party_token={vtok}"))
         .body(Body::empty())
@@ -529,7 +529,7 @@ async fn test_rename_revokes_normal_lan_stream_exposure_and_rejects_bad_trim_num
     let remote_ip = ConnectInfo(SocketAddr::from(([192, 168, 1, 77], 55200)));
 
     // Enable zero-auth Normal Cast for old.mp4
-    let mut en_req = Request::builder()
+    let mut en_req = Request::builder().header(header::HOST, "127.0.0.1:8000")
         .method("POST")
         .uri("/api/stream/normal/enable")
         .header(header::CONTENT_TYPE, "application/json")
@@ -539,12 +539,12 @@ async fn test_rename_revokes_normal_lan_stream_exposure_and_rejects_bad_trim_num
     assert_eq!(app.clone().oneshot(en_req).await.unwrap().status(), StatusCode::OK);
 
     // Confirm remote peer can access old.mp4 before rename
-    let mut before_watch = Request::builder().uri("/api/watch/old.mp4").body(Body::empty()).unwrap();
+    let mut before_watch = Request::builder().header(header::HOST, "192.168.1.10:8000").uri("/api/watch/old.mp4").body(Body::empty()).unwrap();
     before_watch.extensions_mut().insert(remote_ip);
     assert_eq!(app.clone().oneshot(before_watch).await.unwrap().status(), StatusCode::OK);
 
     // Rename old.mp4 -> new.mp4, then place a brand new private file at old.mp4
-    let mut ren_req = Request::builder()
+    let mut ren_req = Request::builder().header(header::HOST, "127.0.0.1:8000")
         .method("POST")
         .uri("/api/media/rename/old.mp4")
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
@@ -556,21 +556,21 @@ async fn test_rename_revokes_normal_lan_stream_exposure_and_rejects_bad_trim_num
     std::fs::write(dir.path().join("uploads").join("old.mp4"), b"NEW_PRIVATE_DATA").unwrap();
 
     // Re-uploaded private file under old name must NOT leak unauthenticated to LAN clients
-    let mut after_upload = Request::builder().uri("/uploads/old.mp4").body(Body::empty()).unwrap();
+    let mut after_upload = Request::builder().header(header::HOST, "192.168.1.10:8000").uri("/uploads/old.mp4").body(Body::empty()).unwrap();
     after_upload.extensions_mut().insert(remote_ip);
     assert_eq!(app.clone().oneshot(after_upload).await.unwrap().status(), StatusCode::FORBIDDEN);
 
-    let mut after_watch = Request::builder().uri("/api/watch/old.mp4").body(Body::empty()).unwrap();
+    let mut after_watch = Request::builder().header(header::HOST, "192.168.1.10:8000").uri("/api/watch/old.mp4").body(Body::empty()).unwrap();
     after_watch.extensions_mut().insert(remote_ip);
     assert_eq!(app.clone().oneshot(after_watch).await.unwrap().status(), StatusCode::FORBIDDEN);
 
     // Renamed destination must remain unshared unless explicitly re-enabled
-    let mut new_watch = Request::builder().uri("/api/watch/new.mp4").body(Body::empty()).unwrap();
+    let mut new_watch = Request::builder().header(header::HOST, "192.168.1.10:8000").uri("/api/watch/new.mp4").body(Body::empty()).unwrap();
     new_watch.extensions_mut().insert(remote_ip);
     assert_eq!(app.clone().oneshot(new_watch).await.unwrap().status(), StatusCode::FORBIDDEN);
 
     // Unparseable trim numeric fields must fail explicitly instead of defaulting to 0..10s
-    let mut bad_trim = Request::builder()
+    let mut bad_trim = Request::builder().header(header::HOST, "127.0.0.1:8000")
         .method("POST")
         .uri("/api/media/trim")
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")

@@ -1,6 +1,10 @@
 """FastMojoApp FastAPI application entrypoint."""
 
+import ipaddress
 import os
+import posixpath
+import socket
+from urllib.parse import unquote, urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -26,23 +30,93 @@ app = FastAPI(title="FastMojoApp", version=APP_VERSION)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
-    allow_origin_regex=(
-        r"^https?://(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|"
-        r"192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+|[\w-]+\.local)(:\d+)?$"
-    ),
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
+_LOOPBACK_CLIENTS = {"127.0.0.1", "::1", "localhost", "testclient", ""}
+_LOOPBACK_ORIGIN_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _normalized_lock_path(request: Request) -> str | None:
+    """Return a canonical URL path, or ``None`` when it contains traversal tricks."""
+    raw = request.scope.get("path") or request.url.path or "/"
+    decoded = unquote(str(raw))
+    if "\x00" in decoded or "\\" in decoded:
+        return None
+    if any(seg == ".." for seg in decoded.split("/")):
+        return None
+    norm = posixpath.normpath("/" + decoded.lstrip("/"))
+    if not norm.startswith("/"):
+        norm = "/" + norm
+    return norm.rstrip("/") or "/"
+
+
+def _host_only(value: str) -> str:
+    host = (value or "").strip().lower()
+    if not host:
+        return ""
+    if host.startswith("["):
+        end = host.find("]")
+        return host[: end + 1] if end != -1 else host
+    if host.count(":") == 1:
+        return host.rsplit(":", 1)[0]
+    return host
+
+
+def _is_trusted_host_header(request: Request) -> bool:
+    raw = _host_only(request.headers.get("host", ""))
+    host = raw.strip("[]")
+    if not host:
+        return False
+    if host in ("localhost", "testclient", "testserver"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return bool(ip.is_loopback or ip.is_private or ip.is_link_local)
+    except ValueError:
+        pass
+    if host.endswith(".local") or host.endswith(".ts.net"):
+        return True
+    machine = socket.gethostname().strip().lower()
+    return bool(machine and host == machine)
+
+
+def _origin_allowed(request: Request, client_host: str) -> bool:
+    origin = (request.headers.get("origin") or "").strip()
+    if not origin:
+        return True
+    if origin.lower() == "null":
+        return False
+    parsed = urlsplit(origin)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return False
+    host = request.headers.get("host", "").strip().lower()
+    if parsed.netloc.lower() == host:
+        return True
+    if client_host in _LOOPBACK_CLIENTS and (parsed.hostname or "").lower() in _LOOPBACK_ORIGIN_HOSTS:
+        return True
+    return False
+
+
 @app.middleware("http")
 async def desktop_lan_stream_guard(request: Request, call_next):
     """Restrict remote Wi-Fi clients to stream/party routes when launched via desktop.py."""
     if os.environ.get("FASTMOJO_DESKTOP_LAN_LOCK") == "1" and not get_settings().get("lan_full_access", False):
+        if not _is_trusted_host_header(request):
+            return JSONResponse({"detail": "Untrusted Host header"}, status_code=403)
+        if (request.headers.get("sec-fetch-site") or "").strip().lower() == "cross-site":
+            return JSONResponse({"detail": "Cross-site requests are not allowed"}, status_code=403)
         client_host = request.client.host if request.client else ""
-        if client_host not in ("127.0.0.1", "::1", "localhost", "testclient", ""):
-            path = request.url.path or "/"
+        if not _origin_allowed(request, client_host):
+            return JSONResponse({"detail": "Cross-origin request rejected"}, status_code=403)
+        if client_host not in _LOOPBACK_CLIENTS:
+            path = _normalized_lock_path(request)
+            if path is None:
+                return JSONResponse({"detail": "Invalid request path"}, status_code=403)
             if path in ("/health", "/api/health"):
                 return JSONResponse({
                     "status": "ok",
@@ -59,12 +133,15 @@ async def desktop_lan_stream_guard(request: Request, call_next):
                 "/api/watch/",
                 "/api/party/",
                 "/api/transfer/",
+                "/api/media/audio-stream/",
                 "/uploads/",
                 "/assets/",
                 "/static/",
                 "/wasm/",
             )
             allowed_exact = ("/sw.js", "/favicon.ico")
+            if path == "/api/party/create":
+                return JSONResponse({"detail": "Host-only party route"}, status_code=403)
             if (
                 path == "/api/transfer/create"
                 or (path.startswith("/api/transfer/") and path.endswith("/stop"))

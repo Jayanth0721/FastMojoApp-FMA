@@ -15,7 +15,8 @@ import httpx
 import markdown as md_lib
 from fastapi import HTTPException
 
-from backend.config import safe_resolve
+from backend.config import safe_filename, safe_resolve
+from backend.services.security import MAX_VAULT_FOLDER_BYTES, MAX_VAULT_IMPORT_BYTES
 from backend.services.storage_db import get_settings, publish_event
 import backend.services.vault as vault_svc
 from backend.services.vault import (
@@ -24,6 +25,11 @@ from backend.services.vault import (
     search_vault_notes,
     write_vault_note,
 )
+
+MAX_ZIP_ENTRIES = 500
+MAX_ZIP_ENTRY_BYTES = 10 * 1024 * 1024
+MAX_ZIP_TOTAL_BYTES = 50 * 1024 * 1024
+MAX_ENEX_NOTES = 1000
 
 _FRONTMATTER_RE = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---\s*(?:\r?\n|$)", re.DOTALL)
 _INLINE_TAG_RE = re.compile(r"(?:^|\s)#([A-Za-z][A-Za-z0-9_-]{1,39})\b")
@@ -231,34 +237,89 @@ def _enml_to_markdown(enml: str) -> str:
     return html_lib.unescape(text).strip()
 
 
+def _sanitize_import_folder(folder: str) -> str:
+    cleaned = (folder or "").replace("\\", "/").strip().strip("/")
+    if not cleaned:
+        return "Imported"
+    parts = [part for part in cleaned.split("/") if part]
+    if not parts or any(part in (".", "..") or part.startswith(".") for part in parts):
+        raise HTTPException(status_code=400, detail="Invalid import folder")
+    return "/".join(parts)
+
+
 def import_vault_bundle(filename: str, raw_bytes: bytes, folder: str = "Imported") -> dict[str, Any]:
     """Import Markdown/Text, Notion ZIP export, or Evernote ENEX XML into VAULT_DIR."""
-    clean_folder = folder.replace("\\", "/").strip().strip("/") or "Imported"
+    if len(raw_bytes) > MAX_VAULT_IMPORT_BYTES:
+        raise HTTPException(status_code=413, detail="Import bundle exceeds 25 MiB limit")
+    if len((folder or "").encode("utf-8")) > MAX_VAULT_FOLDER_BYTES:
+        raise HTTPException(status_code=413, detail="Folder field exceeds 4 KiB limit")
+    clean_folder = _sanitize_import_folder(folder)
     ext = Path(filename or "").suffix.lower()
     imported: list[str] = []
 
     if ext in ALLOWED_NOTE_EXTS:
-        safe_name = Path(filename).name
+        safe_name = safe_filename(Path(filename or "note.md").name)
         text = raw_bytes.decode("utf-8", errors="ignore")
         saved = write_vault_note(f"{clean_folder}/{safe_name}", text)
         imported.append(saved)
     elif ext == ".zip":
-        with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as zf:
-            for info in zf.infolist():
+        try:
+            zf = zipfile.ZipFile(io.BytesIO(raw_bytes), "r")
+        except zipfile.BadZipFile as exc:
+            raise HTTPException(status_code=400, detail="Invalid ZIP archive") from exc
+        with zf:
+            infos = zf.infolist()
+            if len(infos) > MAX_ZIP_ENTRIES:
+                raise HTTPException(status_code=413, detail="ZIP archive has too many entries")
+            total_extracted = 0
+            for info in infos:
                 if info.is_dir():
                     continue
                 inner = info.filename.replace("\\", "/").lstrip("/")
                 if not inner.lower().endswith(ALLOWED_NOTE_EXTS):
                     continue
+                parts = [part for part in inner.split("/") if part]
+                if not parts or any(part in (".", "..") or part.startswith(".") for part in parts):
+                    continue
                 # Strip Notion 32-hex UUIDs from folder/file names
-                cleaned_parts = [_NOTION_UUID_RE.sub("", part).strip() or "note" for part in inner.split("/")]
+                cleaned_parts = [_NOTION_UUID_RE.sub("", part).strip() or "note" for part in parts]
                 rel = "/".join(cleaned_parts)
-                text = zf.read(info.filename).decode("utf-8", errors="ignore")
+                remaining = MAX_ZIP_TOTAL_BYTES - total_extracted
+                per_entry_cap = min(remaining, MAX_ZIP_ENTRY_BYTES)
+                if per_entry_cap <= 0:
+                    raise HTTPException(status_code=413, detail="ZIP extraction exceeds 50 MiB total limit")
+                if info.file_size > per_entry_cap:
+                    msg = (
+                        "ZIP extraction exceeds 50 MiB total limit"
+                        if per_entry_cap < MAX_ZIP_ENTRY_BYTES
+                        else "ZIP entry exceeds 10 MiB limit"
+                    )
+                    raise HTTPException(status_code=413, detail=msg)
+                with zf.open(info) as member:
+                    data = member.read(per_entry_cap + 1)
+                if len(data) > per_entry_cap:
+                    msg = (
+                        "ZIP extraction exceeds 50 MiB total limit"
+                        if per_entry_cap < MAX_ZIP_ENTRY_BYTES
+                        else "ZIP entry exceeds 10 MiB limit"
+                    )
+                    raise HTTPException(status_code=413, detail=msg)
+                total_extracted += len(data)
+                text = data.decode("utf-8", errors="ignore")
                 saved = write_vault_note(f"{clean_folder}/{rel}", text)
                 imported.append(saved)
     elif ext == ".enex":
-        root = ET.fromstring(raw_bytes.decode("utf-8", errors="ignore"))
-        for idx, note_el in enumerate(root.findall(".//note"), start=1):
+        raw_text = raw_bytes.decode("utf-8", errors="ignore")
+        if re.search(r"<!\s*(?:DOCTYPE|ENTITY)", raw_text, flags=re.IGNORECASE):
+            raise HTTPException(status_code=400, detail="DTD and entity declarations are not allowed")
+        try:
+            root = ET.fromstring(raw_text)
+        except ET.ParseError as exc:
+            raise HTTPException(status_code=400, detail="Invalid ENEX XML") from exc
+        notes = root.findall(".//note")
+        if len(notes) > MAX_ENEX_NOTES:
+            raise HTTPException(status_code=413, detail="ENEX export has too many notes")
+        for idx, note_el in enumerate(notes, start=1):
             title_txt = (note_el.findtext("title") or f"Evernote_Note_{idx}").strip()
             content_raw = note_el.findtext("content") or ""
             tags = [t.text.strip() for t in note_el.findall("tag") if t.text and t.text.strip()]

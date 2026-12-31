@@ -2173,6 +2173,9 @@ fn ensure_audio_track_mp4_sync(
     ensure_audio_track_mp4_with_runner(uploads_dir, file_path, audio_track, run_ffmpeg_audio_remux)
 }
 
+/// Maximum size for a single uploaded media file (16 GiB, matching Python).
+pub const MAX_MEDIA_UPLOAD_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+
 /// Streams uploaded multipart media files chunk-by-chunk to disk (`POST /api/media/upload`).
 pub async fn upload_media(
     State(state): State<AppState>,
@@ -2220,9 +2223,16 @@ pub async fn upload_media(
         };
 
         let mut write_failed = false;
+        let mut too_large = false;
+        let mut total_bytes: u64 = 0;
         loop {
             match field.chunk().await {
                 Ok(Some(chunk)) => {
+                    total_bytes = total_bytes.saturating_add(chunk.len() as u64);
+                    if total_bytes > MAX_MEDIA_UPLOAD_BYTES {
+                        too_large = true;
+                        break;
+                    }
                     if out_file.write_all(&chunk).await.is_err() {
                         write_failed = true;
                         break;
@@ -2234,6 +2244,11 @@ pub async fn upload_media(
                     break;
                 }
             }
+        }
+        if too_large {
+            drop(out_file);
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return json_error(StatusCode::PAYLOAD_TOO_LARGE, "Media upload exceeds size limit");
         }
         if write_failed || out_file.flush().await.is_err() {
             drop(out_file);

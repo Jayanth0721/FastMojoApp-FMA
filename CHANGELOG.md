@@ -2,6 +2,13 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.54]
+### Security
+- **LAN lock hardening** - normalized and percent-decoded request path checks, strict Host/Origin/`Sec-Fetch-Site` validation, loopback-only CORS, and host-only party/transfer creation now enforced in both Python and Rust.
+- **Router-level local guards** - settings, storage, backup, updates, projectors, pickers, Vault, Convert, PDF, Media and Trash operations reject remote LAN callers unless LAN full access is enabled.
+- **Bounded uploads and downloads** - media streams are capped (16 GiB) with atomic temp replacement; Convert uploads 250 MiB, PDF uploads 100 MiB and 64 files, Vault imports 25 MiB, and update downloads 512 MiB across Python and Rust.
+- **Safe filesystem and archive handling** - strict filename validation, symlink-safe `safe_resolve`, direct-child Trash operations, collision-safe restores, ZIP entry/total caps, ENEX DTD/entity rejection, and PDF form/item limits.
+
 ## [v0.9.53]
 ### Added
 - **Cleaner Phase 1 - Space Analyzer** - new sidebar **Cleaner** page with folder-size breakdown, largest files, empty folders, a junk-candidate summary (APKs, archives, installers, temp files and screen recordings) and a duplicate finder using size grouping plus partial/full SHA-256 fingerprints.

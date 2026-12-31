@@ -2,9 +2,11 @@
 
 import html
 import mimetypes
+import os
 import re
 import shutil
 import subprocess
+import uuid
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterator
@@ -23,6 +25,7 @@ from backend.config import (
     safe_filename,
     safe_resolve,
 )
+from backend.services.security import MAX_MEDIA_UPLOAD_BYTES, UPLOAD_CHUNK_BYTES
 
 # Register common media MIME types missing on minimal Windows registries
 mimetypes.add_type("video/x-matroska", ".mkv")
@@ -248,15 +251,35 @@ def list_media_files() -> dict[str, list[dict[str, Any]]]:
 
 
 async def save_uploaded_media(files: list[UploadFile]) -> list[dict[str, str]]:
-    """Persist uploaded media files safely into ``UPLOAD_DIR``."""
+    """Stream uploaded media files safely into ``UPLOAD_DIR`` without buffering in memory."""
     results: list[dict[str, str]] = []
     for upload in files:
         if not upload.filename:
             continue
         clean_name = safe_filename(upload.filename)
         dest_path = safe_resolve(UPLOAD_DIR, clean_name)
-        content = await upload.read()
-        dest_path.write_bytes(content)
+        tmp_path = dest_path.parent / f".upload.{os.getpid()}.{uuid.uuid4().hex[:12]}.tmp"
+        total = 0
+        try:
+            with tmp_path.open("wb") as out:
+                while True:
+                    chunk = await upload.read(UPLOAD_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > MAX_MEDIA_UPLOAD_BYTES:
+                        raise HTTPException(
+                            status_code=413,
+                            detail="Media upload exceeds size limit",
+                        )
+                    out.write(chunk)
+            os.replace(tmp_path, dest_path)
+        except Exception:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
         results.append({"filename": clean_name, "url": f"/uploads/{clean_name}"})
     return results
 

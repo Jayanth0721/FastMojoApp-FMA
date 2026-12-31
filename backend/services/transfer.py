@@ -58,8 +58,17 @@ def _new_id(length: int = 8) -> str:
     return "".join(secrets.choice(_ID_ALPHABET) for _ in range(length))
 
 
+def _safe_transfer_basename(raw_name: str) -> str:
+    """Strip any directory segments (``/`` or ``\\``) before strict filename validation."""
+    base = str(raw_name or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+    try:
+        return safe_filename(base)
+    except HTTPException:
+        return "transfer_file.bin"
+
+
 def _unique_upload_path(raw_name: str) -> tuple[str, Path]:
-    clean = safe_filename(raw_name)
+    clean = _safe_transfer_basename(raw_name)
     if not clean or clean in (".", ".."):
         clean = "transfer_file.bin"
     dest = safe_resolve(UPLOAD_DIR, clean)
@@ -109,7 +118,7 @@ def create_transfer_session(
     )
     if attach_files:
         for fname in attach_files[:25]:
-            clean = safe_filename(fname)
+            clean = _safe_transfer_basename(fname)
             try:
                 resolved = safe_resolve(UPLOAD_DIR, clean)
             except Exception:

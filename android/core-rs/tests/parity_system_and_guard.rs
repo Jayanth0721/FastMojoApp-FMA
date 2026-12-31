@@ -39,7 +39,7 @@ async fn test_health_storage_settings_persistence_and_sse_parity() {
         assert_eq!(resp.status(), 200);
         let body: serde_json::Value = resp.json().await.unwrap();
         assert_eq!(body["status"], "ok");
-        assert_eq!(body["version"], "0.9.53");
+        assert_eq!(body["version"], "0.9.54");
         assert_eq!(body["features"], json!(["media", "convert", "vault"]));
         assert!(body["capabilities"]["ffmpeg"].as_bool().unwrap());
         assert!(body["capabilities"]["pdf_editor"].as_bool().unwrap());
@@ -95,9 +95,19 @@ async fn test_health_storage_settings_persistence_and_sse_parity() {
         .unwrap();
     assert_eq!(nul_storage.status(), 400);
 
-    // Benign double-dot filename works while path traversal fails
+    // Benign double-dot filename works while path traversal, control chars, and separators fail
     assert_eq!(safe_filename("report..final.pdf").unwrap(), "report..final.pdf");
     assert_eq!(safe_filename("../secret.pdf"), Err(StatusCode::BAD_REQUEST));
+    assert_eq!(safe_filename("dir/secret.pdf"), Err(StatusCode::BAD_REQUEST));
+    assert_eq!(safe_filename("bad\nname.pdf"), Err(StatusCode::BAD_REQUEST));
+    assert_eq!(safe_filename("bad\u{7f}name.pdf"), Err(StatusCode::BAD_REQUEST));
+    assert_eq!(
+        fastmojo_core::config::safe_resolve(&custom_root, "nested/deep/out.txt")
+            .unwrap()
+            .starts_with(&custom_root),
+        true
+    );
+    assert!(fastmojo_core::config::safe_resolve(&custom_root, "../escape.txt").is_err());
 
     // Settings patch survives fresh AppState reload from config_home despite workspace_root switch
     let patched = client
@@ -192,15 +202,55 @@ async fn test_lan_privacy_guard_fail_closed_and_blocks_remote_workspace() {
         "/api/fs/index/status",
         "/api/fs/list?path=C%3A%5Csecret.zip%3A%3A",
         "/api/fs/archive/extract",
+        "/api/party/create",
+        "/api/party/create/",
+        "/api/party//create",
+        "/api/party/%63reate",
+        "/api/transfer/create",
+        "/api/transfer/create/",
+        "/api/transfer//create",
+        "/api/transfer/abc/stop/",
     ] {
-        let mut req = Request::builder().uri(blocked).body(Body::empty()).unwrap();
+        let mut req = Request::builder()
+            .uri(blocked)
+            .header("host", "192.168.1.10:8000")
+            .body(Body::empty())
+            .unwrap();
         req.extensions_mut().insert(remote_ip);
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN, "expected 403 on {blocked}");
     }
 
-    // Remote health returns sanitized minimal stream-only view
-    let mut hreq = Request::builder().uri("/api/health").body(Body::empty()).unwrap();
+    // Host, Origin, null origin, and cross-site fetch metadata validation.
+    for (host, origin, fetch_site) in [
+        ("evil.example.com", None, None),
+        ("192.168.1.10:8000", Some("http://evil.example.com"), None),
+        ("192.168.1.10:8000", Some("null"), None),
+        ("192.168.1.10:8000", None, Some("cross-site")),
+    ] {
+        let mut builder = Request::builder().uri("/health").header("host", host);
+        if let Some(origin) = origin {
+            builder = builder.header("origin", origin);
+        }
+        if let Some(site) = fetch_site {
+            builder = builder.header("sec-fetch-site", site);
+        }
+        let mut req = builder.body(Body::empty()).unwrap();
+        req.extensions_mut().insert(remote_ip);
+        assert_eq!(
+            app.clone().oneshot(req).await.unwrap().status(),
+            StatusCode::FORBIDDEN,
+            "host={host} origin={origin:?} site={fetch_site:?}"
+        );
+    }
+
+    // Remote health returns sanitized minimal stream-only view (same-origin request accepted).
+    let mut hreq = Request::builder()
+        .uri("/api/health")
+        .header("host", "192.168.1.10:8000")
+        .header("origin", "http://192.168.1.10:8000")
+        .body(Body::empty())
+        .unwrap();
     hreq.extensions_mut().insert(remote_ip);
     let hresp = app.clone().oneshot(hreq).await.unwrap();
     assert_eq!(hresp.status(), StatusCode::OK);
@@ -208,4 +258,32 @@ async fn test_lan_privacy_guard_fail_closed_and_blocks_remote_workspace() {
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["lan_locked"], true);
     assert_eq!(json["features"], json!(["stream"]));
+
+    // Loopback clients may use loopback origins and still enforce Host/Origin validation.
+    let loopback_ip = ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 56000)));
+    let mut local_ok = Request::builder()
+        .uri("/api/health")
+        .header("host", "127.0.0.1:8000")
+        .header("origin", "http://127.0.0.1:8000")
+        .body(Body::empty())
+        .unwrap();
+    local_ok.extensions_mut().insert(loopback_ip);
+    assert_eq!(app.clone().oneshot(local_ok).await.unwrap().status(), StatusCode::OK);
+
+    let mut local_bad_origin = Request::builder()
+        .uri("/api/health")
+        .header("host", "127.0.0.1:8000")
+        .header("origin", "http://evil.example.com")
+        .body(Body::empty())
+        .unwrap();
+    local_bad_origin.extensions_mut().insert(loopback_ip);
+    assert_eq!(app.clone().oneshot(local_bad_origin).await.unwrap().status(), StatusCode::FORBIDDEN);
+
+    let mut local_bad_host = Request::builder()
+        .uri("/api/health")
+        .header("host", "evil.example.com")
+        .body(Body::empty())
+        .unwrap();
+    local_bad_host.extensions_mut().insert(loopback_ip);
+    assert_eq!(app.clone().oneshot(local_bad_host).await.unwrap().status(), StatusCode::FORBIDDEN);
 }

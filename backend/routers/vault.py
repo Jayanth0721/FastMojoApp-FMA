@@ -1,8 +1,14 @@
 """Knowledge Vault API endpoints."""
 
-from fastapi import APIRouter, Body, File, Form, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 
+from backend.routers.fs_manager import _require_local
+from backend.services.security import (
+    MAX_VAULT_FOLDER_BYTES,
+    MAX_VAULT_IMPORT_BYTES,
+    read_upload_bounded,
+)
 from backend.services.vault import (
     create_vault_item,
     delete_vault_item,
@@ -26,7 +32,12 @@ from backend.services.vault_extras import (
     open_or_create_daily_note,
 )
 
-router = APIRouter()
+
+def _require_local_dep(request: Request) -> None:
+    _require_local(request)
+
+
+router = APIRouter(dependencies=[Depends(_require_local_dep)])
 
 
 @router.get("/api/vault/list")
@@ -135,7 +146,9 @@ def vault_export(path: str, format: str = "html") -> Response:
 
 @router.post("/api/vault/import")
 async def vault_import(file: UploadFile = File(...), folder: str = Form("Imported")) -> dict:
-    raw = await file.read()
+    if len((folder or "").encode("utf-8")) > MAX_VAULT_FOLDER_BYTES:
+        raise HTTPException(status_code=413, detail="Folder field exceeds 4 KiB limit")
+    raw = await read_upload_bounded(file, MAX_VAULT_IMPORT_BYTES, "Import bundle")
     return {"success": True, **import_vault_bundle(file.filename or "note.md", raw, folder=folder)}
 
 

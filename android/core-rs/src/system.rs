@@ -239,12 +239,13 @@ pub struct HealthResponse {
     pub storage: StorageConfig,
 }
 
-pub const APP_VERSION: &str = "0.9.53";
+pub const APP_VERSION: &str = "0.9.54";
 const GITHUB_LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/Jayanth0721/FastMojoApp-FMA/releases/latest";
 const GITHUB_LATEST_RELEASE_PAGE: &str =
     "https://github.com/Jayanth0721/FastMojoApp-FMA/releases/latest";
 const UPDATE_CHECK_MAX_BYTES: usize = 512 * 1024;
+const MAX_UPDATE_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
 
 pub(crate) fn parse_version_tuple(raw: &str) -> Vec<u64> {
     let cleaned = raw
@@ -599,11 +600,16 @@ pub async fn start_update_download(Json(req): Json<UpdateDownloadRequest>) -> Js
         loop {
             match resp.chunk().await {
                 Ok(Some(chunk)) => {
+                    downloaded = downloaded.saturating_add(chunk.len() as u64);
+                    if downloaded > MAX_UPDATE_DOWNLOAD_BYTES {
+                        drop(out);
+                        set_err("Update download exceeds size limit".to_string());
+                        return;
+                    }
                     if out.write_all(&chunk).is_err() {
                         set_err("Disk write error during download".to_string());
                         return;
                     }
-                    downloaded += chunk.len() as u64;
                     let pct = if total > 0 {
                         ((downloaded as f64 / total as f64) * 1000.0).round() / 10.0
                     } else {

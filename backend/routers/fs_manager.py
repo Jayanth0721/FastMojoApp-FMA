@@ -177,6 +177,26 @@ class TrashRestoreRequest(BaseModel):
     stored: str
 
 
+def _trash_direct_child(trash_dir: Path, raw: str) -> Path | None:
+    """Return the direct child path in ``trash_dir`` without following a final symlink."""
+    raw_path = Path(raw)
+    if not raw_path.is_absolute():
+        return None
+    name = raw_path.name
+    if not name or name in (".", ".."):
+        return None
+    try:
+        parent = raw_path.parent.resolve()
+    except (OSError, RuntimeError):
+        return None
+    if parent != trash_dir:
+        return None
+    candidate = trash_dir / name
+    if candidate.exists() or candidate.is_symlink():
+        return candidate
+    return None
+
+
 @router.post("/api/fs/trash/restore")
 def fs_trash_restore(request: Request, payload: TrashRestoreRequest) -> dict[str, Any]:
     _require_local(request)
@@ -184,16 +204,30 @@ def fs_trash_restore(request: Request, payload: TrashRestoreRequest) -> dict[str
     if not stored_raw:
         raise HTTPException(status_code=400, detail="Missing stored path")
     trash_dir = fs_manager._internal_trash_dir().resolve()
-    stored = Path(stored_raw).resolve()
-    if not stored.exists() or trash_dir not in stored.parents:
+    stored = _trash_direct_child(trash_dir, stored_raw)
+    if stored is None:
         raise HTTPException(status_code=404, detail="Trash item not found")
-    name = stored.name.split("__", 1)[1] if "__" in stored.name else stored.name
-    dest = Path.home() / "Downloads" / name
-    if dest.exists():
-        dest = Path.home() / "Downloads" / f"restored_{name}"
+    raw_name = stored.name.split("__", 1)[1] if "__" in stored.name else stored.name
+    from backend.config import safe_filename
+
+    try:
+        name = safe_filename(raw_name)
+    except HTTPException:
+        name = "restored_item"
+    downloads = Path.home() / "Downloads"
+    dest = downloads / name
+    if dest.exists() or dest.is_symlink():
+        dest = downloads / f"restored_{name}"
+        idx = 2
+        while dest.exists() or dest.is_symlink():
+            dest = downloads / f"restored_{idx}_{name}"
+            idx += 1
     dest.parent.mkdir(parents=True, exist_ok=True)
     import shutil
-    shutil.move(str(stored), str(dest))
+    try:
+        shutil.move(str(stored), str(dest))
+    except OSError as exc:
+        raise HTTPException(status_code=409, detail=f"Restore failed: {exc}") from exc
     return {"ok": True, "restored_to": str(dest)}
 
 
@@ -207,11 +241,11 @@ def fs_trash_delete(request: Request, payload: dict[str, Any]) -> dict[str, Any]
     for raw in raw_items:
         if not isinstance(raw, str) or not raw.strip():
             continue
-        p = Path(raw.strip()).resolve()
-        if not p.exists() or trash_dir not in p.parents:
+        p = _trash_direct_child(trash_dir, raw.strip())
+        if p is None:
             continue
         try:
-            if p.is_dir():
+            if p.is_dir() and not p.is_symlink():
                 shutil.rmtree(p)
             else:
                 p.unlink()
@@ -230,7 +264,7 @@ def fs_trash_empty(request: Request) -> dict[str, Any]:
     if trash_dir.exists():
         for p in list(trash_dir.iterdir()):
             try:
-                if p.is_dir():
+                if p.is_dir() and not p.is_symlink():
                     shutil.rmtree(p)
                 else:
                     p.unlink()

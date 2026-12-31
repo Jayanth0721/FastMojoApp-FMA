@@ -80,13 +80,19 @@ pub fn validate_entry_name(raw: &str) -> Result<String, StatusCode> {
     if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\') {
         return Err(StatusCode::BAD_REQUEST);
     }
+    if name
+        .chars()
+        .any(|ch| (ch as u32) < 32 || ch as u32 == 127)
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     if cfg!(windows) {
         if name.ends_with('.') || name.ends_with(' ') {
             return Err(StatusCode::BAD_REQUEST);
         }
         if name
             .chars()
-            .any(|ch| matches!(ch, '<' | '>' | ':' | '"' | '|' | '?' | '*') || (ch as u32) < 32)
+            .any(|ch| matches!(ch, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
         {
             return Err(StatusCode::BAD_REQUEST);
         }
@@ -1835,12 +1841,16 @@ fn list_trash_sync(state: &AppState) -> Result<Value, (StatusCode, String)> {
 fn restore_trash_one_sync(state: &AppState, stored_raw: &str) -> Result<Value, (StatusCode, String)> {
     let dir = trash_dir(state)?;
     let stored = PathBuf::from(stored_raw);
-    if !stored.exists() {
+    if fs::symlink_metadata(&stored).is_err() {
         return Err((StatusCode::NOT_FOUND, "Trash item not found".to_string()));
     }
     let canon_dir = fs::canonicalize(&dir).unwrap_or(dir);
-    let canon_item = fs::canonicalize(&stored).unwrap_or_else(|_| stored.clone());
-    if !canon_item.starts_with(&canon_dir) {
+    let stored_parent = stored
+        .parent()
+        .and_then(|p| fs::canonicalize(p).ok());
+    if stored_parent.as_deref() != Some(canon_dir.as_path())
+        || stored.file_name().is_none()
+    {
         return Err((StatusCode::FORBIDDEN, "Invalid trash path".to_string()));
     }
     let mut orig_path: Option<String> = None;
@@ -1865,12 +1875,23 @@ fn restore_trash_one_sync(state: &AppState, stored_raw: &str) -> Result<Value, (
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        let clean_name = raw_name
+        let candidate_name = raw_name
             .split_once("__")
             .map(|(_, r)| r.to_string())
             .unwrap_or(raw_name);
+        let clean_name = crate::config::safe_filename(&candidate_name)
+            .unwrap_or_else(|_| "restored_item".to_string());
         let fallback_dir = home_dir().unwrap_or_else(|| PathBuf::from("/storage/emulated/0"));
-        fallback_dir.join(clean_name)
+        let mut dest = fallback_dir.join(&clean_name);
+        if dest.exists() || fs::symlink_metadata(&dest).is_ok() {
+            dest = fallback_dir.join(format!("restored_{clean_name}"));
+            let mut idx = 2usize;
+            while dest.exists() || fs::symlink_metadata(&dest).is_ok() {
+                dest = fallback_dir.join(format!("restored_{idx}_{clean_name}"));
+                idx += 1;
+            }
+        }
+        dest
     };
     let ti = TrashItem {
         path: target.to_string_lossy().to_string(),
@@ -1903,19 +1924,22 @@ fn delete_trash_items_sync(state: &AppState, payload: &Value) -> Result<Value, (
     let mut removed_paths: Vec<String> = Vec::new();
     for raw in items {
         let p = PathBuf::from(&raw);
-        let Ok(canon_p) = p.canonicalize() else { continue };
-        // Strictly restrict deletions to direct descendants inside the app Trash directory.
-        if !canon_p.starts_with(&canon_dir) || canon_p == canon_dir {
+        if p.file_name().is_none() {
             continue;
         }
-        let res = if canon_p.is_dir() {
-            fs::remove_dir_all(&canon_p)
-        } else {
-            fs::remove_file(&canon_p)
+        // Strictly restrict deletions to direct children of the app Trash directory.
+        let Some(parent) = p.parent() else {
+            continue;
         };
-        if res.is_ok() {
+        let Ok(parent_canon) = fs::canonicalize(parent) else {
+            continue;
+        };
+        if parent_canon != canon_dir || fs::symlink_metadata(&p).is_err() {
+            continue;
+        }
+        if remove_any(&p).is_ok() {
             removed += 1;
-            removed_paths.push(canon_p.to_string_lossy().to_string());
+            removed_paths.push(p.to_string_lossy().to_string());
         }
     }
     crate::media::notify_local_media_scanner(state, &removed_paths);
@@ -1929,12 +1953,7 @@ fn empty_trash_sync(state: &AppState) -> Result<Value, (StatusCode, String)> {
     if let Ok(rd) = fs::read_dir(&dir) {
         for ent in rd.flatten() {
             let p = ent.path();
-            let res = if p.is_dir() {
-                fs::remove_dir_all(&p)
-            } else {
-                fs::remove_file(&p)
-            };
-            if res.is_ok() {
+            if remove_any(&p).is_ok() {
                 removed += 1;
                 removed_paths.push(p.to_string_lossy().to_string());
             }

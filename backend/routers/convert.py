@@ -1,9 +1,10 @@
 """Document conversion API endpoints."""
 
 from typing import Optional
-from fastapi import APIRouter, File, Form, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse
 
+from backend.routers.fs_manager import _require_local
 from backend.services.converter import (
     SUPPORTED_FORMATS,
     convert_uploaded_document,
@@ -14,8 +15,14 @@ from backend.services.converter import (
     list_converted_files,
 )
 from backend.services.jobs import cancel_job, get_job_status, submit_convert_job
+from backend.services.security import MAX_CONVERT_BYTES, read_upload_bounded
 
-router = APIRouter()
+
+def _require_local_dep(request: Request) -> None:
+    _require_local(request)
+
+
+router = APIRouter(dependencies=[Depends(_require_local_dep)])
 
 
 @router.post("/api/convert")
@@ -28,7 +35,7 @@ async def convert_file(
 ) -> dict:
     if not file.filename:
         return {"success": False, "error": "No file uploaded."}
-    content = await file.read()
+    content = await read_upload_bounded(file, MAX_CONVERT_BYTES, "Conversion upload")
     return convert_uploaded_document(
         file.filename,
         content,
@@ -83,7 +90,7 @@ async def create_convert_job(
 ) -> dict:
     if not file.filename:
         return {"success": False, "error": "No file uploaded."}
-    content = await file.read()
+    content = await read_upload_bounded(file, MAX_CONVERT_BYTES, "Conversion upload")
     return submit_convert_job(
         file.filename,
         content,
