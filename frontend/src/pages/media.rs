@@ -6216,16 +6216,13 @@ fn MediaPlayerModal(
                             if (!dragMode) return;
                             if (ev && ev.cancelable) ev.preventDefault();
                             if (dragMode === 'seek') {
-                                let v = document.querySelector('.player-video');
-                                if (!v) return;
-                                let deltaSec = (dx / Math.max(180, stageRect.width)) * 90;
-                                let maxT = startDur > 0 ? startDur : startTime + 90;
-                                let nextT = Math.max(0, Math.min(maxT, startTime + deltaSec));
-                                pendingSeekTime = nextT;
-                                self.syncScrubberUi(nextT, startDur);
-                                let dRounded = Math.round(nextT - startTime);
-                                let sign = dRounded >= 0 ? '+' : '-';
-                                self.showGestureHud(sign + fmtSeek(Math.abs(dRounded)) + ' (' + fmtSeek(nextT) + ')');
+                                if (dx < -45) {
+                                    let nxt = document.getElementById('theatre-next-btn');
+                                    self.showGestureHud(nxt ? 'Next video »' : 'Last video');
+                                } else if (dx > 45) {
+                                    let prv = document.getElementById('theatre-prev-btn');
+                                    self.showGestureHud(prv ? '« Previous video' : 'First video');
+                                }
                             } else if (dragMode === 'volume') {
                                 let deltaRatio = -dy / Math.max(120, stageRect.height);
                                 let nextVol = Math.max(0, Math.min(200, Math.round(startVol + deltaRatio * 200)));
@@ -6250,11 +6247,14 @@ fn MediaPlayerModal(
                             pendingSeekTime = null;
                             stageRect = null;
                             if (wasDrag) {
-                                if (wasMode === 'seek' && seekCommit !== null) {
-                                    let vSeek = document.querySelector('.player-video');
-                                    if (vSeek) {
-                                        try { vSeek.currentTime = seekCommit; } catch (_) {}
-                                        self.syncScrubberUi(seekCommit, vSeek.duration || startDur);
+                                if (wasMode === 'seek') {
+                                    let dxFinal = x - startX;
+                                    if (dxFinal < -45) {
+                                        let nxt = document.getElementById('theatre-next-btn');
+                                        if (nxt) nxt.click();
+                                    } else if (dxFinal > 45) {
+                                        let prv = document.getElementById('theatre-prev-btn');
+                                        if (prv) prv.click();
                                     }
                                 }
                                 return;
@@ -7726,6 +7726,7 @@ fn MediaPlayerModal(
                                 div { class: "mx-transport-center",
                                     if let Some(prev) = prev_name.clone() {
                                         button {
+                                            id: "theatre-prev-btn",
                                             class: "mx-icon-btn",
                                             r#type: "button",
                                             title: "Previous in Playlist",
@@ -7763,6 +7764,7 @@ fn MediaPlayerModal(
                                     }
                                     if let Some(next) = next_name.clone() {
                                         button {
+                                            id: "theatre-next-btn",
                                             class: "mx-icon-btn",
                                             r#type: "button",
                                             title: "Next in Playlist",

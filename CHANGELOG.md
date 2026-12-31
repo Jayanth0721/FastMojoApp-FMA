@@ -2,6 +2,10 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.63]
+### Fixed
+- **Video Player swipe left/right switches videos** — Swiping left now plays the **next** video (stops at `"Last video"`), and swiping right plays the **previous** video (stops at `"First video"`), matching Photo Viewer behavior. Single taps left/right still jump `« 10s` / `10s »` and vertical drags control brightness/volume.
+
 ## [v0.9.62]
 ### Added
 - **DOCX/PPTX/TXT page-1 thumbnails** (Low Impact roadmap):
