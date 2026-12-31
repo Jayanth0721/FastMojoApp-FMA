@@ -2,6 +2,15 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.60]
+### Added
+- **Performance Phase 2 — Windows deep tools** (read-only, no admin/UAC):
+  - `GET /api/performance/ports` — listening TCP/UDP ports with address, PID, process name and exe path (`GetExtendedTcpTable` / `GetExtendedUdpTable`).
+  - `GET /api/performance/locks?path=` — processes holding a file via Windows Restart Manager, with an honest "no locks found" state.
+  - `GET /api/performance/startup` — registry Run/RunOnce and Startup-folder entries grouped by user/system with best-effort enabled/disabled status.
+- **Performance page UI**: `Overview | Ports | File Locks | Startup` tabs. Ports/startup load on demand with refresh and filter; File Locks has a path input. Non-Windows shows an honest Windows-only notice.
+- Python + Rust implementations, local-only/LAN-lock guarded, bounded rows and timeouts, Python + Rust tests.
+
 ## [v0.9.59]
 ### Fixed
 - **True full-screen Photo Viewer** — Collapsed hidden top/bottom/filmstrip chrome (`display: none`) in immersive mode and expanded `.gv-stage` to full `100vw × 100dvh` so tapped photos fill the entire screen instead of 3/4.
