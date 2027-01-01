@@ -1,5 +1,6 @@
 //! Pure helper functions extracted from `files.rs` (Slice 3 modularization).
 
+use dioxus::html::FileData;
 use dioxus::prelude::*;
 
 use crate::api::types::{FsBatchRenameRequest, FsJob, FsRoot, FsShelfTransferResponse};

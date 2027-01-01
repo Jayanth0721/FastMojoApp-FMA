@@ -4587,6 +4587,3 @@ pub fn Files() -> Element {
         }
     }
 }
-
-// Keep unused imports referenced if features are trimmed later.
-#[allow(dead_code)]
