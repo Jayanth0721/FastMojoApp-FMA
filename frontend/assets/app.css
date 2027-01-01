@@ -19875,50 +19875,79 @@ video.player-video::-webkit-media-text-track-container {
 
 /* Animated pinned yellow sticky notes for Future Work roadmap */
 .roadmap-sticky-board {
+    position: relative;
     display: flex;
     flex-wrap: wrap;
-    gap: 28px;
-    padding: 22px 10px 18px;
+    justify-content: center;
+    gap: 34px;
+    padding: 36px 14px 30px;
     align-items: flex-start;
 }
 
 .sticky-note {
     position: relative;
     width: 100%;
-    max-width: 288px;
-    min-height: 268px;
-    padding: 40px 24px 22px;
+    max-width: 438px;
+    min-height: 238px;
+    padding: 46px 36px 26px;
     display: flex;
     flex-direction: column;
     background:
+        linear-gradient(180deg, rgba(255, 255, 255, 0.52) 0px, rgba(255, 255, 255, 0.14) 30px, rgba(255, 255, 255, 0) 64px),
         repeating-linear-gradient(
             to bottom,
             transparent 0px,
-            transparent 27px,
-            rgba(180, 142, 20, 0.12) 27px,
-            rgba(180, 142, 20, 0.12) 28px
+            transparent 31px,
+            rgba(158, 112, 14, 0.09) 31px,
+            rgba(158, 112, 14, 0.09) 32px
         ),
-        linear-gradient(178deg, rgba(217, 179, 26, 0.16) 0%, transparent 18%),
-        linear-gradient(166deg, #fff89a 0%, #fced6f 48%, #f2de50 100%);
-    color: #292524;
-    border-radius: 2px 2px 18px 2px;
+        radial-gradient(120% 85% at 12% 0%, rgba(255, 255, 255, 0.55) 0%, rgba(255, 255, 255, 0) 54%),
+        linear-gradient(158deg, #fff9bd 0%, #fdf08c 38%, #f8e568 70%, #eed64f 100%);
+    color: #2a2208;
+    border: 1px solid rgba(163, 121, 18, 0.2);
+    border-radius: 4px 4px 22px 4px;
     box-shadow:
-        -4px 10px 14px -8px rgba(15, 23, 42, 0.18),
-        10px 16px 28px -12px rgba(15, 23, 42, 0.24),
-        inset 0 1px 0 rgba(255, 255, 255, 0.65);
-    transform-origin: 50% 14px;
-    transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 240ms ease;
+        inset 0 1px 0 rgba(255, 255, 255, 0.85),
+        inset 0 -26px 34px -30px rgba(146, 98, 10, 0.45),
+        inset 16px 0 24px -24px rgba(146, 98, 10, 0.22),
+        5px 5px 0 -1px #f2dd5f,
+        10px 10px 0 -2px #e4c941,
+        -7px 14px 20px -14px rgba(15, 23, 42, 0.24),
+        12px 26px 38px -18px rgba(15, 23, 42, 0.32);
+    transform-origin: 50% 16px;
+    transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 260ms ease;
     cursor: default;
+}
+
+.sticky-note::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    border-radius: inherit;
+    background:
+        radial-gradient(90% 65% at 100% 0%, rgba(255, 255, 255, 0.32), rgba(255, 255, 255, 0) 62%),
+        radial-gradient(95% 70% at 0% 100%, rgba(146, 98, 10, 0.1), rgba(146, 98, 10, 0) 68%);
+    pointer-events: none;
 }
 
 .sticky-curl {
     position: absolute;
     right: 0;
     bottom: 0;
-    width: 26px;
-    height: 26px;
-    background: linear-gradient(315deg, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0.25) 45%, rgba(202, 160, 18, 0.35) 48%, rgba(242, 222, 80, 0) 100%);
-    border-bottom-right-radius: 18px;
+    z-index: 2;
+    width: 38px;
+    height: 38px;
+    background:
+        linear-gradient(
+            315deg,
+            rgba(255, 255, 255, 0.94) 0%,
+            rgba(255, 250, 190, 0.88) 36%,
+            rgba(201, 158, 22, 0.34) 52%,
+            rgba(242, 222, 80, 0) 74%
+        );
+    border-bottom-right-radius: 22px;
+    filter: drop-shadow(-2px -2px 3px rgba(120, 82, 8, 0.16));
     pointer-events: none;
 }
 
@@ -19934,11 +19963,14 @@ video.player-video::-webkit-media-text-track-container {
 
 .sticky-note:hover {
     animation-play-state: paused;
-    transform: rotate(0deg) translateY(-5px) scale(1.025);
+    transform: rotate(0deg) translateY(-6px) scale(1.02);
     box-shadow:
-        -4px 14px 18px -8px rgba(15, 23, 42, 0.2),
-        14px 24px 36px -12px rgba(15, 23, 42, 0.28),
-        inset 0 1px 0 rgba(255, 255, 255, 0.75);
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        inset 0 -26px 34px -30px rgba(146, 98, 10, 0.4),
+        5px 5px 0 -1px #f2dd5f,
+        10px 10px 0 -2px #e4c941,
+        -7px 18px 24px -14px rgba(15, 23, 42, 0.26),
+        16px 34px 50px -18px rgba(15, 23, 42, 0.36);
 }
 
 @keyframes sticky-sway-left {
@@ -19955,56 +19987,65 @@ video.player-video::-webkit-media-text-track-container {
     position: absolute;
     top: -15px;
     left: 50%;
+    z-index: 3;
     transform: translateX(-50%);
     pointer-events: none;
     filter: drop-shadow(0 4px 4px rgba(0, 0, 0, 0.24));
 }
 
 .sticky-note-body {
+    position: relative;
+    z-index: 2;
     flex: 1;
     display: flex;
     flex-direction: column;
-    gap: 11px;
+    gap: 13px;
 }
 
 .sticky-note-tag {
     display: inline-flex;
     align-self: flex-start;
-    padding: 3px 9px;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 11px;
     border-radius: 999px;
-    background: rgba(180, 83, 9, 0.12);
+    background: linear-gradient(180deg, rgba(255, 252, 224, 0.82), rgba(246, 214, 92, 0.42));
+    border: 1px solid rgba(146, 64, 14, 0.18);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
     color: #78350f;
-    font-size: 0.68rem;
+    font-size: 0.66rem;
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     text-transform: uppercase;
 }
 
 .sticky-note-title {
-    font-size: 1.16rem;
+    font-size: 1.3rem;
     font-weight: 800;
-    line-height: 1.24;
-    color: #1c1917;
-    letter-spacing: -0.02em;
+    line-height: 1.22;
+    color: #241c05;
+    letter-spacing: -0.022em;
 }
 
 .sticky-note-text {
     margin: 0;
-    font-size: 0.92rem;
-    line-height: 1.56;
-    color: #44403c;
+    font-size: 0.95rem;
+    line-height: 1.62;
+    color: #54430f;
 }
 
 .sticky-note-footer {
     margin-top: auto;
-    padding-top: 12px;
+    padding-top: 13px;
     display: inline-flex;
     align-items: center;
-    gap: 7px;
-    font-size: 0.76rem;
-    font-weight: 700;
-    color: #78350f;
-    border-top: 1px dashed rgba(146, 64, 14, 0.22);
+    gap: 8px;
+    font-size: 0.72rem;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: #7c3a0c;
+    border-top: 1px dashed rgba(146, 64, 14, 0.26);
 }
 
 .sticky-note-dot {
@@ -20013,6 +20054,24 @@ video.player-video::-webkit-media-text-track-container {
     border-radius: 50%;
     background: #d97706;
     box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.18);
+}
+
+@media (max-width: 640px) {
+    .roadmap-sticky-board {
+        gap: 26px;
+        padding: 30px 8px 22px;
+    }
+    .sticky-note {
+        max-width: 100%;
+        min-height: 216px;
+        padding: 42px 24px 22px;
+    }
+    .sticky-note-title {
+        font-size: 1.18rem;
+    }
+    .sticky-note-text {
+        font-size: 0.9rem;
+    }
 }
 
 /* Blueprint isometric Quick Action icons */

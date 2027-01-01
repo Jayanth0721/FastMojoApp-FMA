@@ -2,6 +2,11 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.65]
+### Changed
+- **Future Work sticky note redesign** (Roadmap): centered, larger yellow note with layered paper edges, butter-yellow gradient with ruled lines, glossy folded corner, richer typography, and a soft hover lift, while keeping the red pushpin and gentle sway animation.
+- Rebuilt Dioxus web bundle and bumped release version to `v0.9.65` (`versionCode 32519`).
+
 ## [v0.9.64]
 ### Added
 - **Quick Share Drop-Zone** (File Manager): select files and tap **Quick Share**, use the header **Quick Share** file picker, or drag/drop files anywhere in File Manager to generate an instant LAN QR/PIN download card.

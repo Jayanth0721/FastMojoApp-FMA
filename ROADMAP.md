@@ -1,6 +1,6 @@
 # FastMojoApp (FMA) — Product, Engineering & Growth Roadmap
 
-> **Current release line:** `v0.9.64` (`versionCode 32518`) — stay on `v0.9.x` until **Dioxus**, **FastAPI**, and the **latest LTS JDK** align cleanly for `v1.0.0`.
+> **Current release line:** `v0.9.65` (`versionCode 32519`) - stay on `v0.9.x` until **Dioxus**, **FastAPI**, and the **latest LTS JDK** align cleanly for `v1.0.0`.
 
 ## North Star Pitch
 **"Your offline files, media, and PDF studio — one app, zero cloud, zero ads."**
