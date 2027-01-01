@@ -3,6 +3,7 @@ mod cleaner;
 mod convert;
 mod converted;
 mod files;
+mod files_helpers;
 mod home;
 mod media;
 mod media_helpers;

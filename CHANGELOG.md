@@ -2,6 +2,10 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.71]
+### Changed
+- **Modular File Manager helpers (Slice 3)** — Extracted pure helper functions (`active_indices`, `active_pane_selection`, `upsert_job`, `submit_job`, `run_batch_preview`, `root_item`, `doc_badge_*`, `format_doc_*`, `civil_from_days`) verbatim into `frontend/src/pages/files_helpers.rs` (306 lines). Zero behavior change.
+
 ## [v0.9.70]
 ### Changed
 - **Modular media architecture (Slice 2)** — Extracted `MediaPlayerModal`, `EqBandSlider`, and player helpers verbatim into `frontend/src/pages/media_player.rs` (5,236 lines), cutting `frontend/src/pages/media.rs` nearly in half (10,954 → 5,738 lines). Zero behavior change.
