@@ -977,6 +977,12 @@ fn apply_op(state: &AppState, op: &mut JournalOp, reverse: bool) -> Result<(), (
                     move_path(src, dst).map_err(|e| (StatusCode::CONFLICT, format!("Redo failed: {e}")))?;
                 }
             }
+            // Notify Android media scanner of moved/copied/renamed paths so Gallery
+            // drops stale thumbnails and picks up new locations.
+            let changed: Vec<String> = op.pairs.iter().flat_map(|(a, b)| [a.clone(), b.clone()]).collect();
+            if !changed.is_empty() {
+                crate::media::notify_local_media_scanner(state, &changed);
+            }
         }
         "archive" => {
             let archive = Path::new(&op.archive);
@@ -1083,6 +1089,7 @@ pub fn undo_last_sync(state: &AppState) -> Result<Value, (StatusCode, String)> {
         guard.redo.push(op);
     }
     crate::fs_index::notify_paths_changed(&changed);
+    crate::media::notify_local_media_scanner(state, &changed);
     Ok(with_journal(json!({ "success": true, "action": action, "label": label })))
 }
 
@@ -1106,6 +1113,7 @@ pub fn redo_last_sync(state: &AppState) -> Result<Value, (StatusCode, String)> {
         guard.undo.push(op);
     }
     crate::fs_index::notify_paths_changed(&changed);
+    crate::media::notify_local_media_scanner(state, &changed);
     Ok(with_journal(json!({ "success": true, "action": action, "label": label })))
 }
 

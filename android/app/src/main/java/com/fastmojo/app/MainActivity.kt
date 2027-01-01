@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -47,6 +48,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import androidx.webkit.WebViewCompat
@@ -97,6 +99,20 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var exoPlayerView: PlayerView
     private var exoPlayer: ExoPlayer? = null
+
+    // ---- Native ExoPlayer gesture state ----
+    private var exoGestureStartX = 0f
+    private var exoGestureStartY = 0f
+    private var exoGestureStartTime = 0L
+    private var exoIsDragging = false
+    private var exoDragMode: String? = null // "seek" | "volume" | "brightness"
+    private var exoGestureStartVolume = 1.0f
+    private var exoGestureStartBrightness = -1f
+    private var exoLastTapTime = 0L
+    private var exoLastTapX = 0f
+    private var exoLastTapY = 0f
+    private var exoAspectRatioIndex = 0
+
     private lateinit var splashOverlay: FrameLayout
     private lateinit var blobTransferManager: ShareCastBridge.BlobTransferManager
 
@@ -1367,7 +1383,9 @@ class MainActivity : AppCompatActivity() {
     private fun openExoPlayer(url: String, positionMs: Long, audioTrack: Int = -1) {
         if (isDestroyed || isFinishing) return
         pendingAudioTrack = audioTrack
-        val player = exoPlayer ?: ExoPlayer.Builder(this).build().also { p ->
+        val player = exoPlayer ?: ExoPlayer.Builder(this)
+            .setRenderersFactory(DefaultRenderersFactory(this))
+            .build().also { p ->
             p.addListener(object : Player.Listener {
                 override fun onTracksChanged(tracks: Tracks) {
                     val wanted = pendingAudioTrack
@@ -1390,6 +1408,7 @@ class MainActivity : AppCompatActivity() {
         }
         exoPlayerView.visibility = View.VISIBLE
         requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR
+        setupExoPlayerGestures(player)
         player.setMediaItem(MediaItem.fromUri(url))
         if (positionMs > 0L) {
             player.seekTo(positionMs)
@@ -1423,7 +1442,150 @@ class MainActivity : AppCompatActivity() {
                 exoPlayerView.visibility = View.GONE
                 requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             }
+            "aspect_ratio" -> cycleExoPlayerAspectRatio()
+            "volume" -> player.volume = (value / 100.0).coerceIn(0.0, 1.0).toFloat()
+            "brightness" -> {
+                val lp = window.attributes
+                lp.screenBrightness = (value / 100.0).coerceIn(0.0, 1.0).toFloat()
+                window.attributes = lp
+            }
         }
+    }
+
+    /** Wire native touch gestures onto the ExoPlayer PlayerView so swipe gestures work
+     *  when the hardware player is active (horizontal: seek, vertical: volume/brightness,
+     *  double-tap: play/pause). */
+    private fun setupExoPlayerGestures(player: ExoPlayer) {
+        exoPlayerView.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    exoGestureStartX = event.x
+                    exoGestureStartY = event.y
+                    exoGestureStartTime = event.eventTime
+                    exoIsDragging = false
+                    exoDragMode = null
+                    val now = System.currentTimeMillis()
+                    if (now - exoLastTapTime < 300L &&
+                        abs(event.x - exoLastTapX) < 100f &&
+                        abs(event.y - exoLastTapY) < 100f) {
+                        // Double-tap -> play/pause
+                        player.playWhenReady = !player.playWhenReady
+                        exoShowGestureHud(if (player.playWhenReady) "Playing" else "Paused")
+                        exoLastTapTime = 0
+                        return@setOnTouchListener true
+                    }
+                    exoLastTapTime = now
+                    exoLastTapX = event.x
+                    exoLastTapY = event.y
+                    false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!exoIsDragging) {
+                        val dx = abs(event.x - exoGestureStartX)
+                        val dy = abs(event.y - exoGestureStartY)
+                        if (dx > 30f || dy > 30f) {
+                            exoIsDragging = true
+                            if (dx > dy) {
+                                exoDragMode = "seek"
+                            } else {
+                                exoDragMode = if (event.rawX < resources.displayMetrics.widthPixels.toFloat() / 2f) "brightness" else "volume"
+                            }
+                            exoGestureStartVolume = player.volume
+                            exoGestureStartBrightness = if (window.attributes.screenBrightness < 0f) 0.7f else window.attributes.screenBrightness
+                        }
+                    }
+                    if (exoIsDragging) {
+                        handleExoPlayerDrag(player, event)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (exoIsDragging && exoDragMode == "seek") {
+                        commitExoPlayerSeek(player, event.x)
+                    }
+                    exoIsDragging = false
+                    exoDragMode = null
+                    false
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun handleExoPlayerDrag(player: ExoPlayer, event: MotionEvent) {
+        when (exoDragMode) {
+            "volume" -> {
+                val dy = exoGestureStartY - event.y
+                val delta = dy / exoPlayerView.height.toFloat() * 2.0f
+                val newVol = (exoGestureStartVolume + delta).coerceIn(0f, 1f)
+                player.volume = newVol
+                exoShowGestureHud("Volume ${(newVol * 100).toInt()}%")
+            }
+            "brightness" -> {
+                val dy = exoGestureStartY - event.y
+                val delta = dy / exoPlayerView.height.toFloat() * 2.0f
+                var newBright = exoGestureStartBrightness + delta
+                newBright = newBright.coerceIn(0.05f, 1.0f)
+                val lp = window.attributes
+                lp.screenBrightness = newBright
+                window.attributes = lp
+                exoShowGestureHud("Brightness ${(newBright * 100).toInt()}%")
+            }
+            "seek" -> {
+                // Visual preview only; commit on ACTION_UP
+                val dx = event.x - exoGestureStartX
+                val duration = player.duration
+                if (duration > 0 && exoPlayerView.width > 0) {
+                    val dxSec = ((dx / exoPlayerView.width.toFloat()) * duration).toLong().coerceAtLeast(0L)
+                    val target = (player.currentPosition + dxSec).coerceIn(0L, duration)
+                    exoShowGestureHud("${fmtTime(target / 1000)} / ${fmtTime(duration / 1000)}")
+                }
+            }
+        }
+    }
+
+    private fun commitExoPlayerSeek(player: ExoPlayer, endX: Float) {
+        val dx = endX - exoGestureStartX
+        val duration = player.duration
+        if (duration > 0 && exoPlayerView.width > 0) {
+            val dxSec = ((dx / exoPlayerView.width.toFloat()) * duration).toLong().coerceAtLeast(0L)
+            val target = (player.currentPosition + dxSec).coerceIn(0L, duration)
+            player.seekTo(target)
+            exoShowGestureHud("${fmtTime(target / 1000)} / ${fmtTime(duration / 1000)}")
+        }
+    }
+
+    /** Cycle through native aspect-ratio modes: Fit → Zoom → Fixed Width → Fixed Height. */
+    private fun cycleExoPlayerAspectRatio() {
+        val modes = intArrayOf(
+            PlayerView.RESIZE_MODE_FIT,
+            PlayerView.RESIZE_MODE_ZOOM,
+            PlayerView.RESIZE_MODE_FIXED_WIDTH,
+            PlayerView.RESIZE_MODE_FIXED_HEIGHT,
+        )
+        exoAspectRatioIndex = (exoAspectRatioIndex + 1) % modes.size
+        exoPlayerView.resizeMode = modes[exoAspectRatioIndex]
+        val label = when (modes[exoAspectRatioIndex]) {
+            PlayerView.RESIZE_MODE_FIT -> "Fit"
+            PlayerView.RESIZE_MODE_ZOOM -> "Zoom"
+            PlayerView.RESIZE_MODE_FIXED_WIDTH -> "Fixed Width"
+            PlayerView.RESIZE_MODE_FIXED_HEIGHT -> "Fixed Height"
+            else -> "Unknown"
+        }
+        exoShowGestureHud("Aspect: $label")
+    }
+
+    private fun exoShowGestureHud(label: String) {
+        runOnUiThread {
+            Toast.makeText(this@MainActivity, label, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun fmtTime(sec: Double): String {
+        val s = sec.toLong().coerceAtLeast(0)
+        return "${s / 60}:${s % 60}"
     }
 
     private fun dispatchExoTracksToWebView(tracks: Tracks) {

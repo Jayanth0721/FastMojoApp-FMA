@@ -4,12 +4,6 @@
 
 use dioxus::prelude::*;
 
-/// Evaluate a raw JS snippet and return `Ok(())` if the promise resolves.
-pub async fn eval_js(js: &str) -> Result<(), String> {
-    let _ = document::eval(js).await;
-    Ok(())
-}
-
 /// Fire-and-forget eval (does not await).
 pub fn eval_js_now(js: &str) {
     let _ = document::eval(js);
@@ -52,61 +46,16 @@ pub fn player_screenshot(filename: &str) {
     ));
 }
 
-/// Bind the theatre player video element (after source change).
-pub fn player_bind_video() {
-    eval_js_now(
-        "if (window.__fastmojo_player && window.__fastmojo_player.bindVideo) window.__fastmojo_player.bindVideo();",
-    );
-}
-
-/// Bind the theatre player scrubber.
-pub fn player_bind_scrubber() {
-    eval_js_now(
-        "if (window.__fastmojo_player && window.__fastmojo_player.bindScrubber) window.__fastmojo_player.bindScrubber();",
-    );
-}
-
-/// Set theatre player playback rate.
-pub fn player_set_rate(rate: f64) {
-    eval_js_now(&format!(
-        "if (window.__fastmojo_player) window.__fastmojo_player.setRate({rate:.2});"
-    ));
-}
-
-// ---------------------------------------------------------------------------
-// Element / DOM helpers
-// ---------------------------------------------------------------------------
-
-/// Click an element by its `id` attribute.
-pub fn click_element(id: &str) {
-    eval_js_now(&format!(
-        "var el = document.getElementById('{id}'); if (el) el.click();"
-    ));
-}
-
 // ---------------------------------------------------------------------------
 // Utility helpers
 // ---------------------------------------------------------------------------
-
-/// Sleep for `ms` milliseconds (awaitable).
-pub async fn sleep(ms: u64) {
-    let _ = document::eval(&format!("new Promise(r => setTimeout(r, {ms}))")).await;
-}
 
 /// Trigger browser print dialog.
 pub fn print_page() {
     eval_js_now("window.print();");
 }
 
-/// Open `target` in a new tab.
-pub fn open_new_tab(target: &str) {
-    eval_js_now(&format!("window.open({target:?}, '_blank');"));
-}
-
-/// Set screen orientation via the native bridge (Android only).
-pub fn set_orientation(mode: &str) {
-    let js = format!(
-        "if (window.FastMojoNative && typeof window.FastMojoNative.postMessage === 'function') {{ window.FastMojoNative.postMessage(JSON.stringify({{ type: 'set_orientation', mode: {mode:?} }})); }}",
-    );
-    eval_js_now(&js);
+/// Sleep for `ms` milliseconds (awaitable).
+pub async fn sleep(ms: u64) {
+    let _ = document::eval(&format!("new Promise(r => setTimeout(r, {ms}))")).await;
 }

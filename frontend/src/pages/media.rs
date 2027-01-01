@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 use super::media_helpers::*;
 use super::media_player::{extract_local_stream_id, MediaPlayerModal};
 use crate::api::types::{
-    LocalFolderItem, LocalMediaFolder, MediaAudioTrack, MediaSubtitleTrack,
+    LocalFolderItem, LocalMediaFolder,
     NormalStreamEnableResponse, PartyCreateResponse, TransferCreateResponse, TransferFileEntry,
 };
 use crate::api::{use_api_client, ApiClient, MediaListResponse};
@@ -11,15 +11,10 @@ use crate::app::{HandoffState, Route, ThemeState, UpdateState};
 use crate::components::blueprint::{BlueprintGraphic, BlueprintKind};
 use crate::components::gesture_prefs::load_gesture_prefs;
 use crate::components::icons::{Icon, IconKind};
-use crate::components::js_bridge::{
-    click_element, player_mute_toggle, player_screenshot, player_seek, player_toggle, print_page,
-    set_player_volume, sleep,
-};
+use crate::components::js_bridge::sleep;
 use crate::components::music_player::{parse_music_meta, use_music_player, MusicTrack};
 use crate::components::toast::use_toast;
 use crate::components::update_modal::{now_epoch_ms, stamp_last_check};
-use crate::pages::LostAtSeaView;
-
 const DEFAULT_MUSIC_COVER: Asset = asset!("/assets/music_cover_default.svg");
 
 /// True for Android MediaStore-backed local item ids (`v_`, `a_`, `i_` + row id).

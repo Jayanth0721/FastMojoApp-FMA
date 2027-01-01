@@ -1242,6 +1242,17 @@
     display: none;
 }
 
+.fs-entry-sub,
+.fs-icon-sub {
+    font-size: 0.72rem;
+    line-height: 1.25;
+    color: var(--text-muted, #94a3b8);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    display: block;
+}
+
 /* File Manager back button is always available (desktop + mobile) since the
    global shell topbar is hidden on the full-screen Files route. */
 .fs-mob-back-btn {
@@ -1351,6 +1362,10 @@
         overflow: hidden;
         text-overflow: ellipsis;
         margin-top: 0;
+    }
+
+    .fs-entry-sub {
+        display: none;
     }
 }
 
