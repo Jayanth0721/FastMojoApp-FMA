@@ -251,6 +251,7 @@ fn iso_qa_icon(kind: &str) -> Element {
                 circle { cx: "14", cy: "49", r: "2.4", fill: "#0b0f16", stroke: "#38bdf8", stroke_width: "1.6" }
             }
         },
+        "compress" => crate::pages::compress::compress_iso_icon(56),
     }
 }
 
@@ -903,6 +904,13 @@ pub fn Home() -> Element {
                         }
                         strong { "File Manager" }
                         span { "Browse files, drives & transfer" }
+                    }
+                    Link { class: "quick-action-card", to: Route::Compress {},
+                        div { class: "qa-iso-icon",
+                            { iso_qa_icon("compress") }
+                        }
+                        strong { "Compress" }
+                        span { "Shrink images & PDFs offline" }
                     }
                     Link { class: "quick-action-card", to: Route::Settings {},
                         div { class: "qa-iso-icon",

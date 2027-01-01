@@ -51,6 +51,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -1561,18 +1562,18 @@ class MainActivity : AppCompatActivity() {
     /** Cycle through native aspect-ratio modes: Fit → Zoom → Fixed Width → Fixed Height. */
     private fun cycleExoPlayerAspectRatio() {
         val modes = intArrayOf(
-            PlayerView.RESIZE_MODE_FIT,
-            PlayerView.RESIZE_MODE_ZOOM,
-            PlayerView.RESIZE_MODE_FIXED_WIDTH,
-            PlayerView.RESIZE_MODE_FIXED_HEIGHT,
+            AspectRatioFrameLayout.RESIZE_MODE_FIT,
+            AspectRatioFrameLayout.RESIZE_MODE_ZOOM,
+            AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH,
+            AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT,
         )
         exoAspectRatioIndex = (exoAspectRatioIndex + 1) % modes.size
         exoPlayerView.resizeMode = modes[exoAspectRatioIndex]
         val label = when (modes[exoAspectRatioIndex]) {
-            PlayerView.RESIZE_MODE_FIT -> "Fit"
-            PlayerView.RESIZE_MODE_ZOOM -> "Zoom"
-            PlayerView.RESIZE_MODE_FIXED_WIDTH -> "Fixed Width"
-            PlayerView.RESIZE_MODE_FIXED_HEIGHT -> "Fixed Height"
+            AspectRatioFrameLayout.RESIZE_MODE_FIT -> "Fit"
+            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom"
+            AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH -> "Fixed Width"
+            AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT -> "Fixed Height"
             else -> "Unknown"
         }
         exoShowGestureHud("Aspect: $label")

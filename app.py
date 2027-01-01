@@ -19,7 +19,7 @@ from backend.config import (
     ensure_directories,
     safe_resolve,
 )
-from backend.routers import cleaner, cloud, convert, fs_manager, media, pdf, performance, system, transfer, vault
+from backend.routers import cleaner, cloud, convert, fs_manager, media, pdf, system, transfer, vault
 from backend.routers.system import APP_VERSION
 from backend.services.storage_db import get_settings
 
@@ -174,7 +174,6 @@ app.include_router(cloud.router)
 app.include_router(transfer.router)
 app.include_router(fs_manager.router)
 app.include_router(cleaner.router)
-app.include_router(performance.router)
 
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

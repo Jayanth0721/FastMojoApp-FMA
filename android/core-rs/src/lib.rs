@@ -13,7 +13,6 @@ pub mod fs_manager;
 pub mod fs_office;
 pub mod media;
 pub mod party;
-pub mod performance;
 pub mod pdf_core;
 pub mod pdf_edit;
 pub mod qr_svg;

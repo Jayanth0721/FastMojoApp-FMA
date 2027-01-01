@@ -2,6 +2,16 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.73]
+### Added
+- **Compress (Images & PDF)** — Added a dedicated `/compress` page with a blueprint isometric vice-press icon, wired into the sidebar, Command Palette, and Home Quick Actions. Compress JPG, PNG, WebP, and HEIC images 100% offline with quality presets (`Max Quality 90%`, `Balanced 78%`, `Compact 60%`), optional target-size limits (`< 500 KB`, `< 1 MB`), and max-width resizing. Compress PDFs using the built-in local PDF optimizer with live before/after size savings.
+
+### Fixed
+- **Android ExoPlayer aspect-ratio compile error** — Replaced `PlayerView.RESIZE_MODE_*` with `AspectRatioFrameLayout.RESIZE_MODE_*` in `MainActivity.kt` (fixing `:app:compileDebugKotlin` failure from `v0.9.72-nextsteps-complete`).
+
+### Removed
+- **Performance monitor** — Completely removed `/performance` route, sidebar entry, Rust/Python backend endpoints, and parity tests to make room for **Compress**.
+
 ## [v0.9.71]
 ### Changed
 - **Modular File Manager helpers (Slice 3)** — Extracted pure helper functions (`active_indices`, `active_pane_selection`, `upsert_job`, `submit_job`, `run_batch_preview`, `root_item`, `doc_badge_*`, `format_doc_*`, `civil_from_days`) verbatim into `frontend/src/pages/files_helpers.rs` (306 lines). Zero behavior change.

@@ -207,10 +207,10 @@ pub fn AppShell() -> Element {
             is_refresh: false,
         },
         CmdEntry {
-            label: "Performance Monitor",
-            hint: "Live CPU, RAM, disk, network & battery",
-            icon: IconKind::Speedometer,
-            route: Some(Route::Performance {}),
+            label: "Compress Images & PDF",
+            hint: "Shrink images & PDFs with high quality",
+            icon: IconKind::Layers,
+            route: Some(Route::Compress {}),
             is_theme: false,
             is_refresh: false,
         },
@@ -389,11 +389,11 @@ pub fn AppShell() -> Element {
                         span { "CleanUP" }
                     }
                     Link {
-                        class: if matches!(current_route, Route::Performance {}) { "sidebar-link active" } else { "sidebar-link" },
-                        to: Route::Performance {},
+                        class: if matches!(current_route, Route::Compress {}) { "sidebar-link active" } else { "sidebar-link" },
+                        to: Route::Compress {},
                         onclick: move |_| mobile_open.set(false),
-                        Icon { kind: IconKind::Speedometer, size: 17 }
-                        span { "Performance" }
+                        Icon { kind: IconKind::Layers, size: 17 }
+                        span { "Compress" }
                     }
 
                     div { class: "sidebar-divider" }

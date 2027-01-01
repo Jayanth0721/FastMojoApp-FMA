@@ -1,0 +1,99 @@
+# Troubleshoot Assist — FastMojoApp CI & Build Failures
+
+Quick-reference playbook for agents working in this repo so we catch build failures **before** pushing and avoid burning CI cycles.
+
+## Recent CI Snapshot (last 100 GitHub Actions runs)
+- **Total analyzed:** 100 (`69` passed, **`30` failed**, `1` in progress)
+- **By workflow:**
+  - `Build & Publish Multi-Platform Release`: **17 failures**
+  - `Build Android APK & AAB`: **13 failures**
+  - `Sanity Checks (Version, CSS & Syntax)`: **0 failures**
+
+---
+
+## Common Failure Patterns & Fixes
+
+### 1. Kotlin / Media3 `Unresolved reference 'RESIZE_MODE_*'` (`MainActivity.kt`)
+- **Seen in:** `v0.9.72-nextsteps-complete` (`run 53152852500`, `:app:compileDebugKotlin`).
+- **Symptom:** `Unresolved reference 'RESIZE_MODE_FIT' / 'RESIZE_MODE_ZOOM' / 'RESIZE_MODE_FIXED_WIDTH' / 'RESIZE_MODE_FIXED_HEIGHT'` on `PlayerView`.
+- **Root cause:** In AndroidX Media3, `RESIZE_MODE_*` constants live on **`AspectRatioFrameLayout`**, not `PlayerView`.
+- **Fix:**
+  ```kotlin
+  import androidx.media3.ui.AspectRatioFrameLayout
+  // Use AspectRatioFrameLayout.RESIZE_MODE_FIT, etc.
+  ```
+
+### 2. Rust Split / Refactor Visibility & Import Errors (`E0425`, `E0255`, `E0433`)
+- **Seen in:** `v0.9.46`, `v0.9.48`, `v0.9.62`, `v0.9.70`, `v0.9.71`.
+- **Symptoms:**
+  - `E0425: cannot find function/type in this scope` (e.g., `extract_local_stream_id`, `quick_share_upload_files`, `parse_json` vs `fs_parse_json`, missing `use dioxus::html::FileData;`).
+  - `E0433: failed to resolve: use of undeclared type Route` — inside page modules use `crate::app::Route::...`.
+  - `E0255: the name X is defined multiple times` — duplicate `pub use` after extracting helpers.
+  - Stray `#[allow(dead_code)]` orphaned at EOF when moving functions out of a file.
+- **Prevention:** Whenever moving code between files in `frontend/src/pages/` or `android/core-rs/src/`:
+  1. Mark shared helpers `pub(super)` (not private) and import them in the caller.
+  2. Grep for all moved symbols across the repo before pushing.
+  3. Check both ends of the cut for orphaned attributes (`#[allow(...)]`, `#[cfg(...)]`).
+
+### 3. Rust Ownership / Borrow Errors (`E0277`, `E0308`)
+- **Seen in:** `v0.9.62`.
+- **Symptoms:**
+  - `.copied()` on non-`Copy` types (use `.cloned()`).
+  - Passing `&String` / `String` where `&str` is expected (use `.as_str()`).
+- **Prevention:** Verify method signatures on Dioxus `Signal` / `ApiClient` / `serde` structs before editing. Keep closures capturing `ApiClient` (non-`Copy`) minimal and mark `mut` if they call `&mut ToastState`.
+
+### 4. CSS Bundle Glob / `test_spa_routes_and_api_404` (`404 != 200`)
+- **Seen in:** `v0.9.69` (`run 53122408333`).
+- **Symptom:** `AssertionError: 404 != 200` on `/assets/app.css` in `tests/test_app.py`.
+- **Root cause:** `frontend/assets/app.css` was split into `frontend/assets/styles/{01-base,02-media,03-studio,04-files,05-overrides}.css`.
+- **Fix:** Ensure `app.py` falls back `app*.css` -> `01-base*.css` -> `*.css`, and `.github/workflows/sanity-checks.yml` checks `styles/*.css`.
+
+### 5. Windows Python `TemporaryDirectory` Cleanup (`WinError 32`)
+- **Seen in:** `v0.9.69` (`tests/test_security.py`).
+- **Symptom:** SQLite file handle still open when `TemporaryDirectory` exits on Windows CI runner.
+- **Fix:** Use `tempfile.TemporaryDirectory(ignore_cleanup_errors=True)`.
+
+### 6. Dangling Route / Module / Test References After Removing a Feature
+- **Seen in:** Removing `Performance` (`v0.9.72`/`v0.9.73`).
+- **Checklist when deleting any feature:**
+  1. `app.py` (router import + `include_router`)
+  2. `android/core-rs/src/lib.rs` (`pub mod`) + `server.rs` (routes)
+  3. `.github/workflows/build-android.yml` & `.github/workflows/release.yml` (dedicated `cargo test --test ...` lines)
+  4. `frontend/src/app.rs` (`Route` enum + imports), `pages/mod.rs`, `components/shell.rs` (sidebar + Command Palette)
+  5. `frontend/src/api/client.rs` & `types.rs`
+  6. Run a full source-dir `Select-String` scan and confirm **0 hits**.
+
+### 7. WinGet Manifest Schema Rejected
+- **Seen in:** `microsoft/winget-pkgs#509398`.
+- **Symptom:** Manifest schema `1.6.0` rejected (minimum `1.12.0`).
+- **Fix:** Always use **`1.28.0`** schema URLs and `ManifestVersion: 1.28.0` in all 3 manifest files (`installer`, `locale`, `version`).
+
+### 8. Windows Sandbox & `rtk` Quirks
+- `git` and `gh` require `BypassSandbox: true` on Windows.
+- `rtk` hook may alter `git checkout` — use `rtk bypass git checkout -- <file>` and confirm with `git diff --stat`.
+- Never stage/commit `ROADMAP.md` (gitignored personal notes) or untracked scratch files (`Noticed to fixed.md`, `image*.png`, `media player.png`, `vault/2026/`, `converted/*`, `.agents/`, `openspec/`, `learning.md`).
+
+---
+
+## Pre-Push Checklist (Every Bump)
+1. **Scan for dangling references** after any rename/removal.
+2. **Brace/paren balance** on all modified `.rs` and `.css` files (`braces=0 parens=0`).
+   - Known intentional baselines: `media_player.rs` (`braces=-1 parens=0`), `settings.rs` (`braces=0 parens=-2`).
+3. **Python syntax check:** `python -m py_compile app.py` (plus any edited `.py` files).
+4. **Update all 10 version files** + increment `versionCode` by `+1` in `android/app/build.gradle.kts` (`about.rs`, NOT `tutorial.rs`):
+   - `.github/workflows/release.yml`
+   - `CHANGELOG.md`
+   - `README.md`
+   - `android/app/build.gradle.kts`
+   - `android/core-rs/src/system.rs`
+   - `android/core-rs/tests/parity_system_and_guard.rs`
+   - `backend/routers/system.py`
+   - `frontend/src/pages/settings.rs`
+   - `frontend/src/pages/about.rs`
+   - `installer.iss`
+5. **Run local sanity script:** `run_sanity.py` (checks version consistency, CSS/JS/Rust balance).
+6. **Check CI after push:**
+   ```powershell
+   gh run list --limit 6
+   gh run view <failed-run-id> --log-failed
+   ```
