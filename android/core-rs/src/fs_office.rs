@@ -976,6 +976,555 @@ fn resolve_theme_font(raw: &str, theme_colors: &HashMap<String, String>) -> Stri
     }
 }
 
+#[derive(Debug, Clone, Default)]
+struct PlaceholderMetrics {
+    ph_type: String,
+    ph_idx: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    font_size: f64,
+    font_family: String,
+    color: String,
+    bold: bool,
+    align: String,
+    no_wrap: bool,
+    line_spacing: f64,
+}
+
+fn align_from_ooxml(algn: &str) -> String {
+    match algn.trim() {
+        "ctr" => "center".to_string(),
+        "r" => "right".to_string(),
+        _ => "left".to_string(),
+    }
+}
+
+fn tx_style_key(ph_type: &str) -> &'static str {
+    match ph_type {
+        "title" | "ctrTitle" => "titleStyle",
+        "body" | "obj" | "" => "bodyStyle",
+        _ => "otherStyle",
+    }
+}
+
+fn merge_placeholder_metrics(base: &mut PlaceholderMetrics, over: &PlaceholderMetrics) {
+    if over.w > 1.0 && over.h > 1.0 {
+        base.x = over.x;
+        base.y = over.y;
+        base.w = over.w;
+        base.h = over.h;
+    }
+    if over.font_size > 0.0 {
+        base.font_size = over.font_size;
+    }
+    if !over.font_family.is_empty() {
+        base.font_family = over.font_family.clone();
+    }
+    if !over.color.is_empty() {
+        base.color = over.color.clone();
+    }
+    if over.bold {
+        base.bold = true;
+    }
+    if !over.align.is_empty() {
+        base.align = over.align.clone();
+    }
+    if over.no_wrap {
+        base.no_wrap = true;
+    }
+    if over.line_spacing > 0.0 {
+        base.line_spacing = over.line_spacing;
+    }
+}
+
+fn match_placeholder<'a>(
+    phs: &'a [PlaceholderMetrics],
+    ph_type: &str,
+    ph_idx: &str,
+) -> Option<&'a PlaceholderMetrics> {
+    if phs.is_empty() {
+        return None;
+    }
+    if !ph_idx.is_empty() {
+        for ph in phs {
+            if ph.ph_idx == ph_idx
+                && (ph_type.is_empty() || ph.ph_type.is_empty() || ph.ph_type == ph_type)
+            {
+                return Some(ph);
+            }
+        }
+        for ph in phs {
+            if ph.ph_idx == ph_idx {
+                return Some(ph);
+            }
+        }
+    }
+    if !ph_type.is_empty() {
+        for ph in phs {
+            if ph.ph_type == ph_type {
+                return Some(ph);
+            }
+        }
+        if ph_type == "title" || ph_type == "ctrTitle" {
+            for ph in phs {
+                if ph.ph_type == "title" || ph.ph_type == "ctrTitle" {
+                    return Some(ph);
+                }
+            }
+        }
+    }
+    if ph_type.is_empty() && ph_idx.is_empty() {
+        for ph in phs {
+            if ph.ph_type.is_empty() || ph.ph_type == "body" || ph.ph_type == "obj" {
+                return Some(ph);
+            }
+        }
+    }
+    None
+}
+
+fn parse_master_tx_styles(
+    xml: &str,
+    theme_colors: &HashMap<String, String>,
+) -> HashMap<String, PlaceholderMetrics> {
+    let mut out = HashMap::new();
+    let mut reader = Reader::from_str(xml);
+    let mut buf = Vec::new();
+    let mut cur_key = String::new();
+    let mut started = false;
+    let mut cur = PlaceholderMetrics::default();
+    let mut in_run_depth: u32 = 0;
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) => {
+                let name = e.name();
+                let ln = local_name(name.as_ref());
+                match ln {
+                    b"titleStyle" | b"bodyStyle" | b"otherStyle" => {
+                        cur_key = String::from_utf8_lossy(ln).into_owned();
+                        started = false;
+                        cur = PlaceholderMetrics::default();
+                        in_run_depth = 0;
+                    }
+                    b"lvl1pPr" | b"pPr" if !cur_key.is_empty() && !started => {
+                        started = true;
+                        if let Some(a) = attr_str(e, b"algn") {
+                            cur.align = align_from_ooxml(&a);
+                        }
+                    }
+                    b"spcPct" if started => {
+                        if cur.line_spacing == 0.0 {
+                            if let Some(v) = attr_f64(e, b"val") {
+                                let ratio = v / 100_000.0;
+                                if (0.5..=3.0).contains(&ratio) {
+                                    cur.line_spacing = ratio;
+                                }
+                            }
+                        }
+                    }
+                    b"defRPr" | b"rPr" if started => {
+                        in_run_depth += 1;
+                        if cur.font_size == 0.0 {
+                            if let Some(sz) = attr_f64(e, b"sz") {
+                                cur.font_size = (sz / 100.0) * (96.0 / 72.0);
+                            }
+                        }
+                        if attr_str(e, b"b").as_deref() == Some("1") {
+                            cur.bold = true;
+                        }
+                    }
+                    b"latin" if in_run_depth > 0 => {
+                        if let Some(raw_tf) = attr_str(e, b"typeface") {
+                            let tf = resolve_theme_font(&raw_tf, theme_colors);
+                            if !tf.is_empty() && cur.font_family.is_empty() {
+                                cur.font_family = tf;
+                            }
+                        }
+                    }
+                    b"srgbClr" if in_run_depth > 0 => {
+                        if cur.color.is_empty() {
+                            if let Some(hex) = hex_from_srgb_attr(e) {
+                                cur.color = hex;
+                            }
+                        }
+                    }
+                    b"schemeClr" if in_run_depth > 0 => {
+                        if cur.color.is_empty() {
+                            if let Some(name) = attr_str(e, b"val") {
+                                if let Some(hex) =
+                                    theme_colors.get(&name.to_ascii_lowercase()).cloned()
+                                {
+                                    cur.color = hex;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::Empty(ref e)) => {
+                let name = e.name();
+                let ln = local_name(name.as_ref());
+                match ln {
+                    b"lvl1pPr" | b"pPr" if !cur_key.is_empty() && !started => {
+                        started = true;
+                        if let Some(a) = attr_str(e, b"algn") {
+                            cur.align = align_from_ooxml(&a);
+                        }
+                    }
+                    b"spcPct" if started => {
+                        if cur.line_spacing == 0.0 {
+                            if let Some(v) = attr_f64(e, b"val") {
+                                let ratio = v / 100_000.0;
+                                if (0.5..=3.0).contains(&ratio) {
+                                    cur.line_spacing = ratio;
+                                }
+                            }
+                        }
+                    }
+                    b"defRPr" | b"rPr" if started => {
+                        if cur.font_size == 0.0 {
+                            if let Some(sz) = attr_f64(e, b"sz") {
+                                cur.font_size = (sz / 100.0) * (96.0 / 72.0);
+                            }
+                        }
+                        if attr_str(e, b"b").as_deref() == Some("1") {
+                            cur.bold = true;
+                        }
+                    }
+                    b"latin" if in_run_depth > 0 => {
+                        if let Some(raw_tf) = attr_str(e, b"typeface") {
+                            let tf = resolve_theme_font(&raw_tf, theme_colors);
+                            if !tf.is_empty() && cur.font_family.is_empty() {
+                                cur.font_family = tf;
+                            }
+                        }
+                    }
+                    b"srgbClr" if in_run_depth > 0 => {
+                        if cur.color.is_empty() {
+                            if let Some(hex) = hex_from_srgb_attr(e) {
+                                cur.color = hex;
+                            }
+                        }
+                    }
+                    b"schemeClr" if in_run_depth > 0 => {
+                        if cur.color.is_empty() {
+                            if let Some(name) = attr_str(e, b"val") {
+                                if let Some(hex) =
+                                    theme_colors.get(&name.to_ascii_lowercase()).cloned()
+                                {
+                                    cur.color = hex;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::End(ref e)) => {
+                let name = e.name();
+                let ln = local_name(name.as_ref());
+                match ln {
+                    b"defRPr" | b"rPr" if started => {
+                        in_run_depth = in_run_depth.saturating_sub(1);
+                    }
+                    b"titleStyle" | b"bodyStyle" | b"otherStyle" if !cur_key.is_empty() => {
+                        out.insert(cur_key.clone(), cur.clone());
+                        cur_key.clear();
+                        started = false;
+                        in_run_depth = 0;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    out
+}
+
+fn parse_layer_placeholders(
+    xml: &str,
+    inherited: &[PlaceholderMetrics],
+    tx_styles: &HashMap<String, PlaceholderMetrics>,
+    theme_colors: &HashMap<String, String>,
+) -> Vec<PlaceholderMetrics> {
+    let mut out = Vec::new();
+    let mut reader = Reader::from_str(xml);
+    let mut buf = Vec::new();
+    let mut in_sp = false;
+    let mut in_sppr = false;
+    let mut in_run_depth: u32 = 0;
+    let mut has_ph = false;
+    let mut cur = PlaceholderMetrics::default();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) => {
+                let name = e.name();
+                let ln = local_name(name.as_ref());
+                match ln {
+                    b"sp" => {
+                        in_sp = true;
+                        in_sppr = false;
+                        in_run_depth = 0;
+                        has_ph = false;
+                        cur = PlaceholderMetrics::default();
+                    }
+                    b"spPr" if in_sp => in_sppr = true,
+                    b"ph" if in_sp => {
+                        has_ph = true;
+                        if let Some(t) = attr_str(e, b"type") {
+                            cur.ph_type = t.trim().to_string();
+                        }
+                        if let Some(i) = attr_str(e, b"idx") {
+                            cur.ph_idx = i.trim().to_string();
+                        }
+                    }
+                    b"off" if in_sp && in_sppr => {
+                        cur.x = attr_f64(e, b"x").unwrap_or(0.0) / EMU_PER_PX;
+                        cur.y = attr_f64(e, b"y").unwrap_or(0.0) / EMU_PER_PX;
+                    }
+                    b"ext" if in_sp && in_sppr => {
+                        cur.w = attr_f64(e, b"cx").unwrap_or(0.0) / EMU_PER_PX;
+                        cur.h = attr_f64(e, b"cy").unwrap_or(0.0) / EMU_PER_PX;
+                    }
+                    b"bodyPr" if in_sp => {
+                        if attr_str(e, b"wrap").as_deref() == Some("none") {
+                            cur.no_wrap = true;
+                        }
+                    }
+                    b"pPr" | b"lvl1pPr" if in_sp => {
+                        if cur.align.is_empty() {
+                            if let Some(a) = attr_str(e, b"algn") {
+                                cur.align = align_from_ooxml(&a);
+                            }
+                        }
+                    }
+                    b"spcPct" if in_sp => {
+                        if cur.line_spacing == 0.0 {
+                            if let Some(v) = attr_f64(e, b"val") {
+                                let ratio = v / 100_000.0;
+                                if (0.5..=3.0).contains(&ratio) {
+                                    cur.line_spacing = ratio;
+                                }
+                            }
+                        }
+                    }
+                    b"defRPr" | b"rPr" if in_sp => {
+                        in_run_depth += 1;
+                        if cur.font_size == 0.0 {
+                            if let Some(sz) = attr_f64(e, b"sz") {
+                                cur.font_size = (sz / 100.0) * (96.0 / 72.0);
+                            }
+                        }
+                        if attr_str(e, b"b").as_deref() == Some("1") {
+                            cur.bold = true;
+                        }
+                    }
+                    b"latin" if in_sp && in_run_depth > 0 => {
+                        if let Some(raw_tf) = attr_str(e, b"typeface") {
+                            let tf = resolve_theme_font(&raw_tf, theme_colors);
+                            if !tf.is_empty() && cur.font_family.is_empty() {
+                                cur.font_family = tf;
+                            }
+                        }
+                    }
+                    b"srgbClr" if in_sp && in_run_depth > 0 => {
+                        if cur.color.is_empty() {
+                            if let Some(hex) = hex_from_srgb_attr(e) {
+                                cur.color = hex;
+                            }
+                        }
+                    }
+                    b"schemeClr" if in_sp && in_run_depth > 0 => {
+                        if cur.color.is_empty() {
+                            if let Some(name) = attr_str(e, b"val") {
+                                if let Some(hex) =
+                                    theme_colors.get(&name.to_ascii_lowercase()).cloned()
+                                {
+                                    cur.color = hex;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::Empty(ref e)) => {
+                let name = e.name();
+                let ln = local_name(name.as_ref());
+                match ln {
+                    b"ph" if in_sp => {
+                        has_ph = true;
+                        if let Some(t) = attr_str(e, b"type") {
+                            cur.ph_type = t.trim().to_string();
+                        }
+                        if let Some(i) = attr_str(e, b"idx") {
+                            cur.ph_idx = i.trim().to_string();
+                        }
+                    }
+                    b"off" if in_sp && in_sppr => {
+                        cur.x = attr_f64(e, b"x").unwrap_or(0.0) / EMU_PER_PX;
+                        cur.y = attr_f64(e, b"y").unwrap_or(0.0) / EMU_PER_PX;
+                    }
+                    b"ext" if in_sp && in_sppr => {
+                        cur.w = attr_f64(e, b"cx").unwrap_or(0.0) / EMU_PER_PX;
+                        cur.h = attr_f64(e, b"cy").unwrap_or(0.0) / EMU_PER_PX;
+                    }
+                    b"bodyPr" if in_sp => {
+                        if attr_str(e, b"wrap").as_deref() == Some("none") {
+                            cur.no_wrap = true;
+                        }
+                    }
+                    b"pPr" | b"lvl1pPr" if in_sp => {
+                        if cur.align.is_empty() {
+                            if let Some(a) = attr_str(e, b"algn") {
+                                cur.align = align_from_ooxml(&a);
+                            }
+                        }
+                    }
+                    b"spcPct" if in_sp => {
+                        if cur.line_spacing == 0.0 {
+                            if let Some(v) = attr_f64(e, b"val") {
+                                let ratio = v / 100_000.0;
+                                if (0.5..=3.0).contains(&ratio) {
+                                    cur.line_spacing = ratio;
+                                }
+                            }
+                        }
+                    }
+                    b"defRPr" | b"rPr" if in_sp => {
+                        if cur.font_size == 0.0 {
+                            if let Some(sz) = attr_f64(e, b"sz") {
+                                cur.font_size = (sz / 100.0) * (96.0 / 72.0);
+                            }
+                        }
+                        if attr_str(e, b"b").as_deref() == Some("1") {
+                            cur.bold = true;
+                        }
+                    }
+                    b"latin" if in_sp && in_run_depth > 0 => {
+                        if let Some(raw_tf) = attr_str(e, b"typeface") {
+                            let tf = resolve_theme_font(&raw_tf, theme_colors);
+                            if !tf.is_empty() && cur.font_family.is_empty() {
+                                cur.font_family = tf;
+                            }
+                        }
+                    }
+                    b"srgbClr" if in_sp && in_run_depth > 0 => {
+                        if cur.color.is_empty() {
+                            if let Some(hex) = hex_from_srgb_attr(e) {
+                                cur.color = hex;
+                            }
+                        }
+                    }
+                    b"schemeClr" if in_sp && in_run_depth > 0 => {
+                        if cur.color.is_empty() {
+                            if let Some(name) = attr_str(e, b"val") {
+                                if let Some(hex) =
+                                    theme_colors.get(&name.to_ascii_lowercase()).cloned()
+                                {
+                                    cur.color = hex;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::End(ref e)) => {
+                let name = e.name();
+                let ln = local_name(name.as_ref());
+                match ln {
+                    b"spPr" if in_sp => in_sppr = false,
+                    b"defRPr" | b"rPr" if in_sp => {
+                        in_run_depth = in_run_depth.saturating_sub(1);
+                    }
+                    b"sp" if in_sp => {
+                        in_sp = false;
+                        in_sppr = false;
+                        in_run_depth = 0;
+                        if has_ph {
+                            let mut merged = PlaceholderMetrics::default();
+                            if let Some(ts) = tx_styles.get(tx_style_key(&cur.ph_type)) {
+                                merge_placeholder_metrics(&mut merged, ts);
+                            }
+                            if let Some(base) =
+                                match_placeholder(inherited, &cur.ph_type, &cur.ph_idx)
+                            {
+                                merge_placeholder_metrics(&mut merged, base);
+                            }
+                            merge_placeholder_metrics(&mut merged, &cur);
+                            merged.ph_type = cur.ph_type.clone();
+                            merged.ph_idx = cur.ph_idx.clone();
+                            out.push(merged);
+                        }
+                        has_ph = false;
+                        cur = PlaceholderMetrics::default();
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    out
+}
+
+fn load_master_placeholders(
+    archive: &mut ZipArchive<File>,
+    master_path: &str,
+    theme_colors: &HashMap<String, String>,
+) -> (Vec<PlaceholderMetrics>, HashMap<String, PlaceholderMetrics>) {
+    let Ok(xml) = read_zip_text(archive, master_path) else {
+        return (Vec::new(), HashMap::new());
+    };
+    let tx_styles = parse_master_tx_styles(&xml, theme_colors);
+    let phs = parse_layer_placeholders(&xml, &[], &tx_styles, theme_colors);
+    (phs, tx_styles)
+}
+
+fn load_layout_placeholders(
+    archive: &mut ZipArchive<File>,
+    layout_path: &str,
+    master_phs: &[PlaceholderMetrics],
+    tx_styles: &HashMap<String, PlaceholderMetrics>,
+    theme_colors: &HashMap<String, String>,
+) -> Vec<PlaceholderMetrics> {
+    let Ok(xml) = read_zip_text(archive, layout_path) else {
+        return Vec::new();
+    };
+    parse_layer_placeholders(&xml, master_phs, tx_styles, theme_colors)
+}
+
+fn fallback_slide_text_rect(
+    slide_w: f64,
+    slide_h: f64,
+    elements: &[OfficeSlideElement],
+) -> (f64, f64, f64, f64) {
+    let existing_texts = elements.iter().filter(|e| e.kind == "text").count();
+    let sx = if slide_w > 10.0 { slide_w / 960.0 } else { 1.0 };
+    let sy = if slide_h > 10.0 { slide_h / 540.0 } else { 1.0 };
+    if existing_texts == 0 {
+        (56.0 * sx, 56.0 * sy, 848.0 * sx, 110.0 * sy)
+    } else {
+        (
+            56.0 * sx,
+            (182.0 + (existing_texts.saturating_sub(1) as f64) * 120.0).min(420.0) * sy,
+            848.0 * sx,
+            300.0 * sy,
+        )
+    }
+}
+
 fn extract_diagram_summary(xml: &str) -> String {
     let mut reader = Reader::from_str(xml);
     let mut buf = Vec::new();
@@ -1212,6 +1761,9 @@ fn parse_slide_canvas(
     rid_to_url: &HashMap<String, String>,
     theme_colors: &HashMap<String, String>,
     specials: &HashMap<String, (String, String)>,
+    layout_phs: &[PlaceholderMetrics],
+    slide_w: f64,
+    slide_h: f64,
 ) -> (String, Vec<OfficeSlideElement>, Vec<OfficePreviewBlock>, Vec<Vec<String>>) {
     let mut reader = Reader::from_str(xml);
     let mut buf = Vec::new();
@@ -1250,7 +1802,11 @@ fn parse_slide_canvas(
     let mut cur_font_family = String::new();
     let mut cur_bold = false;
     let mut cur_align = "left".to_string();
+    let mut cur_align_explicit = false;
     let mut cur_shape = "rect".to_string();
+    let mut cur_has_ph = false;
+    let mut cur_ph_type = String::new();
+    let mut cur_ph_idx = String::new();
     let mut cur_lines: Vec<String> = Vec::new();
     let mut cur_runs: Vec<OfficeTextRun> = Vec::new();
     let mut p_text = String::new();
@@ -1291,11 +1847,24 @@ fn parse_slide_canvas(
                     cur_line_spacing = 0.0;
                     cur_font_family.clear();
                     cur_align = "left".to_string();
+                    cur_align_explicit = false;
                     cur_shape = "rect".to_string();
+                    cur_has_ph = false;
+                    cur_ph_type.clear();
+                    cur_ph_idx.clear();
                     cur_lines.clear(); cur_runs.clear();
                     p_text.clear(); p_runs.clear();
                     p_prefix.clear(); auto_num = 0;
                     in_r = false;
+                }
+                b"ph" if in_sp => {
+                    cur_has_ph = true;
+                    if let Some(t) = attr_str(e, b"type") {
+                        cur_ph_type = t.trim().to_string();
+                    }
+                    if let Some(i) = attr_str(e, b"idx") {
+                        cur_ph_idx = i.trim().to_string();
+                    }
                 }
                 b"pic" => {
                     in_pic = true;
@@ -1412,12 +1981,8 @@ fn parse_slide_canvas(
                 b"br" if in_p => p_text.push('\n'),
                 b"pPr" if in_p => {
                     if let Some(a) = attr_str(e, b"algn") {
-                        cur_align = match a.as_str() {
-                            "ctr" => "center",
-                            "r" => "right",
-                            _ => "left",
-                        }
-                        .to_string();
+                        cur_align = align_from_ooxml(&a);
+                        cur_align_explicit = true;
                     }
                 }
                 b"rPr" if in_p => {
@@ -1532,6 +2097,15 @@ fn parse_slide_canvas(
                 _ => {}
             },
             Ok(Event::Empty(ref e)) => match local_name(e.name().as_ref()) {
+                b"ph" if in_sp => {
+                    cur_has_ph = true;
+                    if let Some(t) = attr_str(e, b"type") {
+                        cur_ph_type = t.trim().to_string();
+                    }
+                    if let Some(i) = attr_str(e, b"idx") {
+                        cur_ph_idx = i.trim().to_string();
+                    }
+                }
                 b"off" if in_gframe && !in_sppr && !in_grpsppr => {
                     gf_x = attr_f64(e, b"x").unwrap_or(0.0) / EMU_PER_PX;
                     gf_y = attr_f64(e, b"y").unwrap_or(0.0) / EMU_PER_PX;
@@ -1623,12 +2197,8 @@ fn parse_slide_canvas(
                 }
                 b"pPr" if in_p => {
                     if let Some(a) = attr_str(e, b"algn") {
-                        cur_align = match a.as_str() {
-                            "ctr" => "center",
-                            "r" => "right",
-                            _ => "left",
-                        }
-                        .to_string();
+                        cur_align = align_from_ooxml(&a);
+                        cur_align_explicit = true;
                     }
                 }
                 b"rPr" if in_p => {
@@ -1846,18 +2416,53 @@ fn parse_slide_canvas(
                     let text = cur_lines.join("\n");
                     if elements.len() < MAX_SLIDE_ELEMENTS && !text.is_empty() {
                         let has_geo = tw > 1.0 && th > 1.0;
+                        let base_ph = if cur_has_ph {
+                            match_placeholder(layout_phs, &cur_ph_type, &cur_ph_idx)
+                        } else {
+                            None
+                        };
                         let (fx, fy, fw, fh) = if has_geo {
                             (tx, ty, tw, th)
-                        } else {
-                            let existing_texts = elements.iter().filter(|e| e.kind == "text").count();
-                            if existing_texts == 0 {
-                                (56.0, 56.0, 848.0, 110.0)
+                        } else if let Some(ph) = base_ph {
+                            if ph.w > 1.0 && ph.h > 1.0 {
+                                (ph.x, ph.y, ph.w, ph.h)
                             } else {
-                                (56.0, (182.0 + (existing_texts.saturating_sub(1) as f64) * 120.0).min(420.0), 848.0, 300.0)
+                                fallback_slide_text_rect(slide_w, slide_h, &elements)
                             }
+                        } else {
+                            fallback_slide_text_rect(slide_w, slide_h, &elements)
                         };
-                        let mut final_runs = std::mem::take(&mut cur_runs);
                         let mut final_font = cur_font;
+                        let mut final_color = cur_color.clone();
+                        let mut final_family = cur_font_family.clone();
+                        let mut final_bold = cur_bold;
+                        let mut final_align = cur_align.clone();
+                        let mut final_no_wrap = cur_no_wrap;
+                        let mut final_line_spacing = cur_line_spacing;
+                        if let Some(ph) = base_ph {
+                            if final_font == 0.0 {
+                                final_font = ph.font_size;
+                            }
+                            if final_color.is_empty() {
+                                final_color = ph.color.clone();
+                            }
+                            if final_family.is_empty() {
+                                final_family = ph.font_family.clone();
+                            }
+                            if !final_bold {
+                                final_bold = ph.bold;
+                            }
+                            if !cur_align_explicit && !ph.align.is_empty() {
+                                final_align = ph.align.clone();
+                            }
+                            if !final_no_wrap {
+                                final_no_wrap = ph.no_wrap;
+                            }
+                            if final_line_spacing == 0.0 {
+                                final_line_spacing = ph.line_spacing;
+                            }
+                        }
+                        let mut final_runs = std::mem::take(&mut cur_runs);
                         if cur_font_scale < 0.999 {
                             final_font *= cur_font_scale;
                             for r in &mut final_runs {
@@ -1874,15 +2479,15 @@ fn parse_slide_canvas(
                             h: fh,
                             text,
                             fill: cur_fill.clone(),
-                            color: cur_color.clone(),
+                            color: final_color,
                             font_size: final_font,
-                            font_family: cur_font_family.clone(),
-                            bold: cur_bold,
-                            align: cur_align.clone(),
+                            font_family: final_family,
+                            bold: final_bold,
+                            align: final_align,
                             src: String::new(),
                             shape: cur_shape.clone(),
-                            no_wrap: cur_no_wrap,
-                            line_spacing: cur_line_spacing,
+                            no_wrap: final_no_wrap,
+                            line_spacing: final_line_spacing,
                             runs: final_runs,
                         });
                     } else if elements.len() < MAX_SLIDE_ELEMENTS && tw > 1.0 && th > 1.0 && !cur_fill.is_empty() {
@@ -1973,6 +2578,8 @@ fn load_layer_backdrop(
     xml_path: &str,
     raw_path: &str,
     theme_colors: &HashMap<String, String>,
+    slide_w: f64,
+    slide_h: f64,
 ) -> (String, Vec<OfficeSlideElement>) {
     let Ok(xml) = read_zip_text(archive, xml_path) else {
         return (String::new(), Vec::new());
@@ -1987,7 +2594,15 @@ fn load_layer_backdrop(
         }
     }
     let empty_specials: HashMap<String, (String, String)> = HashMap::new();
-    let (bg, all_els, _, _) = parse_slide_canvas(&xml, &rid_to_url, theme_colors, &empty_specials);
+    let (bg, all_els, _, _) = parse_slide_canvas(
+        &xml,
+        &rid_to_url,
+        theme_colors,
+        &empty_specials,
+        &[],
+        slide_w,
+        slide_h,
+    );
     // Keep non-text decorative background shapes/logos and template bg images (skip master placeholder text).
     let static_els = all_els
         .into_iter()
@@ -2004,6 +2619,8 @@ fn parse_pptx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
     let (slide_w, slide_h) = parse_slide_size(&mut archive);
     let theme_colors = parse_theme_colors(&mut archive);
     let mut layer_cache: HashMap<String, (String, Vec<OfficeSlideElement>)> = HashMap::new();
+    let mut placeholder_cache: HashMap<String, Vec<PlaceholderMetrics>> = HashMap::new();
+    let mut master_tx_cache: HashMap<String, HashMap<String, PlaceholderMetrics>> = HashMap::new();
 
     let mut slide_paths: Vec<(usize, String)> = Vec::new();
     for i in 0..archive.len() {
@@ -2053,12 +2670,22 @@ fn parse_pptx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
         // Inherit background + static logos/bars from slideLayout -> slideMaster.
         let mut inherited_bg = String::new();
         let mut inherited_els: Vec<OfficeSlideElement> = Vec::new();
+        let mut layout_phs: Vec<PlaceholderMetrics> = Vec::new();
         if let Some(layout_path) = find_rel_target(&mut archive, &rels_path, "ppt/slides", "slidelayout") {
             let layout_rels = rels_path_for(&layout_path);
             let layout_dir = dir_of(&layout_path).to_string();
+            let mut master_phs: Vec<PlaceholderMetrics> = Vec::new();
+            let mut master_tx: HashMap<String, PlaceholderMetrics> = HashMap::new();
             if let Some(master_path) = find_rel_target(&mut archive, &layout_rels, &layout_dir, "slidemaster") {
                 if !layer_cache.contains_key(&master_path) {
-                    let loaded = load_layer_backdrop(&mut archive, &master_path, raw_path, &theme_colors);
+                    let loaded = load_layer_backdrop(
+                        &mut archive,
+                        &master_path,
+                        raw_path,
+                        &theme_colors,
+                        slide_w,
+                        slide_h,
+                    );
                     layer_cache.insert(master_path.clone(), loaded);
                 }
                 if let Some((mbg, mels)) = layer_cache.get(&master_path) {
@@ -2067,9 +2694,23 @@ fn parse_pptx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
                     }
                     inherited_els.extend(mels.iter().cloned());
                 }
+                if !placeholder_cache.contains_key(&master_path) {
+                    let (phs, styles) = load_master_placeholders(&mut archive, &master_path, &theme_colors);
+                    placeholder_cache.insert(master_path.clone(), phs);
+                    master_tx_cache.insert(master_path.clone(), styles);
+                }
+                master_phs = placeholder_cache.get(&master_path).cloned().unwrap_or_default();
+                master_tx = master_tx_cache.get(&master_path).cloned().unwrap_or_default();
             }
             if !layer_cache.contains_key(&layout_path) {
-                let loaded = load_layer_backdrop(&mut archive, &layout_path, raw_path, &theme_colors);
+                let loaded = load_layer_backdrop(
+                    &mut archive,
+                    &layout_path,
+                    raw_path,
+                    &theme_colors,
+                    slide_w,
+                    slide_h,
+                );
                 layer_cache.insert(layout_path.clone(), loaded);
             }
             if let Some((lbg, lels)) = layer_cache.get(&layout_path) {
@@ -2078,11 +2719,29 @@ fn parse_pptx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
                 }
                 inherited_els.extend(lels.iter().cloned());
             }
+            if !placeholder_cache.contains_key(&layout_path) {
+                let phs = load_layout_placeholders(
+                    &mut archive,
+                    &layout_path,
+                    &master_phs,
+                    &master_tx,
+                    &theme_colors,
+                );
+                placeholder_cache.insert(layout_path.clone(), phs);
+            }
+            layout_phs = placeholder_cache.get(&layout_path).cloned().unwrap_or_default();
         }
 
         let specials = collect_slide_specials(&mut archive, &rels_path, "ppt/slides");
-        let (mut bg_color, mut elements, blocks, rows) =
-            parse_slide_canvas(&xml, &rid_to_url, &theme_colors, &specials);
+        let (mut bg_color, mut elements, blocks, rows) = parse_slide_canvas(
+            &xml,
+            &rid_to_url,
+            &theme_colors,
+            &specials,
+            &layout_phs,
+            slide_w,
+            slide_h,
+        );
         if bg_color.is_empty() {
             bg_color = inherited_bg;
         }

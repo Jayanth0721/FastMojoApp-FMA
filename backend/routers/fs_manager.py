@@ -953,6 +953,206 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                     return theme_colors.get((el.attrib.get("val") or "").lower(), "")
                 return ""
 
+            def new_placeholder() -> dict[str, Any]:
+                return {
+                    "type": "", "idx": "",
+                    "x": 0.0, "y": 0.0, "w": 0.0, "h": 0.0,
+                    "font_size": 0.0, "font_family": "", "color": "",
+                    "bold": False, "align": "", "no_wrap": False,
+                    "line_spacing": 0.0,
+                }
+
+            def extract_placeholder_metrics(shape: ET.Element) -> dict[str, Any] | None:
+                ph_el = next((el for el in shape.iter() if local(el.tag) == "ph"), None)
+                if ph_el is None:
+                    return None
+                metrics = new_placeholder()
+                metrics["type"] = (ph_el.attrib.get("type") or "").strip()
+                metrics["idx"] = (ph_el.attrib.get("idx") or "").strip()
+                sp_pr = next((el for el in shape if local(el.tag) == "spPr"), None)
+                if sp_pr is not None:
+                    for sub in sp_pr.iter():
+                        lt = local(sub.tag)
+                        if lt == "off":
+                            metrics["x"] = float(sub.attrib.get("x") or 0) / EMU_PER_PX
+                            metrics["y"] = float(sub.attrib.get("y") or 0) / EMU_PER_PX
+                        elif lt == "ext":
+                            metrics["w"] = float(sub.attrib.get("cx") or 0) / EMU_PER_PX
+                            metrics["h"] = float(sub.attrib.get("cy") or 0) / EMU_PER_PX
+                for na in shape.iter():
+                    nlt = local(na.tag)
+                    if nlt == "bodyPr" and (na.attrib.get("wrap") or "") == "none":
+                        metrics["no_wrap"] = True
+                    elif nlt in ("pPr", "lvl1pPr"):
+                        al = (na.attrib.get("algn") or "").strip()
+                        if al and not metrics["align"]:
+                            metrics["align"] = (
+                                "center" if al == "ctr" else "right" if al == "r" else "left"
+                            )
+                        if metrics["line_spacing"] == 0.0:
+                            for lsub in na.iter():
+                                if local(lsub.tag) == "spcPct":
+                                    try:
+                                        v = float(lsub.attrib.get("val") or 0) / 100000.0
+                                    except Exception:
+                                        v = 0.0
+                                    if 0.5 <= v <= 3.0:
+                                        metrics["line_spacing"] = v
+                                        break
+                    elif nlt in ("defRPr", "rPr"):
+                        if metrics["font_size"] == 0.0 and na.attrib.get("sz"):
+                            try:
+                                metrics["font_size"] = (float(na.attrib["sz"]) / 100.0) * (96.0 / 72.0)
+                            except Exception:
+                                pass
+                        if na.attrib.get("b") == "1":
+                            metrics["bold"] = True
+                        if not metrics["color"]:
+                            for csub in na.iter():
+                                c_hex = resolve_clr(csub)
+                                if c_hex:
+                                    metrics["color"] = c_hex
+                                    break
+                        if not metrics["font_family"]:
+                            lat = next((x for x in na if local(x.tag) == "latin"), None)
+                            if lat is not None and lat.attrib.get("typeface"):
+                                metrics["font_family"] = resolve_font(lat.attrib["typeface"])
+                return metrics
+
+            def extract_master_text_styles(root: ET.Element) -> dict[str, dict[str, Any]]:
+                out: dict[str, dict[str, Any]] = {}
+                for el in root.iter():
+                    key = local(el.tag)
+                    if key not in ("titleStyle", "bodyStyle", "otherStyle"):
+                        continue
+                    metrics = new_placeholder()
+                    lvl = next((x for x in el.iter() if local(x.tag) in ("lvl1pPr", "pPr")), None)
+                    if lvl is not None:
+                        al = (lvl.attrib.get("algn") or "").strip()
+                        if al:
+                            metrics["align"] = (
+                                "center" if al == "ctr" else "right" if al == "r" else "left"
+                            )
+                        dr = next((x for x in lvl.iter() if local(x.tag) == "defRPr"), None)
+                        if dr is not None:
+                            if dr.attrib.get("sz"):
+                                try:
+                                    metrics["font_size"] = (float(dr.attrib["sz"]) / 100.0) * (96.0 / 72.0)
+                                except Exception:
+                                    pass
+                            if dr.attrib.get("b") == "1":
+                                metrics["bold"] = True
+                            for csub in dr.iter():
+                                c_hex = resolve_clr(csub)
+                                if c_hex:
+                                    metrics["color"] = c_hex
+                                    break
+                            lat = next((x for x in dr if local(x.tag) == "latin"), None)
+                            if lat is not None and lat.attrib.get("typeface"):
+                                metrics["font_family"] = resolve_font(lat.attrib["typeface"])
+                        for lsub in lvl.iter():
+                            if local(lsub.tag) == "spcPct":
+                                try:
+                                    v = float(lsub.attrib.get("val") or 0) / 100000.0
+                                except Exception:
+                                    v = 0.0
+                                if 0.5 <= v <= 3.0:
+                                    metrics["line_spacing"] = v
+                                    break
+                    out[key] = metrics
+                return out
+
+            def merge_placeholder(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
+                out = dict(base)
+                if over.get("w", 0.0) > 1.0 and over.get("h", 0.0) > 1.0:
+                    out["x"] = over["x"]
+                    out["y"] = over["y"]
+                    out["w"] = over["w"]
+                    out["h"] = over["h"]
+                for key in ("font_family", "color", "align"):
+                    if over.get(key):
+                        out[key] = over[key]
+                for key in ("font_size", "line_spacing"):
+                    if over.get(key, 0.0) > 0.0:
+                        out[key] = over[key]
+                if over.get("bold"):
+                    out["bold"] = True
+                if over.get("no_wrap"):
+                    out["no_wrap"] = True
+                return out
+
+            def match_placeholder(
+                phs: list[dict[str, Any]], ptype: str, pidx: str
+            ) -> dict[str, Any] | None:
+                if not phs:
+                    return None
+                if pidx:
+                    for ph in phs:
+                        if ph["idx"] == pidx and (
+                            not ptype or not ph["type"] or ph["type"] == ptype
+                        ):
+                            return ph
+                    for ph in phs:
+                        if ph["idx"] == pidx:
+                            return ph
+                if ptype:
+                    for ph in phs:
+                        if ph["type"] == ptype:
+                            return ph
+                    if ptype in ("title", "ctrTitle"):
+                        for ph in phs:
+                            if ph["type"] in ("title", "ctrTitle"):
+                                return ph
+                if not ptype and not pidx:
+                    for ph in phs:
+                        if ph["type"] in ("body", "obj", ""):
+                            return ph
+                return None
+
+            def tx_style_key(ph_type: str) -> str:
+                if ph_type in ("title", "ctrTitle"):
+                    return "titleStyle"
+                if ph_type in ("body", "obj", ""):
+                    return "bodyStyle"
+                return "otherStyle"
+
+            def load_placeholder_layer(
+                xml_path: str,
+                inherited: list[dict[str, Any]],
+                tx_styles: dict[str, dict[str, Any]],
+            ) -> list[dict[str, Any]]:
+                if xml_path not in zf.namelist():
+                    return []
+                try:
+                    root = ET.fromstring(zf.read(xml_path))
+                except Exception:
+                    return []
+                spt = next((el for el in root.iter() if local(el.tag) == "spTree"), None)
+                if spt is None:
+                    return []
+                out: list[dict[str, Any]] = []
+                for child in spt:
+                    if local(child.tag) != "sp":
+                        continue
+                    own = extract_placeholder_metrics(child)
+                    if own is None:
+                        continue
+                    base = new_placeholder()
+                    ts = tx_styles.get(tx_style_key(own["type"]))
+                    if ts is not None:
+                        base = merge_placeholder(base, ts)
+                    inherited_match = match_placeholder(inherited, own["type"], own["idx"])
+                    if inherited_match is not None:
+                        base = merge_placeholder(base, inherited_match)
+                    merged = merge_placeholder(base, own)
+                    merged["type"] = own["type"]
+                    merged["idx"] = own["idx"]
+                    out.append(merged)
+                return out
+
+            placeholder_cache: dict[str, list[dict[str, Any]]] = {}
+            master_tx_cache: dict[str, dict[str, dict[str, Any]]] = {}
+
             def find_rel(rels_name: str, base_dir: str, type_substr: str) -> str:
                 if rels_name not in zf.namelist():
                     return ""
@@ -1094,14 +1294,38 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
 
                 inherited_bg = ""
                 inherited_els: list[dict[str, Any]] = []
+                layout_phs: list[dict[str, Any]] = []
                 layout_path = find_rel(rels_name, "ppt/slides", "slidelayout")
                 if layout_path:
                     master_path = find_rel(rels_for(layout_path), posixpath.dirname(layout_path), "slidemaster")
+                    master_phs: list[dict[str, Any]] = []
+                    master_tx: dict[str, dict[str, Any]] = {}
                     if master_path:
                         mbg, mels = load_backdrop(master_path)
                         if mbg:
                             inherited_bg = mbg
                         inherited_els.extend(mels)
+                        if master_path not in placeholder_cache:
+                            try:
+                                mroot = (
+                                    ET.fromstring(zf.read(master_path))
+                                    if master_path in zf.namelist()
+                                    else None
+                                )
+                            except Exception:
+                                mroot = None
+                            if mroot is not None:
+                                master_tx = extract_master_text_styles(mroot)
+                                master_phs = load_placeholder_layer(master_path, [], master_tx)
+                            master_tx_cache[master_path] = master_tx
+                            placeholder_cache[master_path] = master_phs
+                        master_phs = placeholder_cache.get(master_path, [])
+                        master_tx = master_tx_cache.get(master_path, {})
+                    if layout_path not in placeholder_cache:
+                        placeholder_cache[layout_path] = load_placeholder_layer(
+                            layout_path, master_phs, master_tx
+                        )
+                    layout_phs = placeholder_cache.get(layout_path, [])
                     lbg, lels = load_backdrop(layout_path)
                     if lbg:
                         inherited_bg = lbg
@@ -1140,8 +1364,12 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                             font_size = 0.0
                             bold = False
                             align = "left"
+                            align_explicit = False
                             shape = "rect"
                             lines: list[str] = []
+                            ph_el = next((el for el in child.iter() if local(el.tag) == "ph"), None)
+                            ph_type = (ph_el.attrib.get("type") or "").strip() if ph_el is not None else ""
+                            ph_idx = (ph_el.attrib.get("idx") or "").strip() if ph_el is not None else ""
                             sp_pr = next((el for el in child if local(el.tag) == "spPr"), None)
                             if sp_pr is not None:
                                 for sub in sp_pr.iter():
@@ -1182,11 +1410,12 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                                 for psub in p_el.iter():
                                     plt = local(psub.tag)
                                     if plt == "pPr":
-                                        al = psub.attrib.get("algn") or ""
-                                        if al == "ctr":
-                                            align = "center"
-                                        elif al == "r":
-                                            align = "right"
+                                        al = (psub.attrib.get("algn") or "").strip()
+                                        if al:
+                                            align = (
+                                                "center" if al == "ctr" else "right" if al == "r" else "left"
+                                            )
+                                            align_explicit = True
                                         if el_line_spacing == 0.0:
                                             for lsub in psub.iter():
                                                 if local(lsub.tag) == "spcPct":
@@ -1309,29 +1538,75 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                                             "underline": False,
                                         })
                                     el_runs.extend(p_runs)
-                            if w > 1.0 and h > 1.0:
-                                joined = "\n".join(lines)
-                                if joined:
-                                    final_font = font_size * el_font_scale if el_font_scale < 0.999 else font_size
-                                    if el_font_scale < 0.999:
-                                        for rr in el_runs:
-                                            if rr.get("font_size", 0.0) > 1.0:
-                                                rr["font_size"] *= el_font_scale
-                                    elements.append({
-                                        "kind": "text", "x": x, "y": y, "w": w, "h": h,
-                                        "text": joined, "fill": fill, "color": color,
-                                        "font_size": final_font, "font_family": el_font_family,
-                                        "bold": bold, "align": align, "src": "", "shape": shape,
-                                        "no_wrap": el_no_wrap, "line_spacing": el_line_spacing,
-                                        "runs": el_runs,
-                                    })
-                                elif fill:
-                                    elements.append({
-                                        "kind": "rect", "x": x, "y": y, "w": w, "h": h,
-                                        "text": "", "fill": fill, "color": "",
-                                        "font_size": 0.0, "font_family": "", "bold": False,
-                                        "align": "left", "src": "", "shape": shape, "runs": [],
-                                    })
+                            joined = "\n".join(lines)
+                            base_ph = (
+                                match_placeholder(layout_phs, ph_type, ph_idx)
+                                if ph_el is not None
+                                else None
+                            )
+                            eff_x, eff_y, eff_w, eff_h = x, y, w, h
+                            if (
+                                (eff_w <= 1.0 or eff_h <= 1.0)
+                                and base_ph is not None
+                                and base_ph["w"] > 1.0
+                                and base_ph["h"] > 1.0
+                            ):
+                                eff_x, eff_y, eff_w, eff_h = (
+                                    base_ph["x"], base_ph["y"], base_ph["w"], base_ph["h"]
+                                )
+                            if joined:
+                                if eff_w <= 1.0 or eff_h <= 1.0:
+                                    sx = slide_w / 960.0
+                                    sy = slide_h / 540.0
+                                    existing_texts = sum(
+                                        1 for e in elements if e.get("kind") == "text"
+                                    )
+                                    if existing_texts == 0:
+                                        eff_x, eff_y, eff_w, eff_h = (
+                                            56.0 * sx, 56.0 * sy, 848.0 * sx, 110.0 * sy
+                                        )
+                                    else:
+                                        eff_x = 56.0 * sx
+                                        eff_y = min(
+                                            182.0 + (existing_texts - 1) * 120.0, 420.0
+                                        ) * sy
+                                        eff_w = 848.0 * sx
+                                        eff_h = 300.0 * sy
+                                if base_ph is not None:
+                                    if font_size == 0.0:
+                                        font_size = base_ph["font_size"]
+                                    if not color:
+                                        color = base_ph["color"]
+                                    if not el_font_family:
+                                        el_font_family = base_ph["font_family"]
+                                    if not bold:
+                                        bold = bool(base_ph["bold"])
+                                    if not align_explicit and base_ph["align"]:
+                                        align = base_ph["align"]
+                                    if not el_no_wrap:
+                                        el_no_wrap = bool(base_ph["no_wrap"])
+                                    if el_line_spacing == 0.0:
+                                        el_line_spacing = base_ph["line_spacing"]
+                                final_font = font_size * el_font_scale if el_font_scale < 0.999 else font_size
+                                if el_font_scale < 0.999:
+                                    for rr in el_runs:
+                                        if rr.get("font_size", 0.0) > 1.0:
+                                            rr["font_size"] *= el_font_scale
+                                elements.append({
+                                    "kind": "text", "x": eff_x, "y": eff_y, "w": eff_w, "h": eff_h,
+                                    "text": joined, "fill": fill, "color": color,
+                                    "font_size": final_font, "font_family": el_font_family,
+                                    "bold": bold, "align": align, "src": "", "shape": shape,
+                                    "no_wrap": el_no_wrap, "line_spacing": el_line_spacing,
+                                    "runs": el_runs,
+                                })
+                            elif fill and w > 1.0 and h > 1.0:
+                                elements.append({
+                                    "kind": "rect", "x": x, "y": y, "w": w, "h": h,
+                                    "text": "", "fill": fill, "color": "",
+                                    "font_size": 0.0, "font_family": "", "bold": False,
+                                    "align": "left", "src": "", "shape": shape, "runs": [],
+                                })
                         elif tag == "pic":
                             x = y = w = h = 0.0
                             rid = ""
