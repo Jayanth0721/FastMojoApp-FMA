@@ -1228,6 +1228,37 @@ pub fn FsQuickLook(
                                                                                         div { key: "sel-{si}-{ei}", class: "gdoc-slide-el", style: "{st}" }
                                                                                     }
                                                                                 }
+                                                                                "chart" => {
+                                                                                    let st = format!("left:{lp:.2}%;top:{tp:.2}%;width:{wp:.2}%;height:{hp:.2}%;");
+                                                                                    let lines: Vec<&str> = el.text.lines().collect();
+                                                                                    rsx! {
+                                                                                        div { key: "sel-{si}-{ei}", class: "gdoc-slide-el gdoc-slide-special is-chart", style: "{st}",
+                                                                                            span { class: "gdoc-slide-special-tag", "Chart" }
+                                                                                            if let Some(title) = lines.first() {
+                                                                                                div { class: "gdoc-slide-special-title", "{title}" }
+                                                                                            }
+                                                                                            div { class: "gdoc-slide-special-body",
+                                                                                                for (li, line) in lines.iter().skip(1).enumerate() {
+                                                                                                    div { key: "scl-{si}-{ei}-{li}", "{line}" }
+                                                                                                }
+                                                                                            }
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                                "diagram" => {
+                                                                                    let st = format!("left:{lp:.2}%;top:{tp:.2}%;width:{wp:.2}%;height:{hp:.2}%;");
+                                                                                    let lines: Vec<&str> = el.text.lines().collect();
+                                                                                    rsx! {
+                                                                                        div { key: "sel-{si}-{ei}", class: "gdoc-slide-el gdoc-slide-special is-diagram", style: "{st}",
+                                                                                            span { class: "gdoc-slide-special-tag", "SmartArt" }
+                                                                                            div { class: "gdoc-slide-special-body",
+                                                                                                for (li, line) in lines.iter().enumerate() {
+                                                                                                    div { key: "sdl-{si}-{ei}-{li}", "{line}" }
+                                                                                                }
+                                                                                            }
+                                                                                        }
+                                                                                    }
+                                                                                }
                                                                                 _ => {
                                                                                     let fs_cqw = if el.font_size > 1.0 {
                                                                                         (el.font_size / sw) * 100.0
@@ -1253,8 +1284,14 @@ pub fn FsQuickLook(
                                                                                         _ => "",
                                                                                     };
                                                                                     let ff = css_font_family(&el.font_family);
+                                                                                    let lh = if el.line_spacing > 0.5 { el.line_spacing } else { 1.2 };
+                                                                                    let wrap_css = if el.no_wrap {
+                                                                                        "white-space:nowrap;overflow:visible;padding:0;".to_string()
+                                                                                    } else {
+                                                                                        "white-space:pre-wrap;overflow-wrap:anywhere;".to_string()
+                                                                                    };
                                                                                     let st = format!(
-                                                                                        "left:{lp:.2}%;top:{tp:.2}%;width:{wp:.2}%;height:{hp:.2}%;font-size:{fs_cqw:.2}cqw;font-weight:{fw};color:{col};text-align:{};{ff}{bg}{rad}",
+                                                                                        "left:{lp:.2}%;top:{tp:.2}%;width:{wp:.2}%;height:{hp:.2}%;font-size:{fs_cqw:.2}cqw;font-weight:{fw};color:{col};text-align:{};line-height:{lh:.2};{wrap_css}{ff}{bg}{rad}",
                                                                                         el.align
                                                                                     );
                                                                                     rsx! {

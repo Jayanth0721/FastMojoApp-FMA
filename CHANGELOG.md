@@ -2,6 +2,16 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.68]
+### Changed
+- **CSS cleanup (Low Impact roadmap)**: removed 42 exact duplicate rule blocks and 320 superseded same-selector/same-media property declarations from `frontend/assets/app.css` (466 lines) while preserving cascade order, fallback declarations, comments, and media contexts; added a CI guard against duplicate CSS rule blocks.
+- **PPTX/DOCX edge-case layout fidelity (Low Impact roadmap)**:
+  - **DOCX**: linearize Office Math (OMML) equations (fractions, scripts, radicals, n-ary operators, delimiters, functions, accents, matrices) into readable Cambria Math runs, collect inline runs nested in hyperlinks/insertions/SDTs, and render nested table content with `↳` markers.
+  - **PPTX**: extract SmartArt diagram text (`ppt/diagrams/*`) and chart titles/series/categories/values (`ppt/charts/*`) via slide relationships, capture inline slide equations, and preserve `bodyPr wrap="none"` plus paragraph line spacing for text layout metrics.
+  - **Rust `core-rs` parity**: nested DOCX table handling, SmartArt/chart summaries, and slide wrap/line-spacing metrics; frontend Quick Look renders chart/SmartArt cards and applies wrap and line-spacing hints.
+  - Added `tests/test_office_preview.py` coverage for OMML equations, nested tables, charts, SmartArt, slide equations, and layout metrics.
+- Rebuilt Dioxus web bundle and bumped release version to `v0.9.68` (`versionCode 32522`).
+
 ## [v0.9.67]
 ### Added
 - **Customizable Gesture Shortcuts** (Settings > Gesture Shortcuts): pick swipe and double-tap actions for Gallery and the Video Player, saved locally on the device (`fma_gesture_prefs`) with a **Reset Defaults** action.

@@ -1541,6 +1541,10 @@ pub struct OfficeSlideElement {
     #[serde(default)]
     pub shape: String,
     #[serde(default)]
+    pub no_wrap: bool,
+    #[serde(default)]
+    pub line_spacing: f64,
+    #[serde(default)]
     pub runs: Vec<OfficeTextRun>,
 }
 

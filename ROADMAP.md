@@ -1,6 +1,6 @@
 # FastMojoApp (FMA) — Product, Engineering & Growth Roadmap
 
-> **Current release line:** `v0.9.67` (`versionCode 32521`) - stay on `v0.9.x` until **Dioxus**, **FastAPI**, and the **latest LTS JDK** align cleanly for `v1.0.0`.
+> **Current release line:** `v0.9.68` (`versionCode 32522`) - stay on `v0.9.x` until **Dioxus**, **FastAPI**, and the **latest LTS JDK** align cleanly for `v1.0.0`.
 
 ## North Star Pitch
 **"Your offline files, media, and PDF studio — one app, zero cloud, zero ads."**
@@ -109,8 +109,8 @@ Lead with the 3 daily jobs FastMojoApp replaces:
 - [ ] **`music_cover_default.svg` animated via `<img>`** — verify/inline SVG if animations pause on older Android WebView versions.
 
 ### Low Impact
-- [ ] **Deduplicate double-layer `app.css` overrides** — consolidate older rules superseded by bottom `@media` / `!important` overrides so future layout changes stay predictable.
-- [ ] **PPTX/DOCX edge-case layout fidelity** — nested tables, SmartArt, charts, equations, and exact font-wrap metrics (hand-rolled XML parser vs LibreOffice/native renderer).
+- [x] **Deduplicate double-layer `app.css` overrides** - consolidated older rules superseded by bottom `@media` / `!important` overrides and removed exact duplicate rule blocks (466 lines) while preserving cascade/fallbacks, with a CI duplicate-rule guard (`v0.9.68`).
+- [x] **PPTX/DOCX edge-case layout fidelity** - nested tables (DOCX + PPTX), PPTX SmartArt/chart extraction, OMML equation linearization, and slide text wrap/line-spacing metrics with Python/Rust extraction parity and Quick Look cards (`v0.9.68`).
 - [x] **DOCX/PPTX/TXT page-1 thumbnails** — backend generates page-1 thumbnails for `.docx`/`.pptx` (via LibreOffice/Word → PDF → PyMuPDF page-1 render) and `.txt`/`.md`/`.rtf` (Pillow text render); served via `GET /api/fs/thumbnail?path=...` with disk cache; frontend `files.rs` renders thumbnails instead of format badges for these types.
 - [x] **Inline `document::eval(...)` cleanup** — added `frontend/src/components/js_bridge.rs` with typed helpers (`player_toggle`, `player_seek`, `set_player_volume`, `player_mute_toggle`, `player_screenshot`, `print_page`, `sleep`, `click_element`, `open_new_tab`, `set_orientation`, etc.); migrated ~15 repeated `document::eval` patterns in `media.rs` key-handler and UI buttons to the helpers.
 

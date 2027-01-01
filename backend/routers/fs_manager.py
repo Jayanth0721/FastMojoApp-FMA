@@ -332,6 +332,191 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
     def local(tag: str) -> str:
         return tag.rsplit("}", 1)[-1] if "}" in tag else tag
 
+    def omml_text(el: ET.Element) -> str:
+        """Linearize an OMML equation subtree into readable, searchable text."""
+        lt = local(el.tag)
+        if lt.endswith("Pr"):
+            return ""
+        if lt == "t":
+            return el.text or ""
+
+        def child(name: str) -> ET.Element | None:
+            return next((c for c in el if local(c.tag) == name), None)
+
+        def kids() -> str:
+            return "".join(omml_text(c) for c in el)
+
+        if lt == "m":
+            # DrawingML wrapper (<a14:m>) around OMML vs. OMML matrix (<m:m>).
+            if any(local(c.tag) in ("oMath", "oMathPara") for c in el):
+                return kids()
+            rows: list[str] = []
+            for mr in el:
+                if local(mr.tag) != "mr":
+                    continue
+                cells = [omml_text(e) for e in mr if local(e.tag) == "e"]
+                rows.append(", ".join(cells))
+            return "[" + "; ".join(rows) + "]" if rows else ""
+
+        if lt == "f":
+            num_el = child("num")
+            den_el = child("den")
+            num = omml_text(num_el) if num_el is not None else ""
+            den = omml_text(den_el) if den_el is not None else ""
+            if any(op in num for op in ("+", "-", " ")):
+                num = f"({num})"
+            if any(op in den for op in ("+", "-", " ")):
+                den = f"({den})"
+            return f"{num}/{den}"
+
+        if lt in ("sSup", "sSub", "sSubSup"):
+            base_el = child("e")
+            base = omml_text(base_el) if base_el is not None else ""
+            out = base
+            if lt in ("sSub", "sSubSup"):
+                sub_el = child("sub")
+                if sub_el is not None:
+                    out += "_" + omml_text(sub_el)
+            if lt in ("sSup", "sSubSup"):
+                sup_el = child("sup")
+                if sup_el is not None:
+                    out += "^" + omml_text(sup_el)
+            return out
+
+        if lt == "rad":
+            deg_el = child("deg")
+            e_el = child("e")
+            deg = omml_text(deg_el) if deg_el is not None else ""
+            expr = omml_text(e_el) if e_el is not None else ""
+            prefix = deg if deg else ""
+            return f"{prefix}√({expr})"
+
+        if lt == "nary":
+            chr_val = "∑"
+            pr = child("naryPr")
+            if pr is not None:
+                chr_el = next((c for c in pr if local(c.tag) == "chr"), None)
+                if chr_el is not None:
+                    chr_val = next((v for k, v in chr_el.attrib.items() if local(k) == "val"), chr_val) or chr_val
+            sub_el = child("sub")
+            sup_el = child("sup")
+            e_el = child("e")
+            out = chr_val
+            if sub_el is not None:
+                s = omml_text(sub_el)
+                if s:
+                    out += "_" + s
+            if sup_el is not None:
+                s = omml_text(sup_el)
+                if s:
+                    out += "^" + s
+            expr = omml_text(e_el) if e_el is not None else ""
+            return out + ((" " + expr) if expr else "")
+
+        if lt == "d":
+            beg, end = "(", ")"
+            pr = child("dPr")
+            if pr is not None:
+                for c in pr:
+                    clt = local(c.tag)
+                    val = next((v for k, v in c.attrib.items() if local(k) == "val"), "")
+                    if clt == "begChr":
+                        beg = val
+                    elif clt == "endChr":
+                        end = val
+            inner = ", ".join(omml_text(c) for c in el if local(c.tag) == "e")
+            return f"{beg}{inner}{end}"
+
+        if lt == "func":
+            fn_el = child("fName")
+            e_el = child("e")
+            fn = omml_text(fn_el) if fn_el is not None else ""
+            expr = omml_text(e_el) if e_el is not None else ""
+            return f"{fn} {expr}".strip()
+
+        if lt == "limLow":
+            e_el = child("e")
+            lim_el = child("lim")
+            base = omml_text(e_el) if e_el is not None else ""
+            lim = omml_text(lim_el) if lim_el is not None else ""
+            return f"{base}_{lim}"
+
+        if lt == "limUpp":
+            e_el = child("e")
+            lim_el = child("lim")
+            base = omml_text(e_el) if e_el is not None else ""
+            lim = omml_text(lim_el) if lim_el is not None else ""
+            return f"{base}^{lim}"
+
+        if lt == "eqArr":
+            return "\n".join(omml_text(c).strip() for c in el if local(c.tag) == "e" and omml_text(c).strip())
+
+        if lt == "acc":
+            e_el = child("e")
+            base = omml_text(e_el) if e_el is not None else ""
+            pr = child("accPr")
+            ch = "^"
+            if pr is not None:
+                ch_el = next((c for c in pr if local(c.tag) == "chr"), None)
+                if ch_el is not None:
+                    ch = next((v for k, v in ch_el.attrib.items() if local(k) == "val"), ch) or ch
+            return f"{base}{ch}"
+
+        return kids()
+
+    def docx_plain_text(el: ET.Element) -> str:
+        parts: list[str] = []
+        for child in el:
+            lt = local(child.tag)
+            if lt.endswith("Pr"):
+                continue
+            if lt == "t":
+                parts.append(child.text or "")
+            elif lt == "tab":
+                parts.append(" ")
+            elif lt == "br":
+                parts.append("\n")
+            elif lt in ("oMath", "oMathPara") or (lt == "m" and any(local(c.tag) in ("oMath", "oMathPara") for c in child)):
+                parts.append(omml_text(child))
+            else:
+                parts.append(docx_plain_text(child))
+        return "".join(parts)
+
+    def docx_cell_text(tc: ET.Element, depth: int = 0) -> str:
+        parts: list[str] = []
+
+        def walk(node: ET.Element) -> None:
+            for child in node:
+                lt = local(child.tag)
+                if lt == "p":
+                    txt = docx_plain_text(child).strip()
+                    if txt:
+                        parts.append(txt)
+                elif lt == "tbl" and depth < 6:
+                    nested = docx_table_rows(child, depth + 1)
+                    if nested:
+                        lines = ["↳ Nested table:"] + ["↳ " + " | ".join(r) for r in nested]
+                        parts.append("\n".join(lines))
+                elif lt in ("sdt", "sdtContent", "customXml", "ins"):
+                    walk(child)
+
+        walk(tc)
+        return "\n".join(parts).strip()
+
+    def docx_table_rows(tbl: ET.Element, depth: int = 0) -> list[list[str]]:
+        out: list[list[str]] = []
+        for tr in tbl:
+            if local(tr.tag) != "tr":
+                continue
+            row: list[str] = []
+            for tc in tr:
+                if local(tc.tag) != "tc":
+                    continue
+                row.append(docx_cell_text(tc, depth))
+            if any(row):
+                out.append(row[:40])
+        return out
+
     def img_mime(name: str) -> str | None:
         e = name.rsplit(".", 1)[-1].lower() if "." in name else ""
         return {
@@ -415,61 +600,83 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                                 has_page_break = True
                     runs: list[dict[str, Any]] = []
                     txt_parts: list[str] = []
-                    for r_el in child:
-                        if local(r_el.tag) != "r":
-                            continue
-                        r_font = ""
-                        r_size = 0.0
-                        r_color = ""
-                        r_bold = False
-                        r_italic = False
-                        r_under = False
-                        r_parts: list[str] = []
-                        for rsub in r_el.iter():
-                            rlt = local(rsub.tag)
-                            if rlt == "rFonts":
-                                f = next((v for k, v in rsub.attrib.items() if local(k) in ("ascii", "hAnsi")), "")
-                                if f:
-                                    r_font = f
-                            elif rlt == "sz":
-                                val = next((v for k, v in rsub.attrib.items() if local(k) == "val"), "")
-                                try:
-                                    if val:
-                                        r_size = (float(val) / 2.0) * (96.0 / 72.0)
-                                except Exception:
-                                    pass
-                            elif rlt == "color":
-                                val = next((v for k, v in rsub.attrib.items() if local(k) == "val"), "").strip().lstrip("#")
-                                if len(val) == 6:
-                                    r_color = f"#{val}"
-                            elif rlt == "b":
-                                val = next((v for k, v in rsub.attrib.items() if local(k) == "val"), "1")
-                                r_bold = val != "0"
-                            elif rlt == "i":
-                                val = next((v for k, v in rsub.attrib.items() if local(k) == "val"), "1")
-                                r_italic = val != "0"
-                            elif rlt == "u":
-                                val = next((v for k, v in rsub.attrib.items() if local(k) == "val"), "single")
-                                r_under = val != "none"
-                            elif rlt == "t" and rsub.text:
-                                r_parts.append(rsub.text)
-                            elif rlt == "tab":
-                                r_parts.append(" ")
-                            elif rlt == "br":
-                                r_parts.append("\n")
-                        r_txt = "".join(r_parts)
-                        if r_txt:
-                            txt_parts.append(r_txt)
-                            runs.append({
-                                "text": r_txt,
-                                "font_family": r_font,
-                                "font_size": r_size,
-                                "color": r_color,
-                                "bold": r_bold,
-                                "italic": r_italic,
-                                "underline": r_under,
-                            })
-                    txt = "".join(txt_parts).strip() or "".join(el.text or "" for el in child.iter() if local(el.tag) == "t").strip()
+
+                    def collect_inline(node: ET.Element) -> None:
+                        for r_el in node:
+                            rlt = local(r_el.tag)
+                            if rlt in ("oMath", "oMathPara") or (
+                                rlt == "m" and any(local(c.tag) in ("oMath", "oMathPara") for c in r_el)
+                            ):
+                                mtxt = omml_text(r_el).strip()
+                                if mtxt:
+                                    txt_parts.append(mtxt)
+                                    runs.append({
+                                        "text": mtxt,
+                                        "font_family": "Cambria Math",
+                                        "font_size": 0.0,
+                                        "color": "",
+                                        "bold": False,
+                                        "italic": True,
+                                        "underline": False,
+                                    })
+                                continue
+                            if rlt == "r":
+                                r_font = ""
+                                r_size = 0.0
+                                r_color = ""
+                                r_bold = False
+                                r_italic = False
+                                r_under = False
+                                r_parts: list[str] = []
+                                for rsub in r_el.iter():
+                                    sublt = local(rsub.tag)
+                                    if sublt == "rFonts":
+                                        f = next((v for k, v in rsub.attrib.items() if local(k) in ("ascii", "hAnsi")), "")
+                                        if f:
+                                            r_font = f
+                                    elif sublt == "sz":
+                                        val = next((v for k, v in rsub.attrib.items() if local(k) == "val"), "")
+                                        try:
+                                            if val:
+                                                r_size = (float(val) / 2.0) * (96.0 / 72.0)
+                                        except Exception:
+                                            pass
+                                    elif sublt == "color":
+                                        val = next((v for k, v in rsub.attrib.items() if local(k) == "val"), "").strip().lstrip("#")
+                                        if len(val) == 6:
+                                            r_color = f"#{val}"
+                                    elif sublt == "b":
+                                        val = next((v for k, v in rsub.attrib.items() if local(k) == "val"), "1")
+                                        r_bold = val != "0"
+                                    elif sublt == "i":
+                                        val = next((v for k, v in rsub.attrib.items() if local(k) == "val"), "1")
+                                        r_italic = val != "0"
+                                    elif sublt == "u":
+                                        val = next((v for k, v in rsub.attrib.items() if local(k) == "val"), "single")
+                                        r_under = val != "none"
+                                    elif sublt == "t" and rsub.text:
+                                        r_parts.append(rsub.text)
+                                    elif sublt == "tab":
+                                        r_parts.append(" ")
+                                    elif sublt == "br":
+                                        r_parts.append("\n")
+                                r_txt = "".join(r_parts)
+                                if r_txt:
+                                    txt_parts.append(r_txt)
+                                    runs.append({
+                                        "text": r_txt,
+                                        "font_family": r_font,
+                                        "font_size": r_size,
+                                        "color": r_color,
+                                        "bold": r_bold,
+                                        "italic": r_italic,
+                                        "underline": r_under,
+                                    })
+                            elif rlt in ("hyperlink", "ins", "smartLink", "smartTag", "sdt", "sdtContent", "fldSimple"):
+                                collect_inline(r_el)
+
+                    collect_inline(child)
+                    txt = "".join(txt_parts).strip() or docx_plain_text(child).strip()
                     if txt:
                         if len(blocks) < 600:
                             blocks.append({"kind": kind, "text": txt, "runs": runs})
@@ -479,23 +686,12 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                         pages.append({"title": f"Page {len(pages) + 1}", "blocks": blocks, "rows": [], "images": [], "links": []})
                         blocks = []
                 elif tag == "tbl":
-                    for tr in child:
-                        if local(tr.tag) != "tr":
-                            continue
-                        row: list[str] = []
-                        for tc in tr:
-                            if local(tc.tag) != "tc":
-                                continue
-                            ct = "\n".join(
-                                "".join(t.text or "" for t in pp.iter() if local(t.tag) == "t").strip()
-                                for pp in tc.iter()
-                                if local(pp.tag) == "p"
-                            ).strip()
-                            row.append(ct)
-                        if row and len(rows) < 200:
-                            rows.append(row[:40])
-                        elif len(rows) >= 200:
+                    for row in docx_table_rows(child):
+                        if len(rows) < 200:
+                            rows.append(row)
+                        else:
                             truncated = True
+                            break
             imgs, links = read_rels(zf, "word/_rels/document.xml.rels", "word", 20)
             if not imgs:
                 for n in zf.namelist():
@@ -598,10 +794,11 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                 except Exception:
                     pass
 
-            def parse_slide_rid_map(rels_name: str) -> dict[str, str]:
+            def parse_slide_rels(rels_name: str) -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
                 rmap: dict[str, str] = {}
+                targets: dict[str, tuple[str, str]] = {}
                 if rels_name not in zf.namelist():
-                    return rmap
+                    return rmap, targets
                 try:
                     rr = ET.fromstring(zf.read(rels_name))
                     for el in rr.iter():
@@ -610,8 +807,14 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                         rtype = (el.attrib.get("Type") or "").lower()
                         rid = el.attrib.get("Id") or ""
                         target = (el.attrib.get("Target") or "").strip()
-                        if rid and "/image" in rtype:
-                            resolved = posixpath.normpath(posixpath.join("ppt/slides", target.replace("\\", "/"))).lstrip("/")
+                        tmode = (el.attrib.get("TargetMode") or "").lower()
+                        if not rid or not target or tmode == "external":
+                            continue
+                        resolved = posixpath.normpath(
+                            posixpath.join("ppt/slides", target.replace("\\", "/"))
+                        ).lstrip("/")
+                        targets[rid] = (rtype, resolved)
+                        if "/image" in rtype:
                             if resolved.startswith("ppt/media/") and img_mime(resolved) and resolved in zf.namelist():
                                 try:
                                     info = zf.getinfo(resolved)
@@ -621,7 +824,78 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                                     pass
                 except Exception:
                     pass
-                return rmap
+                return rmap, targets
+
+            def extract_diagram_text(xml_path: str) -> str:
+                if xml_path not in zf.namelist():
+                    return ""
+                try:
+                    root = ET.fromstring(zf.read(xml_path))
+                    lines: list[str] = []
+                    seen: set[str] = set()
+                    for pt in root.iter():
+                        if local(pt.tag) != "pt":
+                            continue
+                        txt = "".join(
+                            sub.text or "" for sub in pt.iter() if local(sub.tag) == "t"
+                        ).strip()
+                        if txt and txt not in seen:
+                            seen.add(txt)
+                            lines.append(txt)
+                    if not lines:
+                        for sub in root.iter():
+                            if local(sub.tag) == "t" and sub.text:
+                                txt = sub.text.strip()
+                                if txt and txt not in seen:
+                                    seen.add(txt)
+                                    lines.append(txt)
+                    return "\n".join(lines[:40])
+                except Exception:
+                    return ""
+
+            def extract_chart_text(xml_path: str) -> str:
+                if xml_path not in zf.namelist():
+                    return ""
+                try:
+                    root = ET.fromstring(zf.read(xml_path))
+                except Exception:
+                    return ""
+                title_parts: list[str] = []
+                for el in root.iter():
+                    if local(el.tag) == "title":
+                        txt = "".join(
+                            sub.text or "" for sub in el.iter() if local(sub.tag) == "t"
+                        ).strip()
+                        if txt:
+                            title_parts.append(txt)
+                series_lines: list[str] = []
+                for ser in root.iter():
+                    if local(ser.tag) != "ser":
+                        continue
+                    name = ""
+                    cats: list[str] = []
+                    vals: list[str] = []
+                    for sub in ser:
+                        lt = local(sub.tag)
+                        if lt == "tx" and not name:
+                            v = next((x.text or "" for x in sub.iter() if local(x.tag) in ("v", "t")), "")
+                            name = v.strip()
+                        elif lt == "cat":
+                            cats = [(x.text or "").strip() for x in sub.iter() if local(x.tag) == "v"]
+                        elif lt == "val":
+                            vals = [(x.text or "").strip() for x in sub.iter() if local(x.tag) == "v"]
+                    if not name and not vals:
+                        continue
+                    if not name:
+                        name = f"Series {len(series_lines) + 1}"
+                    pairs: list[str] = []
+                    for i, val in enumerate(vals[:12]):
+                        cat = cats[i] if i < len(cats) else ""
+                        pairs.append(f"{cat} = {val}" if cat else val)
+                    series_lines.append(name + (": " + ", ".join(pairs) if pairs else ""))
+                out = [f"Chart: {title_parts[0]}" if title_parts else "Chart"]
+                out.extend(series_lines[:8])
+                return "\n".join(out)
 
             def srgb_hex(el: ET.Element) -> str:
                 val = (el.attrib.get("val") or "").strip().lstrip("#")
@@ -812,7 +1086,7 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                 sl_root = ET.fromstring(zf.read(sname))
                 rels_name = f"ppt/slides/_rels/slide{num}.xml.rels"
                 simgs, slinks = read_rels(zf, rels_name, "ppt/slides", 16)
-                rid_map = parse_slide_rid_map(rels_name)
+                rid_map, rel_targets = parse_slide_rels(rels_name)
                 blocks = []
                 elements: list[dict[str, Any]] = []
                 trows: list[list[str]] = []
@@ -884,14 +1158,19 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                                         fill = resolve_clr(sub)
                             el_font_family = ""
                             el_font_scale = 1.0
+                            el_no_wrap = False
+                            el_line_spacing = 0.0
                             for na in child.iter():
-                                if local(na.tag) == "normAutofit" and na.attrib.get("fontScale"):
+                                nlt = local(na.tag)
+                                if nlt == "normAutofit" and na.attrib.get("fontScale"):
                                     try:
                                         ratio = float(na.attrib["fontScale"]) / 100000.0
                                         if 0.25 <= ratio <= 1.0:
                                             el_font_scale = ratio
                                     except Exception:
                                         pass
+                                elif nlt == "bodyPr" and (na.attrib.get("wrap") or "") == "none":
+                                    el_no_wrap = True
                             el_runs: list[dict[str, Any]] = []
                             auto_num = 0
                             for p_el in child.iter():
@@ -908,6 +1187,16 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                                             align = "center"
                                         elif al == "r":
                                             align = "right"
+                                        if el_line_spacing == 0.0:
+                                            for lsub in psub.iter():
+                                                if local(lsub.tag) == "spcPct":
+                                                    try:
+                                                        v = float(lsub.attrib.get("val") or 0) / 100000.0
+                                                    except Exception:
+                                                        v = 0.0
+                                                    if 0.5 <= v <= 3.0:
+                                                        el_line_spacing = v
+                                                        break
                                     elif plt == "buAutoNum":
                                         try:
                                             start = int(psub.attrib.get("startAt") or 1)
@@ -942,6 +1231,22 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                                     if rlt == "br":
                                         p_parts.append("\n")
                                         p_runs.append({"text": "\n", "font_family": "", "font_size": 0.0, "color": "", "bold": False, "italic": False, "underline": False})
+                                        continue
+                                    if rlt in ("m", "oMath", "oMathPara") or (
+                                        rlt == "r" and any(local(x.tag) in ("oMath", "oMathPara") for x in r_el.iter())
+                                    ):
+                                        mtxt = omml_text(r_el).strip()
+                                        if mtxt:
+                                            p_parts.append(mtxt)
+                                            p_runs.append({
+                                                "text": mtxt,
+                                                "font_family": "Cambria Math",
+                                                "font_size": font_size,
+                                                "color": color,
+                                                "bold": False,
+                                                "italic": True,
+                                                "underline": False,
+                                            })
                                         continue
                                     if rlt != "r":
                                         continue
@@ -1017,6 +1322,7 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                                         "text": joined, "fill": fill, "color": color,
                                         "font_size": final_font, "font_family": el_font_family,
                                         "bold": bold, "align": align, "src": "", "shape": shape,
+                                        "no_wrap": el_no_wrap, "line_spacing": el_line_spacing,
                                         "runs": el_runs,
                                     })
                                 elif fill:
@@ -1046,6 +1352,15 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                                     "font_size": 0.0, "bold": False, "align": "left", "src": rid_map[rid], "shape": "",
                                 })
                         elif tag == "graphicFrame":
+                            gx = gy = gw = gh = 0.0
+                            for sub in child.iter():
+                                lt = local(sub.tag)
+                                if lt == "off":
+                                    gx = float(sub.attrib.get("x") or 0) / EMU_PER_PX
+                                    gy = float(sub.attrib.get("y") or 0) / EMU_PER_PX
+                                elif lt == "ext":
+                                    gw = float(sub.attrib.get("cx") or 0) / EMU_PER_PX
+                                    gh = float(sub.attrib.get("cy") or 0) / EMU_PER_PX
                             for tbl in child.iter():
                                 if local(tbl.tag) != "tbl":
                                     continue
@@ -1064,6 +1379,41 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                                         r_cells.append(ct)
                                     if any(r_cells) and len(trows) < 40:
                                         trows.append(r_cells[:40])
+                            special_rid = ""
+                            for sub in child.iter():
+                                lt = local(sub.tag)
+                                if lt == "relIds":
+                                    special_rid = next(
+                                        (v for k, v in sub.attrib.items() if local(k) == "dm"), ""
+                                    )
+                                    if special_rid:
+                                        break
+                                if lt == "chart":
+                                    special_rid = next(
+                                        (v for k, v in sub.attrib.items() if local(k) == "id"), ""
+                                    )
+                                    if special_rid:
+                                        break
+                            target = rel_targets.get(special_rid)
+                            if target and gw > 1.0 and gh > 1.0 and len(elements) < 120:
+                                rtype, tpath = target
+                                special_kind = ""
+                                special_text = ""
+                                if "diagramdata" in rtype or "/diagrams/" in tpath:
+                                    special_kind = "diagram"
+                                    special_text = extract_diagram_text(tpath)
+                                elif "/chart" in rtype or "/charts/" in tpath:
+                                    special_kind = "chart"
+                                    special_text = extract_chart_text(tpath)
+                                if special_kind and special_text:
+                                    elements.append({
+                                        "kind": special_kind, "x": gx, "y": gy, "w": gw, "h": gh,
+                                        "text": special_text, "fill": "", "color": "",
+                                        "font_size": 14.0, "font_family": "", "bold": False,
+                                        "align": "left", "src": "", "shape": "roundRect",
+                                        "no_wrap": False, "line_spacing": 1.25, "runs": [],
+                                    })
+                                    blocks.append({"kind": "paragraph", "text": special_text})
                 if not bg_color and inherited_bg:
                     bg_color = inherited_bg
                 if inherited_els:

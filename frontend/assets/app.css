@@ -991,44 +991,20 @@ select.input option {
 .home-dashboard {
   display: flex;
   flex-direction: column;
-  gap: 24px;
   width: 100%;
 }
 
 .welcome-hero {
-  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 24px;
-  padding: 26px 28px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-xl);
-  overflow: hidden;
-  box-shadow: var(--shadow-sm);
 }
 
 .welcome-hero-copy {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  max-width: 600px;
   z-index: 1;
-}
-
-.welcome-hero-copy h1 {
-  font-family: var(--font-display);
-  font-size: clamp(1.55rem, 2.5vw, 1.95rem);
-  font-weight: 700;
-  letter-spacing: -0.025em;
-  color: var(--text-primary);
-}
-
-.welcome-hero-copy p {
-  font-size: 0.94rem;
-  color: var(--text-secondary);
-  line-height: 1.5;
 }
 
 .welcome-hero-art {
@@ -1040,25 +1016,11 @@ select.input option {
   opacity: 0.88;
 }
 
-.home-section {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
 .home-section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-}
-
-.home-section-head h2 {
-  font-family: var(--font-display);
-  font-size: 1rem;
-  font-weight: 700;
-  color: var(--text-primary);
-  letter-spacing: -0.015em;
 }
 
 .view-all-link {
@@ -1081,12 +1043,6 @@ select.input option {
 .home-storage-card {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 18px 20px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-xl);
-  box-shadow: var(--shadow-sm);
 }
 
 .home-storage-card-head {
@@ -1103,18 +1059,10 @@ select.input option {
   min-width: 0;
 }
 
-.home-storage-eyebrow {
-  font-size: 0.82rem;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
 .home-storage-path {
   max-width: min(60vw, 520px);
   min-width: 0;
   font-family: var(--font-mono);
-  font-size: 0.72rem;
-  color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1140,11 +1088,6 @@ select.input option {
 }
 
 .home-storage-used {
-  font-family: var(--font-display);
-  font-size: 1.9rem;
-  font-weight: 700;
-  letter-spacing: -0.03em;
-  line-height: 1.1;
   color: var(--text-primary);
 }
 
@@ -1152,12 +1095,6 @@ select.input option {
   font-size: 1.25rem;
   font-weight: 300;
   color: var(--border-strong);
-}
-
-.home-storage-total {
-  font-size: 1.05rem;
-  font-weight: 600;
-  color: var(--text-secondary);
 }
 
 .home-storage-bar {
@@ -1182,14 +1119,11 @@ select.input option {
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  font-size: 0.75rem;
-  color: var(--text-muted);
 }
 
 .home-storage-tiles {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
 }
 
 .home-storage-tile {
@@ -1201,18 +1135,9 @@ select.input option {
   gap: 12px;
   min-width: 0;
   min-height: 158px;
-  padding: 22px 16px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-xl);
-  box-shadow: var(--shadow-sm);
-  transition: transform 140ms ease, border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
 }
 
 .home-storage-tile:hover {
-  transform: translateY(-2px);
-  border-color: var(--border-strong);
-  background: var(--bg-surface-elevated);
   box-shadow: var(--shadow-md);
 }
 
@@ -1272,21 +1197,15 @@ select.input option {
 
 .home-storage-tile-meta strong {
   font-family: var(--font-display);
-  font-size: 1rem;
-  font-weight: 700;
-  color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .home-storage-tile-meta span {
-  font-size: 0.8rem;
-  color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-variant-numeric: tabular-nums;
 }
 
 @media (max-width: 900px) {
@@ -1582,13 +1501,6 @@ select.input option {
   color: var(--text-secondary);
 }
 
-.workspace-hero-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
 .media-controls {
   display: flex;
   align-items: center;
@@ -1628,11 +1540,6 @@ select.input option {
 }
 
 .filter-count {
-  font-size: 0.72rem;
-  font-weight: 600;
-  padding: 1px 6px;
-  border-radius: var(--radius-full);
-  background: var(--bg-surface-elevated);
   color: var(--text-muted);
 }
 
@@ -1884,7 +1791,6 @@ select.input option {
   max-width: 100%;
   max-height: 65vh;
   border-radius: var(--radius-md);
-  outline: none;
 }
 
 .player-audio {
@@ -3657,7 +3563,6 @@ video.player-video::-webkit-media-text-track-container {
   background: #ffffff;
   box-shadow: 0 0 8px rgba(0, 0, 0, 0.9), 0 0 0 2px #3b82f6;
   transform: translate(-50%, -50%);
-  opacity: 0;
   transition: opacity 120ms ease, transform 120ms ease;
   pointer-events: none;
 }
@@ -3726,8 +3631,6 @@ video.player-video::-webkit-media-text-track-container {
 }
 
 .play-pause-btn:hover {
-  transform: scale(1.06);
-  background: #2563eb;
   box-shadow: 0 10px 30px rgba(59, 130, 246, 0.75);
 }
 
@@ -4297,15 +4200,7 @@ video.player-video::-webkit-media-text-track-container {
 }
 
 .shortcuts-table td {
-  color: rgba(255, 255, 255, 0.95);
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
-}
-
-.shortcuts-table kbd {
-  background: rgba(255, 255, 255, 0.16);
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  color: #ffffff;
-  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.45);
 }
 
 .volume-slider-group {
@@ -4987,7 +4882,6 @@ video.player-video::-webkit-media-text-track-container {
   color: var(--text-muted);
 }
 
-
 /* ============================================================================
    Enhanced Filee-Inspired Converter & Batch Queue Styling
    ============================================================================ */
@@ -5376,7 +5270,6 @@ video.player-video::-webkit-media-text-track-container {
   align-items: center;
   gap: 6px;
 }
-
 
 /* ============================================================================
    Complete Component Polish (Media, Converter, Settings, Vault & Tabular Data)
@@ -6453,294 +6346,7 @@ video.player-video::-webkit-media-text-track-container {
    File & PDF Studio Mode Bar & Acrobat PDF Editor Tools
    ============================================================================ */
 
-.studio-mode-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 6px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-}
-
-.studio-mode-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 8px 14px;
-  border-radius: var(--radius-md);
-  font-size: 0.84rem;
-  font-weight: 600;
-  color: var(--text-secondary);
-  background: transparent;
-  border: 1px solid transparent;
-  transition: all 140ms ease;
-}
-
-.studio-mode-btn:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
-}
-
-.studio-mode-btn.active {
-  background: var(--primary);
-  color: #ffffff;
-  border-color: var(--primary);
-}
-
-.pdf-tool-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-
-.pdf-subcard {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: 16px 18px;
-  background: var(--bg-surface-elevated);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-}
-
-.pdf-controls-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 14px;
-}
-
-.pdf-two-cols {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 16px;
-}
-
-.pdf-op-box {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 14px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-}
-
-.pdf-op-box h3 {
-  font-size: 0.96rem;
-  font-weight: 700;
-  color: var(--text-primary);
-}
-
-.pdf-inline-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.pdf-inline-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
-  gap: 10px;
-}
-
-.pdf-field {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.pdf-toggle-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 0.84rem;
-  color: var(--text-primary);
-  cursor: pointer;
-}
-
-.pdf-toggle-check input {
-  accent-color: var(--primary);
-  width: 16px;
-  height: 16px;
-}
-
-.pdf-file-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.pdf-list-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 7px 10px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  font-size: 0.84rem;
-}
-
-.pdf-row-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.pdf-row-meta {
-  font-family: var(--font-mono);
-  font-size: 0.74rem;
-  color: var(--text-muted);
-}
-
-.pdf-row-btns {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.pdf-action-footer {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding-top: 8px;
-}
-
-.pdf-sign-workbench {
-  display: grid;
-  grid-template-columns: 1.5fr 0.8fr;
-  gap: 18px;
-  align-items: start;
-}
-
-.pdf-sign-controls {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.sig-pad-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.sig-pad-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.sig-ink-colors {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.sig-color-btn {
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  border: 2px solid var(--border-subtle);
-  cursor: pointer;
-}
-
-.sig-color-btn.active {
-  border-color: #ffffff;
-  box-shadow: 0 0 0 2px var(--primary);
-}
-
-.sig-canvas {
-  width: 100%;
-  height: 150px;
-  background: #ffffff;
-  border: 1.5px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  cursor: crosshair;
-  touch-action: none;
-}
-
-.pdf-pos-sliders {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 10px;
-  padding: 12px;
-  background: var(--bg-surface-elevated);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-}
-
-.pdf-preview-col {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-}
-
-.pdf-sheet-mockup {
-  position: relative;
-  width: 180px;
-  aspect-ratio: 0.77;
-  background: #ffffff;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  box-shadow: var(--shadow-md);
-  overflow: hidden;
-  padding: 16px 14px;
-}
-
-.pdf-sheet-lines {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-}
-
-.pdf-sheet-line {
-  height: 4px;
-  border-radius: 2px;
-  background: #e2e8f0;
-  width: 100%;
-}
-
-.pdf-sheet-line:nth-child(even) {
-  width: 78%;
-}
-
-.pdf-placement-marker {
-  position: absolute;
-  padding: 4px 6px;
-  border: 1.5px dashed #ef4444;
-  background: rgba(239, 68, 68, 0.14);
-  color: #dc2626;
-  font-family: var(--font-display);
-  font-size: 0.68rem;
-  font-weight: 700;
-  text-align: center;
-  border-radius: 3px;
-  pointer-events: none;
-}
-
-.ocr-result-box {
-  font-family: var(--font-mono);
-  font-size: 0.84rem;
-  line-height: 1.55;
-  resize: vertical;
-}
-
 @media (max-width: 900px) {
-  .pdf-sign-workbench {
-    grid-template-columns: 1fr;
-  }
 }
 
 /* ============================================================================
@@ -7037,7 +6643,6 @@ video.player-video::-webkit-media-text-track-container {
   }
 }
 
-
 /* ============================================================================
    Vault Plain Text (.txt) & Google Keep-Style Quick Notes Board
    ============================================================================ */
@@ -7317,7 +6922,6 @@ video.player-video::-webkit-media-text-track-container {
 
 [data-theme="dark"] .keep-color-lavender,
 .app.dark .keep-color-lavender { background: #211a30; border-color: #463569; }
-
 
 /* ============================================================================
    PdfCraft-Inspired 3-Pane PDF Workbench Styles
@@ -9503,7 +9107,6 @@ video.player-video::-webkit-media-text-track-container {
 
 /* MX Player-style audio fallback: app logo with a centered pause/play box */
 .music-card-art-fallback {
-  position: absolute;
   inset: 0;
   z-index: 2;
   display: flex;
@@ -14203,41 +13806,13 @@ video.player-video::-webkit-media-text-track-container {
 }
 
 @media (max-width: 980px) {
-  .fs-explorer {
-    height: auto;
-    min-height: 0;
-  }
-
-  .fs-layout {
-    flex-direction: column;
-  }
-
-  .fs-sidebar {
-    width: 100%;
-    max-height: 132px;
-    flex-direction: row;
-    align-items: flex-start;
-    overflow-x: auto;
-    overflow-y: hidden;
-  }
 
   .fs-sidebar-head {
     display: none;
   }
 
-  .fs-sidebar-section {
-    flex-direction: row;
-    align-items: center;
-    flex-shrink: 0;
-  }
-
   .fs-sidebar-title {
     padding: 0 4px;
-    white-space: nowrap;
-  }
-
-  .fs-root-item {
-    width: auto;
     white-space: nowrap;
   }
 
@@ -14258,10 +13833,6 @@ video.player-video::-webkit-media-text-track-container {
   .fs-title-path {
     display: none;
   }
-  .fs-explorer { padding-bottom: 96px; }
-  .fs-sidebar { max-height: none; align-items: center; max-width: 100%; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
-  .fs-sidebar::-webkit-scrollbar { display: none; }
-  .fs-root-item { flex-shrink: 0; }
   .fs-status-hint, .fs-global-status { display: none !important; }
   .fs-statusbar { flex-wrap: wrap; gap: 6px; font-size: 0.72rem; position: relative; z-index: 1; }
 }
@@ -14288,16 +13859,6 @@ video.player-video::-webkit-media-text-track-container {
   .fs-list-row {
     grid-template-columns: minmax(0, 1fr) 84px !important;
   }
-  .fs-filter-chips { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; padding-bottom: 2px; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
-  .fs-filter-chips::-webkit-scrollbar { display: none; }
-  .fs-chip, .fs-filter-label { flex-shrink: 0; }
-  .fs-action-row { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
-  .fs-action-row::-webkit-scrollbar { display: none; }
-  .fs-action-row > * { flex-shrink: 0; }
-  .fs-nav-row { flex-wrap: wrap; }
-  .fs-breadcrumbs { flex: 1 1 100%; flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
-  .fs-breadcrumbs::-webkit-scrollbar { display: none; }
-  .fs-crumb { max-width: 140px; flex-shrink: 0; }
   .fs-tabs-bar { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
   .fs-tabs-bar::-webkit-scrollbar { display: none; }
 }
@@ -15141,20 +14702,7 @@ video.player-video::-webkit-media-text-track-container {
 }
 
 .fs-chip {
-  padding: 2px 7px;
-  background: var(--bg-surface-elevated);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-full);
-  color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: 0.7rem;
-  cursor: pointer;
-}
-
-.fs-chip:hover {
-  border-color: var(--border-accent);
-  color: var(--primary);
-  background: var(--primary-light);
 }
 
 .fs-batch-status {
@@ -15898,7 +15446,6 @@ video.player-video::-webkit-media-text-track-container {
   color: var(--text-secondary);
 }
 
-
 /* Future Work & Support – White Paper Checklist */
 .roadmap-page {
   display: flex;
@@ -16076,7 +15623,6 @@ video.player-video::-webkit-media-text-track-container {
     flex-direction: column;
   }
 }
-
 
 /* Final cascade-winning mobile File Manager layout overrides */
 @media (max-width: 980px) {
@@ -16385,16 +15931,7 @@ video.player-video::-webkit-media-text-track-container {
 
 /* Remove excess empty space below Quick File Convert on stacked/mobile Home layout */
 @media (max-width: 1100px) {
-    .main-content {
-        flex: 0 0 auto;
-        padding-bottom: 14px;
-    }
-    .home-dashboard {
-        gap: 14px;
-        padding-bottom: 0;
-    }
     .home-bottom-grid {
-        align-items: start;
         gap: 14px;
     }
     .home-bottom-grid > .home-section {
@@ -17401,7 +16938,6 @@ video.player-video::-webkit-media-text-track-container {
         flex: 0 0 auto !important;
         min-height: 0 !important;
         height: auto !important;
-        gap: 14px !important;
         padding-bottom: 0 !important;
         margin-bottom: 0 !important;
     }
@@ -18395,6 +17931,58 @@ video.player-video::-webkit-media-text-track-container {
     display: block;
 }
 
+.gdoc-slide-el.gdoc-slide-special {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    overflow: hidden;
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    color: #0f172a;
+    font-size: 1.35cqw;
+    line-height: 1.3;
+}
+
+.gdoc-slide-el.gdoc-slide-special.is-diagram {
+    background: #eff6ff;
+    border-color: #93c5fd;
+}
+
+.gdoc-slide-el.gdoc-slide-special.is-chart {
+    background: #f0fdf4;
+    border-color: #86efac;
+}
+
+.gdoc-slide-special-tag {
+    align-self: flex-start;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.08);
+    color: #475569;
+    font-size: 0.72em;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+}
+
+.gdoc-slide-special-title {
+    font-weight: 700;
+    font-size: 1.08em;
+    overflow-wrap: anywhere;
+}
+
+.gdoc-slide-special-body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    overflow: hidden;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: #334155;
+}
+
 .gdoc-slide-canvas-badge {
     position: absolute;
     bottom: 8px;
@@ -19061,8 +18649,6 @@ video.player-video::-webkit-media-text-track-container {
         pointer-events: auto;
     }
     .acrobat-top-bar {
-        overflow-x: auto !important;
-        flex-wrap: nowrap !important;
         -webkit-overflow-scrolling: touch;
     }
     .acrobat-canvas,

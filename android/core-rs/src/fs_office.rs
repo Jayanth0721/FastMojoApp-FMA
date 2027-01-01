@@ -70,6 +70,8 @@ pub struct OfficeSlideElement {
     pub align: String,
     pub src: String,
     pub shape: String,
+    pub no_wrap: bool,
+    pub line_spacing: f64,
     pub runs: Vec<OfficeTextRun>,
 }
 
@@ -361,10 +363,13 @@ fn parse_docx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
     let mut table_rows: Vec<Vec<String>> = Vec::new();
     let mut truncated = false;
 
-    let mut in_table = false;
-    let mut cur_row: Vec<String> = Vec::new();
-    let mut in_cell = false;
-    let mut cell_text = String::new();
+    #[derive(Default)]
+    struct DocxTable {
+        rows: Vec<Vec<String>>,
+        cur_row: Vec<String>,
+    }
+    let mut table_stack: Vec<DocxTable> = Vec::new();
+    let mut cell_stack: Vec<String> = Vec::new();
 
     let mut in_p = false;
     let mut p_text = String::new();
@@ -385,19 +390,20 @@ fn parse_docx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) => match local_name(e.name().as_ref()) {
-                b"tbl" => in_table = true,
-                b"tr" if in_table => cur_row.clear(),
-                b"tc" if in_table => {
-                    in_cell = true;
-                    cell_text.clear();
+                b"tbl" => table_stack.push(DocxTable::default()),
+                b"tr" if !table_stack.is_empty() => {
+                    if let Some(t) = table_stack.last_mut() {
+                        t.cur_row.clear();
+                    }
                 }
+                b"tc" if !table_stack.is_empty() => cell_stack.push(String::new()),
                 b"p" => {
                     in_p = true;
                     p_text.clear();
                     p_runs.clear();
                     p_kind = "paragraph";
                 }
-                b"r" if in_p && !in_table => {
+                b"r" if in_p && table_stack.is_empty() => {
                     in_r = true;
                     r_font.clear();
                     r_size = 0.0;
@@ -407,7 +413,7 @@ fn parse_docx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
                     r_underline = false;
                     r_text.clear();
                 }
-                b"numPr" if in_p && !in_table => p_kind = "list",
+                b"numPr" if in_p && table_stack.is_empty() => p_kind = "list",
                 b"t" if in_p => in_t = true,
                 b"b" if in_r => r_bold = attr_str(e, b"val").as_deref() != Some("0"),
                 b"i" if in_r => r_italic = attr_str(e, b"val").as_deref() != Some("0"),
@@ -415,7 +421,7 @@ fn parse_docx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
                 _ => {}
             },
             Ok(Event::Empty(ref e)) => match local_name(e.name().as_ref()) {
-                b"pStyle" if in_p && !in_table => {
+                b"pStyle" if in_p && table_stack.is_empty() => {
                     if let Some(v) = attr_str(e, b"val") {
                         let vl = v.to_ascii_lowercase();
                         if vl.contains("heading") || vl.contains("title") {
@@ -444,19 +450,19 @@ fn parse_docx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
                 b"b" if in_r => r_bold = attr_str(e, b"val").as_deref() != Some("0"),
                 b"i" if in_r => r_italic = attr_str(e, b"val").as_deref() != Some("0"),
                 b"u" if in_r => r_underline = attr_str(e, b"val").as_deref() != Some("none"),
-                b"numPr" if in_p && !in_table => p_kind = "list",
+                b"numPr" if in_p && table_stack.is_empty() => p_kind = "list",
                 b"tab" if in_p => {
                     p_text.push(' ');
                     if in_r { r_text.push(' '); }
                 }
-                b"lastRenderedPageBreak" if !in_table => {
+                b"lastRenderedPageBreak" if table_stack.is_empty() => {
                     page_break_pending = true;
                 }
-                b"sectPr" if in_p && !in_table => {
+                b"sectPr" if in_p && table_stack.is_empty() => {
                     page_break_pending = true;
                 }
                 b"br" if in_p => {
-                    if !in_table && attr_str(e, b"type").as_deref() == Some("page") {
+                    if table_stack.is_empty() && attr_str(e, b"type").as_deref() == Some("page") {
                         page_break_pending = true;
                     } else {
                         p_text.push('\n');
@@ -477,7 +483,7 @@ fn parse_docx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
                 b"t" => in_t = false,
                 b"r" if in_r => {
                     in_r = false;
-                    if !r_text.is_empty() && !in_table {
+                    if !r_text.is_empty() && table_stack.is_empty() {
                         p_runs.push(OfficeTextRun {
                             text: r_text.clone(),
                             font_family: r_font.clone(),
@@ -495,13 +501,15 @@ fn parse_docx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
                     in_t = false;
                     in_r = false;
                     let trimmed = p_text.trim();
-                    if !trimmed.is_empty() {
-                        if in_cell {
-                            if !cell_text.is_empty() {
-                                cell_text.push('\n');
+                    if let Some(cell) = cell_stack.last_mut() {
+                        if !trimmed.is_empty() {
+                            if !cell.is_empty() {
+                                cell.push('\n');
                             }
-                            cell_text.push_str(trimmed);
-                        } else if blocks.len() < MAX_DOCX_BLOCKS {
+                            cell.push_str(trimmed);
+                        }
+                    } else if !trimmed.is_empty() {
+                        if blocks.len() < MAX_DOCX_BLOCKS {
                             blocks.push(OfficePreviewBlock {
                                 kind: p_kind.to_string(),
                                 text: trimmed.to_string(),
@@ -519,7 +527,7 @@ fn parse_docx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
                         } else {
                             truncated = true;
                         }
-                    } else if page_break_pending && !in_cell && !blocks.is_empty() && pages.len() < 120 {
+                    } else if page_break_pending && !blocks.is_empty() && pages.len() < 120 {
                         page_break_pending = false;
                         let pnum = pages.len() + 1;
                         pages.push(OfficePreviewSection {
@@ -531,22 +539,56 @@ fn parse_docx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
                     p_text.clear();
                     p_runs.clear();
                 }
-                b"tc" if in_table => {
-                    in_cell = false;
-                    if cur_row.len() < MAX_XLSX_COLS {
-                        cur_row.push(cell_text.trim().to_string());
+                b"tc" if !table_stack.is_empty() => {
+                    if let Some(cell) = cell_stack.pop() {
+                        if let Some(t) = table_stack.last_mut() {
+                            if t.cur_row.len() < MAX_XLSX_COLS {
+                                t.cur_row.push(cell.trim().to_string());
+                            }
+                        }
                     }
-                    cell_text.clear();
                 }
-                b"tr" if in_table => {
-                    if !cur_row.is_empty() && table_rows.len() < MAX_XLSX_ROWS {
-                        table_rows.push(cur_row.clone());
-                    } else if table_rows.len() >= MAX_XLSX_ROWS {
-                        truncated = true;
+                b"tr" if !table_stack.is_empty() => {
+                    if let Some(t) = table_stack.last_mut() {
+                        if t.cur_row.iter().any(|c| !c.is_empty()) {
+                            if t.rows.len() < MAX_XLSX_ROWS {
+                                let mut row = std::mem::take(&mut t.cur_row);
+                                if row.len() > 40 {
+                                    row.truncate(40);
+                                }
+                                t.rows.push(row);
+                            } else {
+                                truncated = true;
+                            }
+                        }
+                        t.cur_row.clear();
                     }
-                    cur_row.clear();
                 }
-                b"tbl" => in_table = false,
+                b"tbl" if !table_stack.is_empty() => {
+                    if let Some(t) = table_stack.pop() {
+                        if let Some(parent_cell) = cell_stack.last_mut() {
+                            if !t.rows.is_empty() {
+                                if !parent_cell.is_empty() {
+                                    parent_cell.push('\n');
+                                }
+                                parent_cell.push_str("↳ Nested table:");
+                                for row in &t.rows {
+                                    parent_cell.push_str("\n↳ ");
+                                    parent_cell.push_str(&row.join(" | "));
+                                }
+                            }
+                        } else {
+                            for row in t.rows {
+                                if table_rows.len() < MAX_XLSX_ROWS {
+                                    table_rows.push(row);
+                                } else {
+                                    truncated = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
                 _ => {}
             },
             Ok(Event::Eof) => break,
@@ -934,10 +976,242 @@ fn resolve_theme_font(raw: &str, theme_colors: &HashMap<String, String>) -> Stri
     }
 }
 
+fn extract_diagram_summary(xml: &str) -> String {
+    let mut reader = Reader::from_str(xml);
+    let mut buf = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
+    let mut in_text = false;
+    let mut cur = String::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) if local_name(e.name().as_ref()) == b"t" => {
+                in_text = true;
+                cur.clear();
+            }
+            Ok(Event::Text(ref e)) if in_text => {
+                if let Ok(txt) = e.unescape() {
+                    cur.push_str(&txt);
+                }
+            }
+            Ok(Event::End(ref e)) if local_name(e.name().as_ref()) == b"t" => {
+                in_text = false;
+                let text = cur.trim().to_string();
+                if !text.is_empty() && !lines.contains(&text) && lines.len() < 40 {
+                    lines.push(text);
+                }
+                cur.clear();
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    lines.join("\n")
+}
+
+fn extract_chart_summary(xml: &str) -> String {
+    let mut reader = Reader::from_str(xml);
+    let mut buf = Vec::new();
+    let mut title = String::new();
+    let mut title_depth = 0_usize;
+    let mut in_ser = false;
+    let mut in_tx = false;
+    let mut in_cat = false;
+    let mut in_val = false;
+    let mut in_text = false;
+    let mut in_v = false;
+    let mut cur_text = String::new();
+    let mut cur_v = String::new();
+    let mut cur_name = String::new();
+    let mut cur_cats: Vec<String> = Vec::new();
+    let mut cur_vals: Vec<String> = Vec::new();
+    let mut series_lines: Vec<String> = Vec::new();
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) => match local_name(e.name().as_ref()) {
+                b"title" => title_depth += 1,
+                b"ser" => {
+                    in_ser = true;
+                    in_tx = false;
+                    in_cat = false;
+                    in_val = false;
+                    cur_name.clear();
+                    cur_cats.clear();
+                    cur_vals.clear();
+                }
+                b"tx" if in_ser && title_depth == 0 => in_tx = true,
+                b"cat" if in_ser => in_cat = true,
+                b"val" if in_ser => in_val = true,
+                b"t" => {
+                    in_text = true;
+                    cur_text.clear();
+                }
+                b"v" => {
+                    in_v = true;
+                    cur_v.clear();
+                }
+                _ => {}
+            },
+            Ok(Event::Text(ref e)) => {
+                if in_text || in_v {
+                    if let Ok(txt) = e.unescape() {
+                        if in_text {
+                            cur_text.push_str(&txt);
+                        } else {
+                            cur_v.push_str(&txt);
+                        }
+                    }
+                }
+            }
+            Ok(Event::End(ref e)) => match local_name(e.name().as_ref()) {
+                b"t" => {
+                    in_text = false;
+                    if title_depth > 0 {
+                        title.push_str(&cur_text);
+                    }
+                    cur_text.clear();
+                }
+                b"v" => {
+                    in_v = false;
+                    let val = cur_v.trim().to_string();
+                    if in_tx {
+                        cur_name = val;
+                    } else if in_cat {
+                        cur_cats.push(val);
+                    } else if in_val {
+                        cur_vals.push(val);
+                    }
+                    cur_v.clear();
+                }
+                b"tx" => in_tx = false,
+                b"cat" => in_cat = false,
+                b"val" => in_val = false,
+                b"ser" => {
+                    in_ser = false;
+                    if !cur_name.is_empty() || !cur_vals.is_empty() {
+                        let name = if cur_name.is_empty() {
+                            format!("Series {}", series_lines.len() + 1)
+                        } else {
+                            cur_name.clone()
+                        };
+                        let mut line = name;
+                        if !cur_vals.is_empty() {
+                            line.push_str(": ");
+                            for (i, val) in cur_vals.iter().take(12).enumerate() {
+                                if i > 0 {
+                                    line.push_str(", ");
+                                }
+                                if let Some(cat) = cur_cats.get(i) {
+                                    if !cat.is_empty() {
+                                        line.push_str(cat);
+                                        line.push_str(" = ");
+                                    }
+                                }
+                                line.push_str(val);
+                            }
+                        }
+                        series_lines.push(line);
+                    }
+                }
+                b"title" => title_depth = title_depth.saturating_sub(1),
+                _ => {}
+            },
+            Ok(Event::Eof) => break,
+            Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+
+    let mut out = Vec::new();
+    let clean_title = title.trim();
+    if clean_title.is_empty() {
+        out.push("Chart".to_string());
+    } else {
+        out.push(format!("Chart: {clean_title}"));
+    }
+    out.extend(series_lines.into_iter().take(8));
+    out.join("\n")
+}
+
+fn collect_slide_specials(
+    archive: &mut ZipArchive<File>,
+    rels_path: &str,
+    base_dir: &str,
+) -> HashMap<String, (String, String)> {
+    let mut out = HashMap::new();
+    let Ok(xml) = read_zip_text(archive, rels_path) else {
+        return out;
+    };
+    let mut reader = Reader::from_str(&xml);
+    let mut buf = Vec::new();
+    let mut pending: Vec<(String, String, String)> = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e))
+                if local_name(e.name().as_ref()) == b"Relationship" =>
+            {
+                let mut rid = String::new();
+                let mut rel_type = String::new();
+                let mut target = String::new();
+                for attr in e.attributes().flatten() {
+                    match local_name(attr.key.as_ref()) {
+                        b"Id" => {
+                            if let Ok(v) = attr.unescape_value() {
+                                rid = v.into_owned();
+                            }
+                        }
+                        b"Type" => {
+                            if let Ok(v) = attr.unescape_value() {
+                                rel_type = v.into_owned();
+                            }
+                        }
+                        b"Target" => {
+                            if let Ok(v) = attr.unescape_value() {
+                                target = v.into_owned();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let rt = rel_type.to_ascii_lowercase();
+                if !rid.is_empty() && !target.is_empty() {
+                    if rt.contains("diagramdata") {
+                        pending.push((rid, "diagram".to_string(), resolve_zip_rel_path(base_dir, &target)));
+                    } else if rt.contains("/chart") {
+                        pending.push((rid, "chart".to_string(), resolve_zip_rel_path(base_dir, &target)));
+                    }
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    for (rid, kind, path) in pending {
+        let Ok(special_xml) = read_zip_text(archive, &path) else {
+            continue;
+        };
+        let text = if kind == "chart" {
+            extract_chart_summary(&special_xml)
+        } else {
+            extract_diagram_summary(&special_xml)
+        };
+        if !text.is_empty() {
+            out.insert(rid, (kind, text));
+        }
+    }
+    out
+}
+
 fn parse_slide_canvas(
     xml: &str,
     rid_to_url: &HashMap<String, String>,
     theme_colors: &HashMap<String, String>,
+    specials: &HashMap<String, (String, String)>,
 ) -> (String, Vec<OfficeSlideElement>, Vec<OfficePreviewBlock>, Vec<Vec<String>>) {
     let mut reader = Reader::from_str(xml);
     let mut buf = Vec::new();
@@ -947,6 +1221,12 @@ fn parse_slide_canvas(
     let mut table_rows: Vec<Vec<String>> = Vec::new();
 
     let mut in_bg = false;
+    let mut in_gframe = false;
+    let mut gf_x = 0.0_f64;
+    let mut gf_y = 0.0_f64;
+    let mut gf_w = 0.0_f64;
+    let mut gf_h = 0.0_f64;
+    let mut gf_rid = String::new();
     let mut in_sp = false;
     let mut in_pic = false;
     let mut in_tbl = false;
@@ -965,6 +1245,8 @@ fn parse_slide_canvas(
     let mut cur_color = String::new();
     let mut cur_font = 0.0_f64;
     let mut cur_font_scale = 1.0_f64;
+    let mut cur_no_wrap = false;
+    let mut cur_line_spacing = 0.0_f64;
     let mut cur_font_family = String::new();
     let mut cur_bold = false;
     let mut cur_align = "left".to_string();
@@ -1005,6 +1287,8 @@ fn parse_slide_canvas(
                     cur_fill.clear(); cur_color.clear();
                     cur_font = 0.0; cur_bold = false;
                     cur_font_scale = 1.0;
+                    cur_no_wrap = false;
+                    cur_line_spacing = 0.0;
                     cur_font_family.clear();
                     cur_align = "left".to_string();
                     cur_shape = "rect".to_string();
@@ -1045,6 +1329,29 @@ fn parse_slide_canvas(
                         g[3] = attr_f64(e, b"cy").unwrap_or(0.0) / EMU_PER_PX;
                     }
                 }
+                b"graphicFrame" => {
+                    in_gframe = true;
+                    gf_x = 0.0; gf_y = 0.0; gf_w = 0.0; gf_h = 0.0;
+                    gf_rid.clear();
+                }
+                b"relIds" if in_gframe => {
+                    if let Some(id) = attr_str(e, b"dm") {
+                        gf_rid = id;
+                    }
+                }
+                b"chart" if in_gframe => {
+                    if let Some(id) = attr_str(e, b"id") {
+                        gf_rid = id;
+                    }
+                }
+                b"off" if in_gframe && !in_sppr && !in_grpsppr => {
+                    gf_x = attr_f64(e, b"x").unwrap_or(0.0) / EMU_PER_PX;
+                    gf_y = attr_f64(e, b"y").unwrap_or(0.0) / EMU_PER_PX;
+                }
+                b"ext" if in_gframe && !in_sppr && !in_grpsppr => {
+                    gf_w = attr_f64(e, b"cx").unwrap_or(0.0) / EMU_PER_PX;
+                    gf_h = attr_f64(e, b"cy").unwrap_or(0.0) / EMU_PER_PX;
+                }
                 b"solidFill" => in_solid = true,
                 b"p" if in_sp || in_tc => {
                     in_p = true;
@@ -1076,6 +1383,21 @@ fn parse_slide_canvas(
                         let c = ch.trim();
                         if !c.is_empty() {
                             p_prefix = format!("{c} ");
+                        }
+                    }
+                }
+                b"bodyPr" if in_sp => {
+                    if attr_str(e, b"wrap").as_deref() == Some("none") {
+                        cur_no_wrap = true;
+                    }
+                }
+                b"spcPct" if in_p => {
+                    if cur_line_spacing == 0.0 {
+                        if let Some(v) = attr_f64(e, b"val") {
+                            let ratio = v / 100_000.0;
+                            if (0.5..=3.0).contains(&ratio) {
+                                cur_line_spacing = ratio;
+                            }
                         }
                     }
                 }
@@ -1210,6 +1532,24 @@ fn parse_slide_canvas(
                 _ => {}
             },
             Ok(Event::Empty(ref e)) => match local_name(e.name().as_ref()) {
+                b"off" if in_gframe && !in_sppr && !in_grpsppr => {
+                    gf_x = attr_f64(e, b"x").unwrap_or(0.0) / EMU_PER_PX;
+                    gf_y = attr_f64(e, b"y").unwrap_or(0.0) / EMU_PER_PX;
+                }
+                b"ext" if in_gframe && !in_sppr && !in_grpsppr => {
+                    gf_w = attr_f64(e, b"cx").unwrap_or(0.0) / EMU_PER_PX;
+                    gf_h = attr_f64(e, b"cy").unwrap_or(0.0) / EMU_PER_PX;
+                }
+                b"relIds" if in_gframe => {
+                    if let Some(id) = attr_str(e, b"dm") {
+                        gf_rid = id;
+                    }
+                }
+                b"chart" if in_gframe => {
+                    if let Some(id) = attr_str(e, b"id") {
+                        gf_rid = id;
+                    }
+                }
                 b"off" if in_sppr => {
                     cur_x = attr_f64(e, b"x").unwrap_or(0.0) / EMU_PER_PX;
                     cur_y = attr_f64(e, b"y").unwrap_or(0.0) / EMU_PER_PX;
@@ -1341,6 +1681,21 @@ fn parse_slide_canvas(
                         }
                     }
                 }
+                b"bodyPr" if in_sp => {
+                    if attr_str(e, b"wrap").as_deref() == Some("none") {
+                        cur_no_wrap = true;
+                    }
+                }
+                b"spcPct" if in_p => {
+                    if cur_line_spacing == 0.0 {
+                        if let Some(v) = attr_f64(e, b"val") {
+                            let ratio = v / 100_000.0;
+                            if (0.5..=3.0).contains(&ratio) {
+                                cur_line_spacing = ratio;
+                            }
+                        }
+                    }
+                }
                 b"normAutofit" if in_sp => {
                     if let Some(fs) = attr_f64(e, b"fontScale") {
                         let ratio = fs / 100_000.0;
@@ -1362,6 +1717,32 @@ fn parse_slide_canvas(
             }
             Ok(Event::End(ref e)) => match local_name(e.name().as_ref()) {
                 b"bg" => in_bg = false,
+                b"graphicFrame" if in_gframe => {
+                    in_gframe = false;
+                    if let Some((kind, special_text)) = specials.get(&gf_rid) {
+                        if !special_text.is_empty() && gf_w > 1.0 && gf_h > 1.0 {
+                            if elements.len() < MAX_SLIDE_ELEMENTS {
+                                elements.push(OfficeSlideElement {
+                                    kind: kind.clone(),
+                                    x: gf_x,
+                                    y: gf_y,
+                                    w: gf_w,
+                                    h: gf_h,
+                                    text: special_text.clone(),
+                                    font_size: 14.0,
+                                    shape: "roundRect".to_string(),
+                                    line_spacing: 1.25,
+                                    ..Default::default()
+                                });
+                            }
+                            blocks.push(OfficePreviewBlock {
+                                kind: "paragraph".to_string(),
+                                text: special_text.clone(),
+                                runs: Vec::new(),
+                            });
+                        }
+                    }
+                }
                 b"tbl" => {
                     in_tbl = false;
                     in_tc = false;
@@ -1500,6 +1881,8 @@ fn parse_slide_canvas(
                             align: cur_align.clone(),
                             src: String::new(),
                             shape: cur_shape.clone(),
+                            no_wrap: cur_no_wrap,
+                            line_spacing: cur_line_spacing,
                             runs: final_runs,
                         });
                     } else if elements.len() < MAX_SLIDE_ELEMENTS && tw > 1.0 && th > 1.0 && !cur_fill.is_empty() {
@@ -1603,7 +1986,8 @@ fn load_layer_backdrop(
             rid_to_url.insert(rid, office_media_url(raw_path, &mpath));
         }
     }
-    let (bg, all_els, _, _) = parse_slide_canvas(&xml, &rid_to_url, theme_colors);
+    let empty_specials: HashMap<String, (String, String)> = HashMap::new();
+    let (bg, all_els, _, _) = parse_slide_canvas(&xml, &rid_to_url, theme_colors, &empty_specials);
     // Keep non-text decorative background shapes/logos and template bg images (skip master placeholder text).
     let static_els = all_els
         .into_iter()
@@ -1696,7 +2080,9 @@ fn parse_pptx(path: &Path, raw_path: &str) -> Result<OfficePreviewResponse, (Sta
             }
         }
 
-        let (mut bg_color, mut elements, blocks, rows) = parse_slide_canvas(&xml, &rid_to_url, &theme_colors);
+        let specials = collect_slide_specials(&mut archive, &rels_path, "ppt/slides");
+        let (mut bg_color, mut elements, blocks, rows) =
+            parse_slide_canvas(&xml, &rid_to_url, &theme_colors, &specials);
         if bg_color.is_empty() {
             bg_color = inherited_bg;
         }

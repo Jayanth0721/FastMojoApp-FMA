@@ -61,6 +61,68 @@ jobs:
               errors.append(f"Unbalanced braces in app.css: {{={css.count('{')} }}={css.count('}')}")
           if re.search(r"\.app-shell\s*>\s*\*\s*\{[^}]*position\s*:\s*relative", css):
               errors.append("Forbidden `.app-shell > * { position: relative }` regression detected in app.css")
+          css_mask = re.sub(
+              r"/\*.*?\*/",
+              lambda m: "".join("\n" if ch == "\n" else " " for ch in m.group(0)),
+              css,
+              flags=re.S,
+          )
+          seen_css_rules = set()
+          media_stack = []
+          idx = 0
+          cls = len(css_mask)
+          while idx < cls:
+              ch = css_mask[idx]
+              if ch.isspace() or ch == "}":
+                  if ch == "}" and media_stack:
+                      media_stack.pop()
+                  idx += 1
+                  continue
+              if ch == "@":
+                  brace = css_mask.find("{", idx)
+                  semi = css_mask.find(";", idx)
+                  if semi != -1 and (brace == -1 or semi < brace):
+                      idx = semi + 1
+                      continue
+                  if brace == -1:
+                      break
+                  header = re.sub(r"\s+", " ", css_mask[idx:brace]).strip()
+                  if header.startswith("@media"):
+                      media_stack.append(header)
+                      idx = brace + 1
+                      continue
+                  depth = 0
+                  j = brace
+                  while j < cls:
+                      if css_mask[j] == "{":
+                          depth += 1
+                      elif css_mask[j] == "}":
+                          depth -= 1
+                          if depth == 0:
+                              j += 1
+                              break
+                      j += 1
+                  idx = j
+                  continue
+              brace = css_mask.find("{", idx)
+              if brace == -1:
+                  break
+              depth = 1
+              j = brace + 1
+              while j < cls and depth:
+                  if css_mask[j] == "{":
+                      depth += 1
+                  elif css_mask[j] == "}":
+                      depth -= 1
+                  j += 1
+              selector = re.sub(r"\s+", " ", css[idx:brace]).strip()
+              body = re.sub(r"\s+", " ", css[brace + 1:j - 1]).strip()
+              key = (tuple(media_stack), selector, body)
+              if key in seen_css_rules:
+                  errors.append(f"Duplicate CSS rule in app.css: {selector[:70]!r}")
+                  break
+              seen_css_rules.add(key)
+              idx = j
 
           # 4. Bare unformatted match-arm interpolation guard in frontend/src
           for rs in Path("frontend/src").rglob("*.rs"):
