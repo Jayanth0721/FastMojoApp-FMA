@@ -3,6 +3,9 @@ use dioxus::prelude::*;
 use crate::api::types::StorageUpdateRequest;
 use crate::api::use_api_client;
 use crate::app::{BackendHealthState, SetupWizardState, ThemeState, UpdateState};
+use crate::components::gesture_prefs::{
+    load_gesture_prefs, save_gesture_prefs, GesturePrefs,
+};
 use crate::components::icons::{Icon, IconKind};
 use crate::components::toast::use_toast;
 use crate::components::update_modal::{now_epoch_ms, stamp_last_check};
@@ -35,6 +38,7 @@ pub fn Settings() -> Element {
     let mut lan_full_access = use_signal(|| false);
     let mut app_rating = use_signal(|| 0u8);
     let mut saving_prefs = use_signal(|| false);
+    let mut gesture_prefs = use_signal(load_gesture_prefs);
     let backup_url = api.backup_export_url();
     let api_prefs = api.clone();
     let theme_mode = theme.mode.read().clone();
@@ -98,6 +102,139 @@ pub fn Settings() -> Element {
                                 onclick: move |_| theme.mode.set("glass".to_string()),
                                 Icon { kind: IconKind::Eye, size: 15 }
                                 span { "Glass" }
+                            }
+                        }
+                    }
+                }
+
+                section { class: "settings-card",
+                    div { class: "setting-header-row",
+                        div {
+                            h2 { "Gesture Shortcuts" }
+                            p { "Choose what swipe and double-tap do in Gallery and the Video Player. Stored on this device only." }
+                        }
+                        button {
+                            class: "button secondary sm",
+                            r#type: "button",
+                            onclick: move |_| {
+                                let def = GesturePrefs::default();
+                                save_gesture_prefs(&def);
+                                gesture_prefs.set(def);
+                                toast.success("Gesture shortcuts reset to defaults");
+                            },
+                            "Reset Defaults"
+                        }
+                    }
+                    {
+                        let gp = gesture_prefs();
+                        rsx! {
+                            div { class: "gesture-settings-grid",
+                                div { class: "setting-row",
+                                    div {
+                                        strong { "Gallery swipe left / right" }
+                                        p { class: "muted", "Switch to the next or previous photo, GIF, or video." }
+                                    }
+                                    select {
+                                        class: "input gesture-setting-select",
+                                        aria_label: "Gallery swipe action",
+                                        value: "{gp.gallery_swipe}",
+                                        onchange: move |e| {
+                                            let mut next = gesture_prefs();
+                                            next.gallery_swipe = e.value();
+                                            next = next.normalized();
+                                            save_gesture_prefs(&next);
+                                            gesture_prefs.set(next);
+                                        },
+                                        option { value: "next_prev", "Next / Previous" }
+                                        option { value: "off", "Disabled" }
+                                    }
+                                }
+                                div { class: "setting-row",
+                                    div {
+                                        strong { "Gallery double-tap" }
+                                        p { class: "muted", "Action when you double-tap a photo or video in Gallery." }
+                                    }
+                                    select {
+                                        class: "input gesture-setting-select",
+                                        aria_label: "Gallery double-tap action",
+                                        value: "{gp.gallery_double_tap}",
+                                        onchange: move |e| {
+                                            let mut next = gesture_prefs();
+                                            next.gallery_double_tap = e.value();
+                                            next = next.normalized();
+                                            save_gesture_prefs(&next);
+                                            gesture_prefs.set(next);
+                                        },
+                                        option { value: "favorite", "Toggle favourite" }
+                                        option { value: "controls", "Show / hide controls" }
+                                        option { value: "off", "Disabled" }
+                                    }
+                                }
+                                div { class: "setting-row",
+                                    div {
+                                        strong { "Video swipe left / right" }
+                                        p { class: "muted", "Swipe horizontally to switch videos or scrub through the current one." }
+                                    }
+                                    select {
+                                        class: "input gesture-setting-select",
+                                        aria_label: "Video horizontal swipe action",
+                                        value: "{gp.video_swipe_h}",
+                                        onchange: move |e| {
+                                            let mut next = gesture_prefs();
+                                            next.video_swipe_h = e.value();
+                                            next = next.normalized();
+                                            save_gesture_prefs(&next);
+                                            gesture_prefs.set(next);
+                                        },
+                                        option { value: "next_prev", "Next / Previous video" }
+                                        option { value: "seek", "Seek forward / back" }
+                                        option { value: "off", "Disabled" }
+                                    }
+                                }
+                                div { class: "setting-row",
+                                    div {
+                                        strong { "Video swipe up / down" }
+                                        p { class: "muted", "Drag vertically to adjust volume and/or screen brightness." }
+                                    }
+                                    select {
+                                        class: "input gesture-setting-select",
+                                        aria_label: "Video vertical swipe action",
+                                        value: "{gp.video_swipe_v}",
+                                        onchange: move |e| {
+                                            let mut next = gesture_prefs();
+                                            next.video_swipe_v = e.value();
+                                            next = next.normalized();
+                                            save_gesture_prefs(&next);
+                                            gesture_prefs.set(next);
+                                        },
+                                        option { value: "volume_brightness", "Volume & brightness (left/right)" }
+                                        option { value: "volume", "Volume only" }
+                                        option { value: "brightness", "Brightness only" }
+                                        option { value: "off", "Disabled" }
+                                    }
+                                }
+                                div { class: "setting-row",
+                                    div {
+                                        strong { "Video double-tap" }
+                                        p { class: "muted", "Action when you double-tap inside the video player." }
+                                    }
+                                    select {
+                                        class: "input gesture-setting-select",
+                                        aria_label: "Video double-tap action",
+                                        value: "{gp.video_double_tap}",
+                                        onchange: move |e| {
+                                            let mut next = gesture_prefs();
+                                            next.video_double_tap = e.value();
+                                            next = next.normalized();
+                                            save_gesture_prefs(&next);
+                                            gesture_prefs.set(next);
+                                        },
+                                        option { value: "fullscreen", "Toggle fullscreen" }
+                                        option { value: "play_pause", "Play / Pause" }
+                                        option { value: "seek", "Seek ±10s / Play / Pause" }
+                                        option { value: "off", "Disabled" }
+                                    }
+                                }
                             }
                         }
                     }
@@ -685,7 +822,7 @@ pub fn Settings() -> Element {
                             p { "Fast, offline software for the files you already own." }
                         }
                         div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap;",
-                            span { style: "font-size: 0.82rem; color: var(--text-muted); font-weight: 500;", "v0.9.66 • AGPL-3.0 Open Source" }
+                            span { style: "font-size: 0.82rem; color: var(--text-muted); font-weight: 500;", "v0.9.67 • AGPL-3.0 Open Source" }
                             button {
                                 class: "button secondary sm",
                                 disabled: checking_update(),

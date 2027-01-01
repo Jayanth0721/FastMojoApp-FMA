@@ -227,6 +227,7 @@ pub fn Tutorial() -> Element {
                                         tr { td { kbd { "Tap" } } td { "Open photo, GIF, video, or track" } }
                                         tr { td { kbd { "Swipe ←" } } td { "Next photo or video" } }
                                         tr { td { kbd { "Swipe →" } } td { "Previous photo or video" } }
+                                        tr { td { kbd { "Double-tap" } } td { "Toggle favourite or controls (customizable in Settings)" } }
                                         tr { td { kbd { "Lens" } } td { "Open photo in Google Lens" } }
                                         tr { td { kbd { "Share" } } td { "Send via WhatsApp or other apps" } }
                                     }

@@ -2775,6 +2775,23 @@ select.input option {
   color: var(--text-secondary);
 }
 
+.gesture-settings-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.gesture-setting-select {
+  min-width: 220px;
+  max-width: 100%;
+}
+
+@media (max-width: 640px) {
+  .gesture-setting-select {
+    width: 100%;
+  }
+}
+
 .diagnostics-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));

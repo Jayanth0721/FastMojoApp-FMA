@@ -8,6 +8,7 @@ use crate::api::types::{
 use crate::api::{use_api_client, ApiClient, MediaListResponse};
 use crate::app::{HandoffState, Route, ThemeState, UpdateState};
 use crate::components::blueprint::{BlueprintGraphic, BlueprintKind};
+use crate::components::gesture_prefs::load_gesture_prefs;
 use crate::components::icons::{Icon, IconKind};
 use crate::components::js_bridge::{
     click_element, player_mute_toggle, player_screenshot, player_seek, player_toggle, print_page,
@@ -334,6 +335,7 @@ pub fn Media() -> Element {
     let mut gallery_info_open = use_signal(|| false);
     let mut gallery_chrome_visible = use_signal(|| true);
     let mut gallery_favorites = use_signal(Vec::<String>::new);
+    let gesture_prefs = use_signal(load_gesture_prefs);
     use_effect(move || {
         spawn(async move {
             let mut ev = document::eval(
@@ -3932,6 +3934,8 @@ pub fn Media() -> Element {
                                             let cur_id_lens = cur_id.clone();
                                             let cur_id_share = cur_id.clone();
                                             let cur_id_fav = cur_id.clone();
+                                            let cur_id_fav_dbl = cur_id.clone();
+                                            let api_fav_dbl = api.clone();
                                             let cur_id_del = cur_id.clone();
                                             let is_fav = gallery_favorites.read().iter().any(|x| x == &cur_id);
                                             let cur_date_label = format_gallery_header_date(cur.modified);
@@ -3964,14 +3968,16 @@ pub fn Media() -> Element {
                                                         }
                                                     },
                                                     ontouchend: move |e| {
-                                                        if let (Some(sx), Some(t)) = (gallery_touch_start_x(), e.touches_changed().first()) {
-                                                            let dx = t.client_coordinates().x - sx;
-                                                            if dx < -30.0 && v_idx + 1 < total_v {
-                                                                gallery_viewer_index.set(Some(v_idx + 1));
-                                                                gallery_info_open.set(false);
-                                                            } else if dx > 30.0 && v_idx > 0 {
-                                                                gallery_viewer_index.set(Some(v_idx - 1));
-                                                                gallery_info_open.set(false);
+                                                        if gesture_prefs().gallery_swipe != "off" {
+                                                            if let (Some(sx), Some(t)) = (gallery_touch_start_x(), e.touches_changed().first()) {
+                                                                let dx = t.client_coordinates().x - sx;
+                                                                if dx < -30.0 && v_idx + 1 < total_v {
+                                                                    gallery_viewer_index.set(Some(v_idx + 1));
+                                                                    gallery_info_open.set(false);
+                                                                } else if dx > 30.0 && v_idx > 0 {
+                                                                    gallery_viewer_index.set(Some(v_idx - 1));
+                                                                    gallery_info_open.set(false);
+                                                                }
                                                             }
                                                         }
                                                         gallery_touch_start_x.set(None);
@@ -3982,14 +3988,16 @@ pub fn Media() -> Element {
                                                         }
                                                     },
                                                     onpointerup: move |e| {
-                                                        if let Some(sx) = gallery_touch_start_x() {
-                                                            let dx = e.client_coordinates().x - sx;
-                                                            if dx < -30.0 && v_idx + 1 < total_v {
-                                                                gallery_viewer_index.set(Some(v_idx + 1));
-                                                                gallery_info_open.set(false);
-                                                            } else if dx > 30.0 && v_idx > 0 {
-                                                                gallery_viewer_index.set(Some(v_idx - 1));
-                                                                gallery_info_open.set(false);
+                                                        if gesture_prefs().gallery_swipe != "off" {
+                                                            if let Some(sx) = gallery_touch_start_x() {
+                                                                let dx = e.client_coordinates().x - sx;
+                                                                if dx < -30.0 && v_idx + 1 < total_v {
+                                                                    gallery_viewer_index.set(Some(v_idx + 1));
+                                                                    gallery_info_open.set(false);
+                                                                } else if dx > 30.0 && v_idx > 0 {
+                                                                    gallery_viewer_index.set(Some(v_idx - 1));
+                                                                    gallery_info_open.set(false);
+                                                                }
                                                             }
                                                         }
                                                         gallery_touch_start_x.set(None);
@@ -4029,6 +4037,34 @@ pub fn Media() -> Element {
                                                             gallery_chrome_visible.set(next);
                                                             if !next {
                                                                 gallery_info_open.set(false);
+                                                            }
+                                                        },
+                                                        ondoubleclick: move |e| {
+                                                            e.stop_propagation();
+                                                            match gesture_prefs().gallery_double_tap.as_str() {
+                                                                "favorite" => {
+                                                                    let now_fav = {
+                                                                        let mut favs = gallery_favorites.write();
+                                                                        let next = if let Some(pos) = favs.iter().position(|x| x == &cur_id_fav_dbl) {
+                                                                            favs.remove(pos);
+                                                                            false
+                                                                        } else {
+                                                                            favs.push(cur_id_fav_dbl.clone());
+                                                                            true
+                                                                        };
+                                                                        persist_gallery_favorites(&favs);
+                                                                        next
+                                                                    };
+                                                                    sync_favorites_to_device(&api_fav_dbl, &[cur_id_fav_dbl.clone()], now_fav);
+                                                                }
+                                                                "controls" => {
+                                                                    let next = !gallery_chrome_visible();
+                                                                    gallery_chrome_visible.set(next);
+                                                                    if !next {
+                                                                        gallery_info_open.set(false);
+                                                                    }
+                                                                }
+                                                                _ => {}
                                                             }
                                                         },
                                                         if v_idx > 0 {
@@ -5745,6 +5781,9 @@ fn MediaPlayerModal(
     let is_image =
         ["jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "tiff"].contains(&ext.as_str());
 
+    // Customizable gesture shortcuts (Settings -> Gesture Shortcuts)
+    let gesture_prefs = use_signal(load_gesture_prefs);
+
     // MX Player & VLC Advanced State
     let mut screen_locked = use_signal(|| false);
     let mut is_expanded = use_signal(|| false);
@@ -6176,6 +6215,32 @@ fn MediaPlayerModal(
                             let m = Math.floor(sec / 60), s = sec % 60;
                             return m + ':' + (s < 10 ? '0' : '') + s;
                         };
+                        let readGesturePrefs = function() {
+                            let defaults = {
+                                gallery_swipe: 'next_prev',
+                                gallery_double_tap: 'favorite',
+                                video_swipe_h: 'next_prev',
+                                video_swipe_v: 'volume_brightness',
+                                video_double_tap: 'fullscreen'
+                            };
+                            let pick = function(v, allowed, fb) {
+                                return allowed.indexOf(v) >= 0 ? v : fb;
+                            };
+                            try {
+                                let raw = localStorage.getItem('fma_gesture_prefs');
+                                if (!raw) return defaults;
+                                let p = JSON.parse(raw) || {};
+                                return {
+                                    gallery_swipe: pick(p.gallery_swipe, ['next_prev', 'off'], defaults.gallery_swipe),
+                                    gallery_double_tap: pick(p.gallery_double_tap, ['favorite', 'controls', 'off'], defaults.gallery_double_tap),
+                                    video_swipe_h: pick(p.video_swipe_h, ['next_prev', 'seek', 'off'], defaults.video_swipe_h),
+                                    video_swipe_v: pick(p.video_swipe_v, ['volume_brightness', 'volume', 'brightness', 'off'], defaults.video_swipe_v),
+                                    video_double_tap: pick(p.video_double_tap, ['fullscreen', 'play_pause', 'seek', 'off'], defaults.video_double_tap)
+                                };
+                            } catch (_) {
+                                return defaults;
+                            }
+                        };
                         let shouldIgnore = function(target) {
                             if (!target || !target.closest) return false;
                             return !!target.closest('button, input, a, select, label, .mx-top-bar, .mx-quick-strip, .mx-bottom-bar, .player-drawer-backdrop, .projector-silent-overlay, .theatre-scrubber-bar');
@@ -6205,18 +6270,33 @@ fn MediaPlayerModal(
                             lastY = y;
                             let dx = x - startX;
                             let dy = y - startY;
+                            let prefs = readGesturePrefs();
                             if (!dragMode) {
                                 if (Math.abs(dx) > 10 && Math.abs(dx) >= Math.abs(dy)) {
+                                    if (prefs.video_swipe_h === 'off') return;
                                     dragMode = 'seek';
                                 } else if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) {
+                                    if (prefs.video_swipe_v === 'off') return;
                                     let relX = (startX - stageRect.left) / Math.max(1, stageRect.width);
-                                    dragMode = relX >= 0.5 ? 'volume' : 'brightness';
+                                    if (prefs.video_swipe_v === 'volume') {
+                                        dragMode = 'volume';
+                                    } else if (prefs.video_swipe_v === 'brightness') {
+                                        dragMode = 'brightness';
+                                    } else {
+                                        dragMode = relX >= 0.5 ? 'volume' : 'brightness';
+                                    }
                                 }
                             }
                             if (!dragMode) return;
                             if (ev && ev.cancelable) ev.preventDefault();
                             if (dragMode === 'seek') {
-                                if (dx < -45) {
+                                if (prefs.video_swipe_h === 'seek') {
+                                    let span = Math.min(120, Math.max(30, startDur || 120));
+                                    let delta = Math.round((dx / Math.max(1, stageRect.width)) * span);
+                                    let target = Math.max(0, startTime + delta);
+                                    if (startDur > 0) target = Math.min(startDur, target);
+                                    self.showGestureHud((delta >= 0 ? '+' : '') + delta + 's (' + fmtSeek(target) + ')');
+                                } else if (dx < -45) {
                                     let nxt = document.getElementById('theatre-next-btn');
                                     self.showGestureHud(nxt ? 'Next video »' : 'Last video');
                                 } else if (dx > 45) {
@@ -6249,12 +6329,27 @@ fn MediaPlayerModal(
                             if (wasDrag) {
                                 if (wasMode === 'seek') {
                                     let dxFinal = x - startX;
-                                    if (dxFinal < -45) {
-                                        let nxt = document.getElementById('theatre-next-btn');
-                                        if (nxt) nxt.click();
-                                    } else if (dxFinal > 45) {
-                                        let prv = document.getElementById('theatre-prev-btn');
-                                        if (prv) prv.click();
+                                    let prefs = readGesturePrefs();
+                                    if (prefs.video_swipe_h === 'seek') {
+                                        let v = document.querySelector('.player-video');
+                                        if (v) {
+                                            let baseDur = startDur || (isFinite(v.duration) && v.duration > 0 ? v.duration : 0);
+                                            let span = Math.min(120, Math.max(30, baseDur || 120));
+                                            let delta = Math.round((dxFinal / Math.max(1, rect ? rect.width : 300)) * span);
+                                            let target = Math.max(0, startTime + delta);
+                                            if (baseDur > 0) target = Math.min(baseDur, target);
+                                            v.currentTime = target;
+                                            self.syncScrubberUi(target, v.duration || 0);
+                                            self.showGestureHud((delta >= 0 ? '+' : '') + delta + 's');
+                                        }
+                                    } else if (prefs.video_swipe_h === 'next_prev') {
+                                        if (dxFinal < -45) {
+                                            let nxt = document.getElementById('theatre-next-btn');
+                                            if (nxt) nxt.click();
+                                        } else if (dxFinal > 45) {
+                                            let prv = document.getElementById('theatre-prev-btn');
+                                            if (prv) prv.click();
+                                        }
                                     }
                                 }
                                 return;
@@ -6988,32 +7083,83 @@ fn MediaPlayerModal(
                         class: "theatre-video-stage",
                         ondoubleclick: move |e| {
                             if !screen_locked() {
+                                let action = gesture_prefs().video_double_tap.clone();
                                 let cx = e.client_coordinates().x;
-                                spawn(async move {
-                                    let _ = document::eval(&format!(
-                                        "let st = document.querySelector('.theatre-video-stage');
-                                         if (st) {{
-                                             let r = st.getBoundingClientRect();
-                                             let rel = ({cx} - r.left) / Math.max(1, r.width);
-                                             if (rel < 0.33 || rel > 0.67) return;
-                                         }}
-                                         let el = document.getElementById('fastmojo-theatre-root');
-                                         let bar = document.getElementById('theatre-status-meta-bar');
-                                         if (el) {{
-                                             if (document.fullscreenElement) {{
-                                                 document.exitFullscreen().catch(function(){{}});
-                                                 if (bar) bar.style.display = 'flex';
-                                                 el.classList.remove('is-fullscreen');
-                                                 el.classList.remove('is-expanded');
-                                             }} else {{
-                                                 el.requestFullscreen().catch(function(){{}});
-                                                 if (bar) bar.style.display = 'none';
-                                                 el.classList.add('is-fullscreen');
-                                                 el.classList.add('is-expanded');
-                                             }}
-                                         }}"
-                                    ));
-                                });
+                                match action.as_str() {
+                                    "off" => {}
+                                    "play_pause" => {
+                                        spawn(async move {
+                                            let _ = document::eval(
+                                                "let v = document.querySelector('.player-video');
+                                                 if (!v) return;
+                                                 if (v.paused) { v.play().catch(function(){}); } else { v.pause(); }
+                                                 if (window.__fastmojo_player && window.__fastmojo_player.showGestureHud) {
+                                                     window.__fastmojo_player.showGestureHud(v.paused ? 'Paused' : 'Playing');
+                                                 }"
+                                            );
+                                        });
+                                    }
+                                    "seek" => {
+                                        spawn(async move {
+                                            let _ = document::eval(&format!(
+                                                "let st = document.querySelector('.theatre-video-stage');
+                                                 let rel = 0.5;
+                                                 if (st) {{
+                                                     let r = st.getBoundingClientRect();
+                                                     rel = ({cx} - r.left) / Math.max(1, r.width);
+                                                 }}
+                                                 let v = document.querySelector('.player-video');
+                                                 if (!v) return;
+                                                 if (rel < 0.33) {{
+                                                     v.currentTime = Math.max(0, (v.currentTime || 0) - 10);
+                                                     if (window.__fastmojo_player) {{
+                                                         if (window.__fastmojo_player.syncScrubberUi) window.__fastmojo_player.syncScrubberUi(v.currentTime, v.duration || 0);
+                                                         if (window.__fastmojo_player.showGestureHud) window.__fastmojo_player.showGestureHud('« 10s');
+                                                     }}
+                                                 }} else if (rel > 0.67) {{
+                                                     let dur = isFinite(v.duration) && v.duration > 0 ? v.duration : (v.currentTime || 0) + 10;
+                                                     v.currentTime = Math.min(dur, (v.currentTime || 0) + 10);
+                                                     if (window.__fastmojo_player) {{
+                                                         if (window.__fastmojo_player.syncScrubberUi) window.__fastmojo_player.syncScrubberUi(v.currentTime, v.duration || 0);
+                                                         if (window.__fastmojo_player.showGestureHud) window.__fastmojo_player.showGestureHud('10s »');
+                                                     }}
+                                                 }} else {{
+                                                     if (v.paused) {{ v.play().catch(function(){{}}); }} else {{ v.pause(); }}
+                                                     if (window.__fastmojo_player && window.__fastmojo_player.showGestureHud) {{
+                                                         window.__fastmojo_player.showGestureHud(v.paused ? 'Paused' : 'Playing');
+                                                     }}
+                                                 }}"
+                                            ));
+                                        });
+                                    }
+                                    _ => {
+                                        spawn(async move {
+                                            let _ = document::eval(&format!(
+                                                "let st = document.querySelector('.theatre-video-stage');
+                                                 if (st) {{
+                                                     let r = st.getBoundingClientRect();
+                                                     let rel = ({cx} - r.left) / Math.max(1, r.width);
+                                                     if (rel < 0.33 || rel > 0.67) return;
+                                                 }}
+                                                 let el = document.getElementById('fastmojo-theatre-root');
+                                                 let bar = document.getElementById('theatre-status-meta-bar');
+                                                 if (el) {{
+                                                     if (document.fullscreenElement) {{
+                                                         document.exitFullscreen().catch(function(){{}});
+                                                         if (bar) bar.style.display = 'flex';
+                                                         el.classList.remove('is-fullscreen');
+                                                         el.classList.remove('is-expanded');
+                                                     }} else {{
+                                                         el.requestFullscreen().catch(function(){{}});
+                                                         if (bar) bar.style.display = 'none';
+                                                         el.classList.add('is-fullscreen');
+                                                         el.classList.add('is-expanded');
+                                                     }}
+                                                 }}"
+                                            ));
+                                        });
+                                    }
+                                }
                             }
                         },
                         div {

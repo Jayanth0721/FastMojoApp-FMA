@@ -1,6 +1,6 @@
 # FastMojoApp (FMA) — Product, Engineering & Growth Roadmap
 
-> **Current release line:** `v0.9.65` (`versionCode 32519`) - stay on `v0.9.x` until **Dioxus**, **FastAPI**, and the **latest LTS JDK** align cleanly for `v1.0.0`.
+> **Current release line:** `v0.9.67` (`versionCode 32521`) - stay on `v0.9.x` until **Dioxus**, **FastAPI**, and the **latest LTS JDK** align cleanly for `v1.0.0`.
 
 ## North Star Pitch
 **"Your offline files, media, and PDF studio — one app, zero cloud, zero ads."**
@@ -73,7 +73,7 @@ Lead with the 3 daily jobs FastMojoApp replaces:
 - [x] **Quick Share Drop-Zone**: drag/drop or tap any file to generate an instant LAN QR download card *(File Manager Quick Share action + drop overlay + `POST /api/fs/quick-share`, `v0.9.64`)*
 - [ ] **Floating Mini-Player**: keep audio playing smoothly across Home, Files, and Document Reader
 - [x] **Offline OCR-to-Search**: tap a button on any scanned PDF/image to extract text straight into Vault notes *(Quick Look top-bar + menu "Extract text to Vault (OCR)" with `OCR_<name>.md` notes and collision-safe naming, `v0.9.66`)*
-- [ ] **Customizable Gesture Shortcuts**: let users pick swipe/double-tap actions in Gallery & Video Player
+- [x] **Customizable Gesture Shortcuts**: let users pick swipe/double-tap actions in Gallery & Video Player *(Settings > Gesture Shortcuts with local-only `fma_gesture_prefs` persistence for Gallery swipe/double-tap and Video Player horizontal/vertical swipes + double-tap, `v0.9.67`)*
 - [x] **One-Tap "Clean Junk" Summary**: surface huge forgotten downloads, screen recordings, and APKs cleanly *(Cleaner Phase 1 junk summary, `v0.9.53`)*
 
 ---

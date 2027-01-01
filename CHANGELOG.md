@@ -2,6 +2,16 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.67]
+### Added
+- **Customizable Gesture Shortcuts** (Settings > Gesture Shortcuts): pick swipe and double-tap actions for Gallery and the Video Player, saved locally on the device (`fma_gesture_prefs`) with a **Reset Defaults** action.
+- **Gallery**: choose between Next/Previous swipe or Disabled, and set double-tap to Toggle favourite, Show/hide controls, or Disabled.
+- **Video Player**: choose horizontal swipe as Next/Previous video, Seek forward/back, or Disabled; vertical swipe as Volume & brightness, Volume only, Brightness only, or Disabled; and double-tap as Toggle fullscreen, Play/Pause, Seek ±10s / Play/Pause, or Disabled.
+- Updated the in-app Touch & Gesture reference to mention customizable double-tap actions.
+
+### Changed
+- Rebuilt Dioxus web bundle and bumped release version to `v0.9.67` (`versionCode 32521`).
+
 ## [v0.9.66]
 ### Added
 - **Offline OCR-to-Search** (Quick Look / File Manager): one-tap **Extract text to Vault (OCR)** action in the top bar and overflow menu for PDFs and scanned images (PNG, JPG, WEBP, BMP, TIFF, GIF).
