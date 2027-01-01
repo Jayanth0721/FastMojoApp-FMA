@@ -2,6 +2,10 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.70]
+### Changed
+- **Modular media architecture (Slice 2)** — Extracted `MediaPlayerModal`, `EqBandSlider`, and player helpers verbatim into `frontend/src/pages/media_player.rs` (5,236 lines), cutting `frontend/src/pages/media.rs` nearly in half (10,954 → 5,738 lines). Zero behavior change.
+
 ## [v0.9.69]
 ### Changed
 - **Modular CSS architecture (Slice 1)** — Split the 21,147-line `frontend/assets/app.css` byte-for-byte into 5 balanced stylesheets (`01-base.css`, `02-media.css`, `03-studio.css`, `04-files.css`, `05-overrides.css`) loaded in exact cascade order via Dioxus `asset!()`, with `sanity-checks.yml` updated to guard every module. Zero visual or behavior change.

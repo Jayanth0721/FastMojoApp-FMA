@@ -6,6 +6,7 @@ mod files;
 mod home;
 mod media;
 mod media_helpers;
+mod media_player;
 mod not_found;
 mod pdf_tools;
 mod pdf_workbench;
