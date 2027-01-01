@@ -1,4 +1,3 @@
-use dioxus::html::HasFileData;
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -178,7 +177,7 @@ async fn run_canvas_compress(input: JsCompressInput) -> Result<JsCompressOutput,
     let payload_json = serde_json::to_string(&input)
         .map_err(|e| format!("Serialize error: {e}"))?;
     let script = format!(
-        r#"
+        r##"
         const cfg = {payload_json};
         try {{
             const img = new Image();
@@ -259,7 +258,7 @@ async fn run_canvas_compress(input: JsCompressInput) -> Result<JsCompressOutput,
                 error: String(err && err.message ? err.message : err),
             }}));
         }}
-        "#
+        "##
     );
     let mut eval = document::eval(&script);
     let raw = eval
@@ -619,7 +618,7 @@ pub fn Compress() -> Element {
                     if let Some(res) = pdf_result() {
                         {
                             let (pct_text, smaller) = saved_pct_label(res.original_bytes, res.compressed_bytes);
-                            let dl_url = api.url(&format!("/api/converted/{}", res.out_filename));
+                            let dl_url = api.convert_download_url(&res.out_filename);
                             let dl_name = res.out_filename.clone();
                             rsx! {
                                 div { class: "compress-result",

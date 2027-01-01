@@ -225,6 +225,8 @@ fn iso_qa_icon(kind: &str) -> Element {
                 line { x1: "16", y1: "39", x2: "24", y2: "43.5", stroke: "#38bdf8", stroke_width: "1.9" }
             }
         },
+        // 04b: Isometric vice-press compress icon
+        "compress" => crate::pages::compress::compress_iso_icon(56),
         // 05: Isometric twin server rack towers with cyan sync link
         _ => rsx! {
             svg {
@@ -251,7 +253,6 @@ fn iso_qa_icon(kind: &str) -> Element {
                 circle { cx: "14", cy: "49", r: "2.4", fill: "#0b0f16", stroke: "#38bdf8", stroke_width: "1.6" }
             }
         },
-        "compress" => crate::pages::compress::compress_iso_icon(56),
     }
 }
 

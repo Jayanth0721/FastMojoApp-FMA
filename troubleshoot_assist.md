@@ -73,6 +73,12 @@ Quick-reference playbook for agents working in this repo so we catch build failu
 - `rtk` hook may alter `git checkout` — use `rtk bypass git checkout -- <file>` and confirm with `git diff --stat`.
 - Never stage/commit `ROADMAP.md` (gitignored personal notes) or untracked scratch files (`Noticed to fixed.md`, `image*.png`, `media player.png`, `vault/2026/`, `converted/*`, `.agents/`, `openspec/`, `learning.md`).
 
+### 9. Rust Raw String `r#"..."#` Terminated Early by JS `#hex` Color
+- **Seen in:** `v0.9.73` (`run 53156829939`, `src/pages/compress.rs:202`).
+- **Symptom:** `unknown prefix` errors right after a JS line containing `"#ffffff"` inside `r#"..."#`.
+- **Fix:** Use `r##"..."##` whenever a raw string embeds CSS/canvas `#hex` colors.
+- Also: use public `api.convert_download_url(&filename)` instead of private `api.url(...)` (`E0624`).
+
 ---
 
 ## Pre-Push Checklist (Every Bump)
