@@ -685,8 +685,8 @@ class StreamingService : Service() {
             }
             "volume" -> {
                 val pct = intent.getDoubleExtra(EXTRA_AUDIO_VOLUME, 100.0).coerceIn(0.0, 200.0)
-                // ExoPlayer volume clamps cleanly to 0f..1f (OS media volume controls headroom).
-                audioPlayer?.volume = (pct / 100.0).toFloat().coerceIn(0f, 1f)
+                // ExoPlayer volume accepts gain above 1.0f for volume boost (up to 200%).
+                audioPlayer?.volume = (pct / 100.0).toFloat()
             }
             "next" -> stepNativeAudio(1)
             "prev" -> stepNativeAudio(-1)
