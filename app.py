@@ -227,12 +227,12 @@ def serve_spa(full_path: str):
             if candidate.exists() and candidate.is_file():
                 return FileResponse(candidate)
 
-            # Special case: resolve unhashed assets/app.css to the latest hashed file or source
+            # Special case: resolve unhashed assets/app.css to the latest hashed CSS bundle
             if full_path in ("assets/app.css", "app.css"):
                 css_dir = DIOXUS_WEB_DIR / "assets"
                 if css_dir.exists():
                     hashed = sorted(
-                        css_dir.glob("app*.css"),
+                        list(css_dir.glob("app*.css")) or list(css_dir.glob("01-base*.css")) or list(css_dir.glob("*.css")),
                         key=lambda p: p.stat().st_mtime,
                         reverse=True,
                     )
