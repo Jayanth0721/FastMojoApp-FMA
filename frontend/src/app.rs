@@ -13,7 +13,7 @@ use crate::components::update_modal::{
     UPDATE_SKIPPED_VERSION_KEY,
 };
 use crate::pages::{
-    About, Cleaner, Convert, Converted, Files, Home, LostAtSeaView, Media, MoviePartyView, NotFound,
+    About, CleanUp, Convert, Converted, Files, Home, LostAtSeaView, Media, MoviePartyView, NotFound,
     Performance, Roadmap, Settings, TransferView, Trash, Tutorial, Vault, WatchStream,
 };
 
@@ -124,7 +124,7 @@ pub enum Route {
     #[route("/vault")]
     Vault {},
     #[route("/cleaner")]
-    Cleaner {},
+    CleanUp {},
     #[route("/performance")]
     Performance {},
     #[route("/tutorial")]

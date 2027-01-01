@@ -294,7 +294,7 @@ async fn delete_leftovers_async(
 }
 
 #[component]
-pub fn Cleaner() -> Element {
+pub fn CleanUp() -> Element {
     let api = use_api_client();
     let toast = use_toast();
 
@@ -369,7 +369,7 @@ pub fn Cleaner() -> Element {
         section { class: "cleaner-page",
             div { class: "page-header-bar cleaner-header",
                 div { class: "page-header-left",
-                    h1 { "Cleaner" }
+                    h1 { "CleanUP" }
                     p { "Space analyzer - find large folders, big files, junk and duplicates. Review before moving to Trash." }
                 }
                 div { class: "workspace-hero-actions",

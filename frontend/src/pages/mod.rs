@@ -19,7 +19,7 @@ mod vault;
 mod watch_party;
 
 pub use about::About;
-pub use cleaner::Cleaner;
+pub use cleaner::CleanUp;
 pub use convert::Convert;
 pub use converted::Converted;
 pub use files::Files;

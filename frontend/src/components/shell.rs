@@ -199,10 +199,10 @@ pub fn AppShell() -> Element {
             is_refresh: false,
         },
         CmdEntry {
-            label: "Cleaner / Space Analyzer",
+            label: "CleanUP / Space Analyzer",
             hint: "Folder sizes, large files, junk & duplicates",
             icon: IconKind::Sliders,
-            route: Some(Route::Cleaner {}),
+            route: Some(Route::CleanUp {}),
             is_theme: false,
             is_refresh: false,
         },
@@ -382,11 +382,11 @@ pub fn AppShell() -> Element {
                         span { "Vault" }
                     }
                     Link {
-                        class: if matches!(current_route, Route::Cleaner {}) { "sidebar-link active" } else { "sidebar-link" },
-                        to: Route::Cleaner {},
+                        class: if matches!(current_route, Route::CleanUp {}) { "sidebar-link active" } else { "sidebar-link" },
+                        to: Route::CleanUp {},
                         onclick: move |_| mobile_open.set(false),
                         Icon { kind: IconKind::Sliders, size: 17 }
-                        span { "Cleaner" }
+                        span { "CleanUP" }
                     }
                     Link {
                         class: if matches!(current_route, Route::Performance {}) { "sidebar-link active" } else { "sidebar-link" },
