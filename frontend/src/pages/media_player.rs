@@ -17,7 +17,7 @@ use crate::components::js_bridge::{
 use crate::components::toast::use_toast;
 use crate::pages::LostAtSeaView;
 
-fn extract_local_stream_id(url: &str) -> Option<String> {
+pub(super) fn extract_local_stream_id(url: &str) -> Option<String> {
     let without_query = url.split('?').next().unwrap_or(url);
     let rest = without_query.split("/api/media/local-stream/").nth(1)?;
     let id = rest.split('/').next().unwrap_or("").trim();

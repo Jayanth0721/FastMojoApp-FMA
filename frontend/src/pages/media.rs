@@ -1,7 +1,7 @@
 use dioxus::prelude::*;
 
 use super::media_helpers::*;
-use super::media_player::MediaPlayerModal;
+use super::media_player::{extract_local_stream_id, MediaPlayerModal};
 use crate::api::types::{
     LocalFolderItem, LocalMediaFolder, MediaAudioTrack, MediaSubtitleTrack,
     NormalStreamEnableResponse, PartyCreateResponse, TransferCreateResponse, TransferFileEntry,
