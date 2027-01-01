@@ -33,7 +33,7 @@ from backend.services import vault_extras as vault_extras_svc
 class SecurityHardeningTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls._tmp = tempfile.TemporaryDirectory()
+        cls._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         root = Path(cls._tmp.name).resolve()
         cls.root = root
         cls.upload_dir = root / "uploads"

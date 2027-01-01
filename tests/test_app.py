@@ -123,7 +123,9 @@ class FastMojoAppTests(unittest.TestCase):
         missing_api = self.client.get("/api/nonexistent/route")
         self.assertEqual(missing_api.status_code, 404)
 
-        css_resp = self.client.get("/assets/app.css")
+        css_resp = self.client.get("/assets/styles/01-base.css")
+        if css_resp.status_code == 404:
+            css_resp = self.client.get("/assets/app.css")
         self.assertEqual(css_resp.status_code, 200)
         self.assertIn("text/css", css_resp.headers.get("content-type", ""))
 
