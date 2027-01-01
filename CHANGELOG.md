@@ -2,6 +2,10 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.69]
+### Changed
+- **Modular CSS architecture (Slice 1)** — Split the 21,147-line `frontend/assets/app.css` byte-for-byte into 5 balanced stylesheets (`01-base.css`, `02-media.css`, `03-studio.css`, `04-files.css`, `05-overrides.css`) loaded in exact cascade order via Dioxus `asset!()`, with `sanity-checks.yml` updated to guard every module. Zero visual or behavior change.
+
 ## [v0.9.68]
 ### Changed
 - **CSS cleanup (Low Impact roadmap)**: removed 42 exact duplicate rule blocks and 320 superseded same-selector/same-media property declarations from `frontend/assets/app.css` (466 lines) while preserving cascade order, fallback declarations, comments, and media contexts; added a CI guard against duplicate CSS rule blocks.

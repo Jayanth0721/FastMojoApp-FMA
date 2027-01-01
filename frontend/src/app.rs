@@ -17,7 +17,11 @@ use crate::pages::{
     Performance, Roadmap, Settings, TransferView, Trash, Tutorial, Vault, WatchStream,
 };
 
-const APP_CSS: Asset = asset!("/assets/app.css");
+const CSS_BASE: Asset = asset!("/assets/styles/01-base.css");
+const CSS_MEDIA: Asset = asset!("/assets/styles/02-media.css");
+const CSS_STUDIO: Asset = asset!("/assets/styles/03-studio.css");
+const CSS_FILES: Asset = asset!("/assets/styles/04-files.css");
+const CSS_OVERRIDES: Asset = asset!("/assets/styles/05-overrides.css");
 const ANIME_JS: Asset = asset!("/assets/anime.min.js");
 const MOTION_JS: Asset = asset!("/assets/motion.js");
 const PDFJS_JS: Asset = asset!("/assets/pdfjs/pdf.min.js");
@@ -364,7 +368,11 @@ pub fn App() -> Element {
         document::Link { rel: "preload", r#as: "font", r#type: "font/woff2", crossorigin: "anonymous", href: INTER_WOFF2 }
         document::Link { rel: "preload", r#as: "font", r#type: "font/woff2", crossorigin: "anonymous", href: JAKARTA_WOFF2 }
         document::Link { rel: "preload", r#as: "font", r#type: "font/woff2", crossorigin: "anonymous", href: ROBOTO_MEDIUM_WOFF2 }
-        document::Link { rel: "stylesheet", href: APP_CSS }
+        document::Link { rel: "stylesheet", href: CSS_BASE }
+        document::Link { rel: "stylesheet", href: CSS_MEDIA }
+        document::Link { rel: "stylesheet", href: CSS_STUDIO }
+        document::Link { rel: "stylesheet", href: CSS_FILES }
+        document::Link { rel: "stylesheet", href: CSS_OVERRIDES }
         style { "{font_face_css}" }
         script { "{pdf_worker_boot_js}" }
         document::Script { src: ANIME_JS }

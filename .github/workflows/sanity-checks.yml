@@ -55,10 +55,18 @@ jobs:
           if len(set(found.values())) > 1:
               errors.append(f"Version mismatch across files: {found}")
 
-          # 3. CSS guards
-          css = Path("frontend/assets/app.css").read_text(encoding="utf-8")
+          # 3. CSS guards (reads modular frontend/assets/styles/*.css in cascade order)
+          css_parts = sorted(Path("frontend/assets/styles").glob("*.css"))
+          if css_parts:
+              css = "\n".join(p.read_text(encoding="utf-8") for p in css_parts)
+          else:
+              css = Path("frontend/assets/app.css").read_text(encoding="utf-8")
+          for p in css_parts:
+              ptxt = p.read_text(encoding="utf-8")
+              if ptxt.count("{") != ptxt.count("}"):
+                  errors.append(f"Unbalanced braces in {p.name}: {{={ptxt.count('{')} }}={ptxt.count('}')}")
           if css.count("{") != css.count("}"):
-              errors.append(f"Unbalanced braces in app.css: {{={css.count('{')} }}={css.count('}')}")
+              errors.append(f"Unbalanced braces in styles: {{={css.count('{')} }}={css.count('}')}")
           if re.search(r"\.app-shell\s*>\s*\*\s*\{[^}]*position\s*:\s*relative", css):
               errors.append("Forbidden `.app-shell > * { position: relative }` regression detected in app.css")
           css_mask = re.sub(
