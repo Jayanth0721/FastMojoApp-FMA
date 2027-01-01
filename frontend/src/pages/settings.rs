@@ -685,7 +685,7 @@ pub fn Settings() -> Element {
                             p { "Fast, offline software for the files you already own." }
                         }
                         div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap;",
-                            span { style: "font-size: 0.82rem; color: var(--text-muted); font-weight: 500;", "v0.9.65 • AGPL-3.0 Open Source" }
+                            span { style: "font-size: 0.82rem; color: var(--text-muted); font-weight: 500;", "v0.9.66 • AGPL-3.0 Open Source" }
                             button {
                                 class: "button secondary sm",
                                 disabled: checking_update(),

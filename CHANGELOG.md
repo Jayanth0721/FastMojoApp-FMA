@@ -2,6 +2,16 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.66]
+### Added
+- **Offline OCR-to-Search** (Quick Look / File Manager): one-tap **Extract text to Vault (OCR)** action in the top bar and overflow menu for PDFs and scanned images (PNG, JPG, WEBP, BMP, TIFF, GIF).
+- Extracted text is saved locally as a Markdown Vault note (`OCR_<source>.md`, with numeric suffixes on name collisions) containing the source path and OCR text so it is immediately searchable via Vault and global `Ctrl+K` search.
+- Quick Look shows an inline OCR status banner with progress, errors, saved note path, and an **Open note** action that jumps straight to the note in Vault.
+- Reuses existing on-device OCR endpoint `POST /api/pdf/ocr` and Vault creation endpoints with no cloud upload and no new backend route.
+
+### Changed
+- Rebuilt Dioxus web bundle and bumped release version to `v0.9.66` (`versionCode 32520`).
+
 ## [v0.9.65]
 ### Changed
 - **Future Work sticky note redesign** (Roadmap): centered, larger yellow note with layered paper edges, butter-yellow gradient with ruled lines, glossy folded corner, richer typography, and a soft hover lift, while keeping the red pushpin and gentle sway animation.

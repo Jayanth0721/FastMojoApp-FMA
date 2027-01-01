@@ -17876,6 +17876,11 @@ video.player-video::-webkit-media-text-track-container {
     background: var(--bg-surface-hover);
 }
 
+.gdoc-menu-item:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
 .gdoc-menu-row {
     display: flex;
     align-items: center;
@@ -17941,6 +17946,82 @@ video.player-video::-webkit-media-text-track-container {
 
 .gdoc-info-path {
     word-break: break-all;
+}
+
+.gdoc-ocr-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 14px;
+    background: var(--bg-surface-elevated);
+    border-bottom: 1px solid var(--border-subtle);
+    flex-shrink: 0;
+    font-size: 0.82rem;
+    color: var(--text-primary);
+    min-width: 0;
+}
+
+.gdoc-ocr-bar.is-saved {
+    background: var(--accent-emerald-light);
+}
+
+.gdoc-ocr-bar.is-error {
+    background: var(--accent-amber-light);
+}
+
+.gdoc-ocr-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.gdoc-ocr-bar.is-error .gdoc-ocr-text {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.gdoc-ocr-spinner {
+    width: 16px;
+    height: 16px;
+    border: 2px solid var(--border-strong);
+    border-top-color: var(--accent-cyan);
+    border-radius: 999px;
+    animation: gdoc-ocr-spin 0.8s linear infinite;
+    flex-shrink: 0;
+}
+
+@keyframes gdoc-ocr-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+.gdoc-ocr-open {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font-size: 0.76rem;
+    font-weight: 600;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.gdoc-ocr-open:hover {
+    background: var(--bg-surface-hover);
+}
+
+@media (max-width: 640px) {
+    .gdoc-ocr-bar {
+        padding: 8px 10px;
+        gap: 8px;
+    }
 }
 
 .gdoc-body {

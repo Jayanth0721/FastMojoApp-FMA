@@ -4,7 +4,7 @@
 
 use dioxus::prelude::*;
 
-use crate::api::types::{FsEntry, FsTextResponse, OfficePreviewResponse};
+use crate::api::types::{FsEntry, FsTextResponse, OfficePreviewResponse, VaultItem};
 use crate::api::use_api_client;
 use crate::app::{HandoffState, Route};
 use crate::components::icons::{Icon, IconKind};
@@ -146,6 +146,54 @@ fn kind_icon(kind: &str, is_dir: bool) -> IconKind {
     }
 }
 
+fn ocr_supported_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "pdf" | "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tiff" | "gif"
+    )
+}
+
+fn sanitize_ocr_stem(name: &str) -> String {
+    let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(name);
+    let mut out = String::new();
+    let mut last_sep = false;
+    for ch in stem.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            out.push(ch);
+            last_sep = false;
+        } else if !last_sep && !out.is_empty() {
+            out.push('_');
+            last_sep = true;
+        }
+        if out.len() >= 64 {
+            break;
+        }
+    }
+    let trimmed = out.trim_matches(|c| c == '_' || c == '-' || c == '.');
+    if trimmed.is_empty() {
+        "Document".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn collect_vault_note_paths(items: &[VaultItem], out: &mut Vec<String>) {
+    for it in items {
+        if it.item_type == "file" {
+            out.push(it.path.to_lowercase());
+        }
+        if let Some(children) = &it.children {
+            collect_vault_note_paths(children, out);
+        }
+    }
+}
+
+fn ocr_note_markdown(source_name: &str, source_path: &str, text: &str) -> String {
+    format!(
+        "# OCR: {source_name}\n\n> Extracted offline on-device with Offline OCR from `{source_path}`\n\n---\n\n{text}\n"
+    )
+}
+
 fn css_font_family(raw: &str) -> String {
     let f = raw.trim().trim_matches('"').trim_matches('\'');
     if f.is_empty() {
@@ -216,10 +264,15 @@ pub fn FsQuickLook(
     let mut loading = use_signal(|| false);
     let mut error = use_signal(|| Option::<String>::None);
     let mut media_busy = use_signal(|| false);
+    let mut ocr_busy = use_signal(|| false);
+    let mut ocr_error = use_signal(|| Option::<String>::None);
+    let mut ocr_saved_path = use_signal(|| Option::<String>::None);
+    let mut ocr_seq = use_signal(|| 0u64);
 
     let kind = entry.kind.clone();
     let ext = entry.ext.to_lowercase();
     let is_pdf = kind == "pdf" || ext == "pdf";
+    let can_ocr = !entry.is_dir && ocr_supported_ext(&ext);
     let is_markdown = ext == "md" || ext == "markdown";
     let is_csv = ext == "csv" || ext == "tsv";
     let is_ooxml = matches!(ext.as_str(), "docx" | "xlsx" | "pptx");
@@ -252,6 +305,11 @@ pub fn FsQuickLook(
         info_open.set(false);
         error.set(None);
         loading.set(false);
+        let next_ocr_seq = ocr_seq.peek().wrapping_add(1);
+        ocr_seq.set(next_ocr_seq);
+        ocr_busy.set(false);
+        ocr_error.set(None);
+        ocr_saved_path.set(None);
 
         if effect_is_ooxml {
             loading.set(true);
@@ -310,9 +368,99 @@ pub fn FsQuickLook(
     let is_docx = ext == "docx";
     let api_media = api.clone();
 
+    let ocr_entry_path = entry.path.clone();
+    let ocr_entry_name = entry.name.clone();
+    let api_ocr = api.clone();
+    let toast_ocr = toast.clone();
+    let run_ocr = Callback::new(move |_: ()| {
+        if ocr_busy() {
+            return;
+        }
+        let api = api_ocr.clone();
+        let path = ocr_entry_path.clone();
+        let name = ocr_entry_name.clone();
+        let mut ts = toast_ocr.clone();
+        let seq = ocr_seq();
+        ocr_busy.set(true);
+        ocr_error.set(None);
+        ocr_saved_path.set(None);
+        spawn(async move {
+            let result: Result<String, String> = async {
+                let bytes = api.fs_fetch_bytes(&path).await?;
+                let res = api.pdf_ocr(&name, bytes, "txt", "").await?;
+                if !res.success {
+                    return Err(res.error.unwrap_or_else(|| "OCR failed".to_string()));
+                }
+                let text = res.text.unwrap_or_default();
+                let trimmed = text.trim();
+                if trimmed.is_empty() || trimmed == "(No text detected)" {
+                    return Err("No readable text found via local OCR".to_string());
+                }
+                let content = ocr_note_markdown(&name, &path, trimmed);
+                let existing_items = api.list_vault().await.unwrap_or_default();
+                let mut existing = Vec::new();
+                collect_vault_note_paths(&existing_items, &mut existing);
+                let base = format!("OCR_{}", sanitize_ocr_stem(&name));
+                let mut suffix = 1usize;
+                let note_path = loop {
+                    if suffix > 500 {
+                        return Err("Could not find a free note name in Vault".to_string());
+                    }
+                    let candidate = if suffix == 1 {
+                        format!("{base}.md")
+                    } else {
+                        format!("{base}_{suffix}.md")
+                    };
+                    let candidate_key = candidate.to_lowercase();
+                    if existing.iter().any(|p| p == &candidate_key) {
+                        suffix += 1;
+                        continue;
+                    }
+                    match api.create_vault(&candidate, &content, "file").await {
+                        Ok(resp) if resp.success => break resp.path.unwrap_or(candidate),
+                        Ok(_) => return Err("Could not save OCR note to Vault".to_string()),
+                        Err(e) if e.contains("409") => {
+                            existing.push(candidate_key);
+                            suffix += 1;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                };
+                Ok(note_path)
+            }
+            .await;
+            if *ocr_seq.peek() != seq {
+                return;
+            }
+            match result {
+                Ok(note_path) => {
+                    ocr_saved_path.set(Some(note_path.clone()));
+                    ts.success(format!("OCR note saved to Vault: {note_path}"));
+                }
+                Err(err) => {
+                    ocr_error.set(Some(err.clone()));
+                    ts.error(err);
+                }
+            }
+            ocr_busy.set(false);
+        });
+    });
+    let open_ocr_note = Callback::new(move |_: ()| {
+        if let Some(note_path) = ocr_saved_path() {
+            handoff.pending.write().vault_open_path = Some(note_path);
+            on_close.call(());
+            nav.push(Route::Vault {});
+        }
+    });
+
     let total_pdf_pages = pdf_page_count();
     let _pdf_shown_pages = total_pdf_pages.min(pdf_show_limit());
     let zoom_pct = (zoom() * 100.0).round() as i32;
+    let ocr_action_label = if ocr_busy() {
+        "Extracting text offline."
+    } else {
+        "Extract text to Vault (offline OCR)"
+    };
     let find_q_lower = find_query.read().trim().to_lowercase();
 
     let subtitle_text = if is_pdf && pdf_page_count() > 0 {
@@ -426,6 +574,20 @@ pub fn FsQuickLook(
                             span { class: "gdoc-subtitle", "{subtitle_text}" }
                         }
                         div { class: "gdoc-topbar-actions",
+                            if can_ocr {
+                                button {
+                                    class: if ocr_busy() { "gdoc-icon-btn active" } else { "gdoc-icon-btn" },
+                                    r#type: "button",
+                                    title: "{ocr_action_label}",
+                                    aria_label: "{ocr_action_label}",
+                                    disabled: ocr_busy(),
+                                    onclick: move |_| {
+                                        menu_open.set(false);
+                                        run_ocr.call(());
+                                    },
+                                    Icon { kind: IconKind::File, size: 20 }
+                                }
+                            }
                             button {
                                 class: if find_open() { "gdoc-icon-btn active" } else { "gdoc-icon-btn" },
                                 r#type: "button",
@@ -466,6 +628,19 @@ pub fn FsQuickLook(
                                             },
                                             Icon { kind: IconKind::Search, size: 17 }
                                             span { "Find in file" }
+                                        }
+                                        if can_ocr {
+                                            button {
+                                                class: "gdoc-menu-item",
+                                                r#type: "button",
+                                                disabled: ocr_busy(),
+                                                onclick: move |_| {
+                                                    menu_open.set(false);
+                                                    run_ocr.call(());
+                                                },
+                                                Icon { kind: IconKind::File, size: 17 }
+                                                span { if ocr_busy() { "Extracting text offline." } else { "Extract text to Vault (OCR)" } }
+                                            }
                                         }
                                         if is_pdf || is_ooxml {
                                             div { class: "gdoc-menu-row",
@@ -712,6 +887,49 @@ pub fn FsQuickLook(
                             r#type: "button",
                             onclick: move |_| info_open.set(false),
                             Icon { kind: IconKind::Close, size: 15 }
+                        }
+                    }
+                }
+
+                // ---- Offline OCR-to-Vault Status Banner ----
+                if use_google_shell && can_ocr && (ocr_busy() || ocr_error().is_some() || ocr_saved_path().is_some()) {
+                    if ocr_busy() {
+                        div { class: "gdoc-ocr-bar is-busy",
+                            span { class: "gdoc-ocr-spinner" }
+                            span { class: "gdoc-ocr-text", "Extracting text offline on-device and saving to Vault." }
+                        }
+                    } else if let Some(err) = ocr_error() {
+                        div { class: "gdoc-ocr-bar is-error",
+                            Icon { kind: IconKind::Alert, size: 17 }
+                            span { class: "gdoc-ocr-text", "{err}" }
+                            button {
+                                class: "gdoc-icon-btn sm",
+                                r#type: "button",
+                                title: "Dismiss",
+                                aria_label: "Dismiss OCR error",
+                                onclick: move |_| ocr_error.set(None),
+                                Icon { kind: IconKind::Close, size: 15 }
+                            }
+                        }
+                    } else if let Some(note_path) = ocr_saved_path() {
+                        div { class: "gdoc-ocr-bar is-saved",
+                            Icon { kind: IconKind::Check, size: 17 }
+                            span { class: "gdoc-ocr-text", "Saved to Vault: {note_path}" }
+                            button {
+                                class: "gdoc-ocr-open",
+                                r#type: "button",
+                                onclick: move |_| open_ocr_note.call(()),
+                                Icon { kind: IconKind::Vault, size: 14 }
+                                span { "Open note" }
+                            }
+                            button {
+                                class: "gdoc-icon-btn sm",
+                                r#type: "button",
+                                title: "Dismiss",
+                                aria_label: "Dismiss OCR result",
+                                onclick: move |_| ocr_saved_path.set(None),
+                                Icon { kind: IconKind::Close, size: 15 }
+                            }
                         }
                     }
                 }
