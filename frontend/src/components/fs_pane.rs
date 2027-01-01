@@ -2799,6 +2799,12 @@ pub fn render_pane(
                                         let size_txt = entry_size_label(&entry, &folder_sizes_snap, "—");
                                         let type_txt = type_label(&entry);
                                         let modified_txt = format_modified(entry.modified_ms);
+                                        let sub_txt = if entry.is_dir {
+                                            let n = entry.child_count;
+                                            format!("{n} item{}", if n == 1 { "" } else { "s" })
+                                        } else {
+                                            String::new()
+                                        };
                                         rsx! {
                                             div {
                                                 key: "{entry.path}",
@@ -2813,6 +2819,9 @@ pub fn render_pane(
                                                 div { class: "fs-col fs-col-name",
                                                     Icon { kind: kind_icon(&entry.kind, entry.is_dir), size: 16 }
                                                     span { class: "fs-entry-name", "{entry.name}" }
+                                                    if !sub_txt.is_empty() {
+                                                        span { class: "fs-entry-sub", "{sub_txt}" }
+                                                    }
                                                 }
                                                 div { class: "fs-col fs-col-size", "{size_txt}" }
                                                 div { class: "fs-col fs-col-type", "{type_txt}" }
@@ -2839,6 +2848,12 @@ pub fn render_pane(
                                         let row_style = format!("height: {list_row_h}px;");
                                         let size_txt = entry_size_label(&entry, &folder_sizes_snap, "—");
                                         let modified_txt = format_modified(entry.modified_ms);
+                                        let sub_txt = if entry.is_dir {
+                                            let n = entry.child_count;
+                                            format!("{n} item{}", if n == 1 { "" } else { "s" })
+                                        } else {
+                                            String::new()
+                                        };
                                         rsx! {
                                             div {
                                                 key: "{entry.path}",
@@ -2853,6 +2868,9 @@ pub fn render_pane(
                                                 div { class: "fs-list-name",
                                                     Icon { kind: kind_icon(&entry.kind, entry.is_dir), size: 17 }
                                                     span { class: "fs-entry-name", "{entry.name}" }
+                                                    if !sub_txt.is_empty() {
+                                                        span { class: "fs-entry-sub", "{sub_txt}" }
+                                                    }
                                                 }
                                                 div { class: "fs-list-size", "{size_txt}" }
                                                 div { class: "fs-list-modified", "{modified_txt}" }
@@ -3008,6 +3026,12 @@ pub fn render_pane(
                                     );
                                     let size_txt = entry_size_label(&entry, &folder_sizes_snap, "—");
                                     let modified_txt = format_modified(entry.modified_ms);
+                                    let sub_txt = if entry.is_dir {
+                                        let n = entry.child_count;
+                                        format!("{n} item{}", if n == 1 { "" } else { "s" })
+                                    } else {
+                                        String::new()
+                                    };
                                     let is_checked = selected_snapshot.contains(&entry.path);
                                     rsx! {
                                         div {
@@ -3023,6 +3047,9 @@ pub fn render_pane(
                                             div { class: "fs-list-name",
                                                 Icon { kind: kind_icon(&entry.kind, entry.is_dir), size: 17 }
                                                 span { class: "fs-entry-name", "{entry.name}" }
+                                                if !sub_txt.is_empty() {
+                                                    span { class: "fs-entry-sub", "{sub_txt}" }
+                                                }
                                             }
                                             div { class: "fs-list-size", "{size_txt}" }
                                             div { class: "fs-list-modified", "{modified_txt}" }
@@ -3272,6 +3299,12 @@ pub fn render_pane(
                                         ICON_CELL_H - 8.0
                                     );
                                     let size_txt = entry_size_label(&entry, &folder_sizes_snap, "");
+                                    let sub_txt = if entry.is_dir {
+                                        let n = entry.child_count;
+                                        format!("{n} item{}", if n == 1 { "" } else { "s" })
+                                    } else {
+                                        String::new()
+                                    };
                                     let thumb_url = if !entry.is_dir && matches!(entry.kind.as_str(), "image" | "video") {
                                         api.fs_thumbnail_url(&entry.path, 256, entry.modified_ms)
                                     } else {
@@ -3298,6 +3331,9 @@ pub fn render_pane(
                                                 icon_size: 34,
                                             }
                                             div { class: "fs-icon-name", "{entry.name}" }
+                                            if !sub_txt.is_empty() {
+                                                div { class: "fs-icon-sub", "{sub_txt}" }
+                                            }
                                             if !size_txt.is_empty() {
                                                 div { class: "fs-icon-size", "{size_txt}" }
                                             }

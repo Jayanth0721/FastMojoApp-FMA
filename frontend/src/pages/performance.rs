@@ -418,7 +418,7 @@ pub fn Performance() -> Element {
     };
 
     // ---- Derived views ----
-    let snap_opt = snapshot();
+    let _snap_opt = snapshot();
     let err_now = snap_error();
     let paused_now = paused();
     let refreshing_now = refreshing();

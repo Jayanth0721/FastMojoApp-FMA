@@ -6,10 +6,8 @@ use dioxus::html::input_data::MouseButton;
 use dioxus::html::FileData;
 use dioxus::prelude::*;
 
-use crate::api::types::{
-    FsBatchRenameRequest, FsEntry, FsJob, FsRoot, FsShelfTransferResponse,
-};
-use crate::api::{use_api_client, ApiClient};
+use crate::api::types::{FsBatchRenameRequest, FsEntry, FsRoot};
+use crate::api::use_api_client;
 use crate::components::fs_jobs_drawer::FsJobsDrawer;
 use crate::components::fs_pane::{
     activate_tab, close_tab, compute_compare, finish_resize, focus_address_input,
@@ -21,7 +19,7 @@ use crate::components::fs_pane::{
 };
 use crate::components::fs_quick_look::FsQuickLook;
 use crate::components::icons::{Icon, IconKind};
-use crate::components::toast::{use_toast, ToastState};
+use crate::components::toast::use_toast;
 use crate::path_display::friendly_storage_path;
 
 

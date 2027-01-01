@@ -596,6 +596,17 @@ fn run_job(job: Arc<Job>, state: AppState) {
     if !pairs.is_empty() || !trash_items.is_empty() {
         journal_completed(&job, &pairs, &trash_items);
     }
+    let mut changed: Vec<String> = Vec::new();
+    for (a, b) in &pairs {
+        changed.push(a.clone());
+        changed.push(b.clone());
+    }
+    for it in &trash_items {
+        changed.push(it.path.clone());
+    }
+    if !changed.is_empty() {
+        crate::media::notify_local_media_scanner(&state, &changed);
+    }
     job.cv.notify_all();
 }
 

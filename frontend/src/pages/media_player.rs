@@ -7,11 +7,10 @@ use crate::api::types::{
 };
 use crate::api::use_api_client;
 use crate::app::Route;
-use crate::components::blueprint::{BlueprintGraphic, BlueprintKind};
 use crate::components::gesture_prefs::load_gesture_prefs;
 use crate::components::icons::{Icon, IconKind};
 use crate::components::js_bridge::{
-    click_element, player_mute_toggle, player_screenshot, player_seek, player_toggle, print_page,
+    player_mute_toggle, player_screenshot, player_seek, player_toggle, print_page,
     set_player_volume, sleep,
 };
 use crate::components::toast::use_toast;
