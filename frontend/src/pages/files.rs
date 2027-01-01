@@ -1,11 +1,14 @@
 //! File Manager explorer (Phase A + B): tabs, dual-pane split/compare, background job queue
 //! drawer, batch rename, file shelf, per-folder view persistence and Quick Look.
 
+use dioxus::html::HasFileData;
 use dioxus::html::input_data::MouseButton;
 use dioxus::html::FileData;
 use dioxus::prelude::*;
 
-use crate::api::types::{FsBatchRenameRequest, FsEntry, FsJob, FsRoot};
+use crate::api::types::{
+    FsBatchRenameRequest, FsEntry, FsJob, FsRoot, FsShelfTransferResponse,
+};
 use crate::api::{use_api_client, ApiClient};
 use crate::components::fs_jobs_drawer::FsJobsDrawer;
 use crate::components::fs_pane::{
@@ -38,6 +41,55 @@ fn active_pane_selection(state: Signal<ExplorerState>) -> (Vec<String>, String) 
         Some(p) => (p.selected_paths(), p.path.clone()),
         None => (Vec::new(), String::new()),
     }
+}
+
+/// Creates a LAN transfer session and uploads browser/OS-dropped files into it.
+async fn quick_share_upload_files(
+    api: ApiClient,
+    files: Vec<FileData>,
+) -> Result<FsShelfTransferResponse, String> {
+    if files.is_empty() {
+        return Err("No files selected".to_string());
+    }
+    if files.len() > 25 {
+        return Err("Quick Share supports up to 25 files at a time".to_string());
+    }
+    let mut payload = Vec::with_capacity(files.len());
+    let mut names = Vec::with_capacity(files.len());
+    for f in files {
+        let name = f.name();
+        let bytes = f
+            .read_bytes()
+            .await
+            .map_err(|e| format!("Could not read {name}: {e}"))?;
+        payload.push((name.clone(), bytes.to_vec()));
+        names.push(name);
+    }
+    let sess = api.create_transfer(&[]).await?;
+    if let Err(err) = api
+        .upload_transfer_files(&sess.session_id, &sess.session_token, payload)
+        .await
+    {
+        let _ = api.stop_transfer(&sess.session_id).await;
+        return Err(err);
+    }
+    let files = api
+        .list_transfer_files(&sess.session_id, &sess.session_token)
+        .await
+        .map(|r| r.files)
+        .unwrap_or_default();
+    Ok(FsShelfTransferResponse {
+        session_id: sess.session_id,
+        pin: sess.pin,
+        session_token: sess.session_token,
+        lan_ip: sess.lan_ip,
+        expires_at: sess.expires_at,
+        expires_in_sec: sess.expires_in_sec,
+        join_url: sess.join_url,
+        qr_svg: sess.qr_svg,
+        files,
+        staged: names,
+    })
 }
 
 fn upsert_job(mut state: Signal<ExplorerState>, job: FsJob) {
@@ -215,6 +267,7 @@ pub fn Files() -> Element {
     let mut mobile_search_open = use_signal(|| false);
     let mut mobile_sel_more_open = use_signal(|| false);
     let mut ptr_start_y = use_signal(|| Option::<f64>::None);
+    let mut quick_drag_over = use_signal(|| false);
 
     // ---- cross-page category handoff (global search across all sources: WhatsApp, Chrome, DCIM, etc.) ----
     let api_handoff_fs = api.clone();
@@ -1584,6 +1637,79 @@ pub fn Files() -> Element {
         });
     });
 
+    let api_quick_share = api.clone();
+    let quick_share_selected = Callback::new(move |_: ()| {
+        let (paths, _) = active_pane_selection(state);
+        if paths.is_empty() {
+            toast.info("Select one or more files to Quick Share");
+            return;
+        }
+        if paths.len() > 25 {
+            toast.error("Quick Share supports up to 25 files at a time");
+            return;
+        }
+        if ui.peek().transfer_busy {
+            return;
+        }
+        ui.write().transfer_busy = true;
+        let api = api_quick_share.clone();
+        let mut toast = toast;
+        spawn(async move {
+            let res = api.fs_quick_share(&paths).await;
+            let mut u = ui.write();
+            u.transfer_busy = false;
+            match res {
+                Ok(sess) => {
+                    let count = sess.staged.len();
+                    u.transfer = Some(sess);
+                    drop(u);
+                    toast.success(format!(
+                        "Quick Share ready for {count} file{}",
+                        if count == 1 { "" } else { "s" }
+                    ));
+                }
+                Err(err) => {
+                    drop(u);
+                    toast.error(err);
+                }
+            }
+        });
+    });
+
+    let api_quick_files = api.clone();
+    let quick_share_files = Callback::new(move |files: Vec<FileData>| {
+        if files.is_empty() || ui.peek().transfer_busy {
+            return;
+        }
+        if files.len() > 25 {
+            toast.error("Quick Share supports up to 25 files at a time");
+            return;
+        }
+        ui.write().transfer_busy = true;
+        let api = api_quick_files.clone();
+        let mut toast = toast;
+        spawn(async move {
+            let res = quick_share_upload_files(api, files).await;
+            let mut u = ui.write();
+            u.transfer_busy = false;
+            match res {
+                Ok(sess) => {
+                    let count = sess.staged.len();
+                    u.transfer = Some(sess);
+                    drop(u);
+                    toast.success(format!(
+                        "Quick Share ready for {count} file{}",
+                        if count == 1 { "" } else { "s" }
+                    ));
+                }
+                Err(err) => {
+                    drop(u);
+                    toast.error(err);
+                }
+            }
+        });
+    });
+
     let api_stop_transfer = api.clone();
     let stop_transfer = Callback::new(move |_: ()| {
         let Some(sess) = ui.peek().transfer.clone() else {
@@ -1959,6 +2085,18 @@ pub fn Files() -> Element {
                     let _ = e.set_focus(true).await;
                 });
             },
+            ondragover: move |e| {
+                e.prevent_default();
+                quick_drag_over.set(true);
+            },
+            ondragleave: move |_| {
+                quick_drag_over.set(false);
+            },
+            ondrop: move |e| {
+                e.prevent_default();
+                quick_drag_over.set(false);
+                quick_share_files.call(e.files());
+            },
             ontouchstart: move |e: TouchEvent| {
                 if !mobile_tools_open() && state.read().quick_look.is_none() {
                     if let Some(t) = e.data().touches().first() {
@@ -2141,6 +2279,16 @@ pub fn Files() -> Element {
             },
 
             // ---- Tab strip ----
+            if quick_drag_over() {
+                div { class: "fs-quick-drop-overlay",
+                    div { class: "fs-quick-drop-card",
+                        Icon { kind: IconKind::Share, size: 34 }
+                        strong { "Drop files to Quick Share" }
+                        span { "Instant LAN QR download card · up to 25 files" }
+                    }
+                }
+            }
+
             div { class: "fs-tabs-bar",
                 div { class: "fs-tabs",
                     for (i, tab) in tabs_snapshot.iter().enumerate() {
@@ -2323,6 +2471,27 @@ pub fn Files() -> Element {
                         onclick: move |_| do_redo.call(()),
                         span { "Redo" }
                         Icon { kind: IconKind::Redo, size: 15 }
+                    }
+                    label {
+                        class: "btn-secondary fs-btn fs-quick-share-btn",
+                        title: "Quick Share files over LAN with an instant QR card",
+                        Icon { kind: IconKind::Share, size: 15 }
+                        span { if ui_now.transfer_busy { "Preparing…" } else { "Quick Share" } }
+                        input {
+                            id: "fs-quick-share-input",
+                            class: "sr-only",
+                            r#type: "file",
+                            multiple: true,
+                            tabindex: "-1",
+                            aria_hidden: "true",
+                            onchange: move |ev| {
+                                let files = ev.files();
+                                let _ = document::eval(
+                                    "var el=document.getElementById('fs-quick-share-input');if(el)el.value='';",
+                                );
+                                quick_share_files.call(files);
+                            },
+                        }
                     }
                     button {
                         class: "btn-primary fs-btn",
@@ -2752,6 +2921,15 @@ pub fn Files() -> Element {
                             Icon { kind: IconKind::Archive, size: 15 }
                             span { "Add to Shelf" }
                         }
+                        button {
+                            class: "fs-action-btn fs-quick-action",
+                            r#type: "button",
+                            disabled: active_selected_count == 0 || ui_now.transfer_busy,
+                            title: "Quick Share selected files over LAN (QR / PIN)",
+                            onclick: move |_| quick_share_selected.call(()),
+                            Icon { kind: IconKind::Share, size: 15 }
+                            span { if ui_now.transfer_busy { "Preparing…" } else { "Quick Share" } }
+                        }
                     }
 
                     // ---- Panes ----
@@ -2897,6 +3075,15 @@ pub fn Files() -> Element {
                                             toggle_quick_look.call(());
                                         },
                                         span { "Quick Look" }
+                                    }
+                                    button {
+                                        class: "lf-popover-item",
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            mobile_sel_more_open.set(false);
+                                            quick_share_selected.call(());
+                                        },
+                                        span { "Quick Share" }
                                     }
                                     if has_clipboard {
                                         div { class: "lf-popover-divider" }
@@ -4039,7 +4226,7 @@ pub fn Files() -> Element {
                             }
                         },
                         div { class: "modal-header",
-                            h3 { "Share Shelf over Wi-Fi" }
+                            h3 { "Quick Share over Wi-Fi" }
                             button {
                                 class: "icon-button sm",
                                 r#type: "button",
@@ -4061,7 +4248,7 @@ pub fn Files() -> Element {
                                 }
                                 div { class: "fs-transfer-row",
                                     span { class: "fs-transfer-label", "Shared" }
-                                    span { "{sess.staged.len()} shelf item(s) · session {sess.session_id}" }
+                                    span { "{sess.staged.len()} file(s) · session {sess.session_id}" }
                                 }
                                 div { class: "fs-transfer-row",
                                     span { class: "fs-transfer-label", "Expires" }

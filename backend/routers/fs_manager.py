@@ -1349,6 +1349,12 @@ def fs_shelf_transfer(request: Request) -> dict[str, Any]:
     return fs_jobs.shelf_transfer(request.headers.get("host", ""))
 
 
+@router.post("/api/fs/quick-share")
+def fs_quick_share(request: Request, payload: ShelfPathsRequest) -> dict[str, Any]:
+    _require_local(request)
+    return fs_jobs.quick_share(payload.paths, request.headers.get("host", ""))
+
+
 # ---------------------------------------------------------------------------
 # Phase C: index-backed structured search + archive browsing/extraction
 # ---------------------------------------------------------------------------

@@ -767,6 +767,7 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/fs/shelf/zip", post(fs_jobs::fs_shelf_zip))
         .route("/api/fs/shelf/convert", post(fs_jobs::fs_shelf_convert))
         .route("/api/fs/shelf/transfer", post(fs_jobs::fs_shelf_transfer))
+        .route("/api/fs/quick-share", post(fs_jobs::fs_quick_share))
         .fallback(spa_or_404)
         .layer(middleware::from_fn_with_state(
             state.clone(),

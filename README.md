@@ -1,6 +1,6 @@
-# FastMojoApp (FMA) ⚡ v0.9.63
+# FastMojoApp (FMA) ⚡ v0.9.64
 
-[![Version](https://img.shields.io/badge/Version-v0.9.63-6366f1?style=for-the-badge)](https://github.com/Jayanth0721/FastMojoApp-FMA/releases/tag/v0.9.63)
+[![Version](https://img.shields.io/badge/Version-v0.9.64-6366f1?style=for-the-badge)](https://github.com/Jayanth0721/FastMojoApp-FMA/releases/tag/v0.9.64)
 [![GitHub Downloads](https://img.shields.io/github/downloads/Jayanth0721/FastMojoApp-FMA/total?style=for-the-badge&color=2563eb&label=Downloads)](https://github.com/Jayanth0721/FastMojoApp-FMA/releases)
 [![GitHub Release](https://img.shields.io/github/v/release/Jayanth0721/FastMojoApp-FMA?style=for-the-badge&color=0ea5e9)](https://github.com/Jayanth0721/FastMojoApp-FMA/releases)
 [![GitHub Stars](https://img.shields.io/github/stars/Jayanth0721/FastMojoApp-FMA?style=for-the-badge&color=f59e0b)](https://github.com/Jayanth0721/FastMojoApp-FMA/stargazers)
@@ -65,6 +65,7 @@ FastMojoApp grew out of a simple goal: replace three separate everyday desktop t
 - **Scan & Image → PDF**: Combine multiple photos or document scans into a clean PDF with optional B&W/contrast enhancement.
 
 ### 2. Media Theatre & Photo Viewer
+- **Quick Share Drop-Zone**: Drag/drop files anywhere in File Manager, use the header **Quick Share** picker, or select files and tap **Quick Share** to stage them into a LAN Wi-Fi Transfer session and open an instant QR/PIN download card (local-only, up to 25 files, 512 MiB upload bound).
 - **Zero-Upload Direct Play & Wireless Cast (No Auth)**: Streams local files straight from disk via `URL.createObjectURL` or server media via HTTP `206 Partial Content` byte-ranges (`0 GB` ISP internet used over home Wi-Fi). Open **Cast** in the video player for Chrome/Edge wireless TV casting (`RemotePlayback`) or an open `/watch/<file>` LAN QR link for phones/Smart TVs.
 - **Movie Party (5-Min QR / OTP Synced Watch Party + Projector Mode)**: Start a synchronized host-controlled **Movie Party** (`/party/<code>`) with a switchable **5-minute expiring QR Code or 6-digit OTP**, one-tap sharing via **WhatsApp**, **Telegram**, and **Arattai** (OS Share Sheet / invite copy), locked stream-only guest view (host owns Play/Pause/Seek; guests adjust local device volume + local pause and click YouTube-style **`● LIVE`** / **`-MM:SS`** catch-up), and **Projector Mode** (dims/mutes the host PC locally and keeps Windows awake until **Stop Streaming** is clicked).
 - **Unified Lost at Sea Error & Offline Experience**: Interactive Pure-Rust (`Dioxus WASM` + HTML5 offline fallback) **Lost at Sea** ocean/ice physics page displayed on `/404`, server disconnection, expired/stopped Movie Party links, or failed media streams.

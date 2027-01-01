@@ -3065,6 +3065,20 @@ impl ApiClient {
         fs_parse_json(resp).await
     }
 
+    pub async fn fs_quick_share(
+        &self,
+        paths: &[String],
+    ) -> Result<FsShelfTransferResponse, String> {
+        let resp = self
+            .client
+            .post(self.url("/api/fs/quick-share"))
+            .json(&serde_json::json!({ "paths": paths }))
+            .send()
+            .await
+            .map_err(|e| format!("Network error: {e}"))?;
+        fs_parse_json(resp).await
+    }
+
     // ---- File Manager (Phase C): search, index, archive extraction ----
 
     pub async fn fs_search(

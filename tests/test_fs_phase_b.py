@@ -770,6 +770,52 @@ class TestFsPhaseB(unittest.TestCase):
         # Cleanup the created transfer session so it does not linger.
         self.client.post(f"/api/transfer/{body['session_id']}/stop")
 
+    def test_quick_share_stages_files_and_creates_session(self):
+        uploads = self.root / "uploads_quick"
+        uploads.mkdir()
+        paths = [str(self.src / "alpha.txt"), str(self.src / "Beta.md")]
+        with patch.object(fs_manager.cfg, "UPLOAD_DIR", uploads), patch(
+            "backend.services.transfer.UPLOAD_DIR", uploads
+        ):
+            r = self.client.post("/api/fs/quick-share", json={"paths": paths})
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        self.assertEqual(body["staged"], ["alpha.txt", "Beta.md"])
+        self.assertTrue((uploads / "alpha.txt").exists())
+        self.assertTrue((uploads / "Beta.md").exists())
+        self.assertEqual(len(body["pin"]), 6)
+        self.assertIn("<svg", body["qr_svg"])
+        self.assertEqual(len(body["files"]), 2)
+        self.assertEqual({f["name"] for f in body["files"]}, {"alpha.txt", "Beta.md"})
+        self.client.post(f"/api/transfer/{body['session_id']}/stop")
+
+    def test_quick_share_validates_inputs_and_limits(self):
+        # Empty list rejected.
+        r = self.client.post("/api/fs/quick-share", json={"paths": []})
+        self.assertEqual(r.status_code, 400)
+        # Relative paths rejected.
+        r = self.client.post("/api/fs/quick-share", json={"paths": ["relative.txt"]})
+        self.assertEqual(r.status_code, 400)
+        # Traversal segments rejected.
+        r = self.client.post(
+            "/api/fs/quick-share", json={"paths": [str(self.src / ".." / "src" / "alpha.txt")]}
+        )
+        self.assertEqual(r.status_code, 400)
+        # Missing files rejected.
+        r = self.client.post(
+            "/api/fs/quick-share", json={"paths": [str(self.src / "missing.txt")]}
+        )
+        self.assertEqual(r.status_code, 404)
+        # Directories rejected (only files can be shared).
+        r = self.client.post(
+            "/api/fs/quick-share", json={"paths": [str(self.src / "Sub")]}
+        )
+        self.assertEqual(r.status_code, 400)
+        # More than 25 paths rejected.
+        many = [str(self.src / "alpha.txt")] * 26
+        r = self.client.post("/api/fs/quick-share", json={"paths": many})
+        self.assertEqual(r.status_code, 400)
+
     # ---- LAN lock ----
 
     def test_lan_lock_blocks_all_phase_b_routes(self):
@@ -795,6 +841,7 @@ class TestFsPhaseB(unittest.TestCase):
             ("post", "/api/fs/shelf/zip", {"json": {"dest": str(self.dest)}}),
             ("post", "/api/fs/shelf/convert", {"json": {}}),
             ("post", "/api/fs/shelf/transfer", {}),
+            ("post", "/api/fs/quick-share", {"json": {"paths": [str(self.src / "alpha.txt")]}}),
         )
         with patch.dict(os.environ, {"FASTMOJO_DESKTOP_LAN_LOCK": "1"}):
             with patch("backend.services.storage_db.get_settings", return_value={"lan_full_access": False}):

@@ -742,13 +742,18 @@ def shelf_convert(target_format: str | None = None) -> dict[str, Any]:
     return fs_manager.convert_shelf_paths(shelf_paths(), target_format)
 
 
-def shelf_transfer(host_header: str = "") -> dict[str, Any]:
-    """Stage shelf files into uploads and open a Wi-Fi transfer session for them."""
+def quick_share(paths: list[str], host_header: str = "") -> dict[str, Any]:
+    """Stage explicit files into uploads and open an instant LAN QR transfer session."""
     from backend.services import transfer as transfer_svc
 
-    staged = fs_manager.stage_paths_to_uploads(shelf_paths())
+    staged = fs_manager.stage_paths_to_uploads(paths)
     session = transfer_svc.create_transfer_session(host_header=host_header, attach_files=staged)
     return {**session, "staged": staged}
+
+
+def shelf_transfer(host_header: str = "") -> dict[str, Any]:
+    """Stage shelf files into uploads and open a Wi-Fi transfer session for them."""
+    return quick_share(shelf_paths(), host_header)
 
 
 def reset_shelf() -> None:

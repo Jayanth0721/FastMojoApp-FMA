@@ -2,6 +2,19 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.64]
+### Added
+- **Quick Share Drop-Zone** (File Manager): select files and tap **Quick Share**, use the header **Quick Share** file picker, or drag/drop files anywhere in File Manager to generate an instant LAN QR/PIN download card.
+- New local-only endpoint `POST /api/fs/quick-share` stages explicit file paths into `uploads` and opens an existing Wi-Fi Transfer session (`staged` files attached); Python + Rust (`core-rs`) parity.
+- Drag/drop uploads create a transfer session and upload dropped files through the existing `/api/transfer/{id}/upload` flow; the QR modal is shared by Quick Share and File Shelf transfers.
+
+### Security
+- Quick Share rejects empty/relative/traversal paths, missing files, directories and batches over 25 files; uploads remain bounded by the existing 512 MiB transfer limit and sessions stay PIN/token protected.
+- Endpoint is local-only and blocked by the LAN privacy guard for remote clients.
+
+### Changed
+- Rebuilt Dioxus web bundle and released version bump to `v0.9.64` (`versionCode 32518`).
+
 ## [v0.9.63]
 ### Fixed
 - **Video Player swipe left/right switches videos** — Swiping left now plays the **next** video (stops at `"Last video"`), and swiping right plays the **previous** video (stops at `"First video"`), matching Photo Viewer behavior. Single taps left/right still jump `« 10s` / `10s »` and vertical drags control brightness/volume.

@@ -39,7 +39,7 @@ async fn test_health_storage_settings_persistence_and_sse_parity() {
         assert_eq!(resp.status(), 200);
         let body: serde_json::Value = resp.json().await.unwrap();
         assert_eq!(body["status"], "ok");
-        assert_eq!(body["version"], "0.9.63");
+        assert_eq!(body["version"], "0.9.64");
         assert_eq!(body["features"], json!(["media", "convert", "vault"]));
         assert!(body["capabilities"]["ffmpeg"].as_bool().unwrap());
         assert!(body["capabilities"]["pdf_editor"].as_bool().unwrap());
@@ -202,6 +202,7 @@ async fn test_lan_privacy_guard_fail_closed_and_blocks_remote_workspace() {
         "/api/fs/index/status",
         "/api/fs/list?path=C%3A%5Csecret.zip%3A%3A",
         "/api/fs/archive/extract",
+        "/api/fs/quick-share",
         "/api/party/create",
         "/api/party/create/",
         "/api/party//create",
@@ -286,4 +287,91 @@ async fn test_lan_privacy_guard_fail_closed_and_blocks_remote_workspace() {
         .unwrap();
     local_bad_host.extensions_mut().insert(loopback_ip);
     assert_eq!(app.clone().oneshot(local_bad_host).await.unwrap().status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn test_fs_quick_share_stages_files_and_validates_inputs() {
+    let (base, tmp, _events, handle) = common::spawn_test_server().await;
+    let client = reqwest::Client::new();
+    let src = tmp.path().join("share-note.txt");
+    std::fs::write(&src, b"quick-share-body").unwrap();
+    let dir = tmp.path().join("share-dir");
+    std::fs::create_dir(&dir).unwrap();
+    let src_str = src.to_string_lossy().to_string();
+
+    // Happy path: stages the file, opens a QR/PIN session with the file attached.
+    let resp = client
+        .post(format!("{base}/api/fs/quick-share"))
+        .json(&json!({ "paths": [src_str] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(body["staged"], json!(["share-note.txt"]));
+    assert_eq!(body["files"][0]["name"], "share-note.txt");
+    assert!(body["join_url"].as_str().unwrap().contains("/transfer/"));
+    assert!(body["qr_svg"].as_str().unwrap().contains("<svg"));
+    assert_eq!(body["pin"].as_str().unwrap().len(), 6);
+    let sid = body["session_id"].as_str().unwrap().to_string();
+    let token = body["session_token"].as_str().unwrap().to_string();
+    let file_id = body["files"][0]["id"].as_str().unwrap().to_string();
+
+    let dl = client
+        .get(format!("{base}/api/transfer/{sid}/download/{file_id}?tk={token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl.status(), 200);
+    assert_eq!(dl.bytes().await.unwrap().as_ref(), b"quick-share-body");
+
+    let stop = client
+        .post(format!("{base}/api/transfer/{sid}/stop"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stop.status(), 200);
+
+    // Validation parity: empty, relative, traversal, missing, directory, >25.
+    for bad in [json!({ "paths": [] }), json!({ "paths": ["relative.txt"] })] {
+        let r = client
+            .post(format!("{base}/api/fs/quick-share"))
+            .json(&bad)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 400);
+    }
+    let traversal = format!("{}/../share-note.txt", tmp.path().join("share-dir").display());
+    let r = client
+        .post(format!("{base}/api/fs/quick-share"))
+        .json(&json!({ "paths": [traversal] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 400);
+    let r = client
+        .post(format!("{base}/api/fs/quick-share"))
+        .json(&json!({ "paths": [tmp.path().join("missing.txt").to_string_lossy().to_string()] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+    let r = client
+        .post(format!("{base}/api/fs/quick-share"))
+        .json(&json!({ "paths": [dir.to_string_lossy().to_string()] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 400);
+    let many = vec![src.to_string_lossy().to_string(); 26];
+    let r = client
+        .post(format!("{base}/api/fs/quick-share"))
+        .json(&json!({ "paths": many }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 400);
+
+    handle.abort();
 }

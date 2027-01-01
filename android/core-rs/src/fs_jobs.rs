@@ -2350,9 +2350,12 @@ pub async fn fs_shelf_convert(
     }
 }
 
-/// `POST /api/fs/shelf/transfer`: stage shelf files into uploads and open a Wi-Fi transfer session.
-pub async fn fs_shelf_transfer(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let paths = shelf_paths();
+/// Stage explicit local files into the uploads directory and open a QR transfer session.
+async fn stage_paths_and_open_transfer(
+    state: AppState,
+    headers: HeaderMap,
+    paths: Vec<String>,
+) -> Response {
     if paths.is_empty() {
         return json_error(StatusCode::BAD_REQUEST, "No paths provided");
     }
@@ -2431,6 +2434,20 @@ pub async fn fs_shelf_transfer(State(state): State<AppState>, headers: HeaderMap
         }
         Err(_) => (status, bytes).into_response(),
     }
+}
+
+/// `POST /api/fs/shelf/transfer`: stage shelf files into uploads and open a Wi-Fi transfer session.
+pub async fn fs_shelf_transfer(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    stage_paths_and_open_transfer(state, headers, shelf_paths()).await
+}
+
+/// `POST /api/fs/quick-share`: instant LAN QR download card for the selected files.
+pub async fn fs_quick_share(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<ShelfPathsReq>,
+) -> Response {
+    stage_paths_and_open_transfer(state, headers, req.paths).await
 }
 
 #[cfg(test)]

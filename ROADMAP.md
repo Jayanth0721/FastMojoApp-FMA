@@ -1,6 +1,6 @@
 # FastMojoApp (FMA) — Product, Engineering & Growth Roadmap
 
-> **Current release line:** `v0.9.62` (`versionCode 32516`) — stay on `v0.9.x` until **Dioxus**, **FastAPI**, and the **latest LTS JDK** align cleanly for `v1.0.0`.
+> **Current release line:** `v0.9.64` (`versionCode 32518`) — stay on `v0.9.x` until **Dioxus**, **FastAPI**, and the **latest LTS JDK** align cleanly for `v1.0.0`.
 
 ## North Star Pitch
 **"Your offline files, media, and PDF studio — one app, zero cloud, zero ads."**
@@ -70,7 +70,7 @@ Lead with the 3 daily jobs FastMojoApp replaces:
 
 ### 5. Junior Engineer (Fresh Eyes & Innovative Ideas)
 - [x] **Smart Duplicate Finder**: detect duplicate photos/videos/PDFs locally (fast size + partial hash) to free phone storage *(Cleaner Phase 1, `v0.9.53`)*
-- [ ] **Quick Share Drop-Zone**: drag/drop or tap any file to generate an instant LAN QR download card
+- [x] **Quick Share Drop-Zone**: drag/drop or tap any file to generate an instant LAN QR download card *(File Manager Quick Share action + drop overlay + `POST /api/fs/quick-share`, `v0.9.64`)*
 - [ ] **Floating Mini-Player**: keep audio playing smoothly across Home, Files, and Document Reader
 - [ ] **Offline OCR-to-Search**: tap a button on any scanned PDF/image to extract text straight into Vault notes
 - [ ] **Customizable Gesture Shortcuts**: let users pick swipe/double-tap actions in Gallery & Video Player
