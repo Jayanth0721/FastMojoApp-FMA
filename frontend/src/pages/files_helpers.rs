@@ -26,7 +26,7 @@ pub(super) fn active_pane_selection(state: Signal<ExplorerState>) -> (Vec<String
 }
 
 /// Creates a LAN transfer session and uploads browser/OS-dropped files into it.
-async fn quick_share_upload_files(
+pub(super) async fn quick_share_upload_files(
     api: ApiClient,
     files: Vec<FileData>,
 ) -> Result<FsShelfTransferResponse, String> {
