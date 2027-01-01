@@ -1384,7 +1384,16 @@ def inspect_pdf_signatures(pdf_bytes: bytes, password: str = "") -> dict[str, An
         br = [int(x) for x in v.get("/ByteRange", [])]
         raw_contents = v.get("/Contents", b"")
         if isinstance(raw_contents, str):
-            der = raw_contents.encode("latin-1")
+            # Some pypdf builds surface PDF hex strings literally (e.g. "<3082...>")
+            # instead of decoding them to DER bytes; normalise hex -> bytes here so
+            # PKCS#7 parsing works regardless of the pypdf version in use.
+            hex_str = raw_contents.strip()
+            if hex_str.startswith("<") and hex_str.endswith(">"):
+                hex_str = hex_str[1:-1]
+            try:
+                der = bytes.fromhex(hex_str)
+            except ValueError:
+                der = raw_contents.encode("latin-1")
         else:
             der = bytes(raw_contents)
         der_trimmed = der.rstrip(b"\x00")
