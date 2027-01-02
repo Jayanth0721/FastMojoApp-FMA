@@ -210,6 +210,25 @@
       });
     },
 
+    springInfoSheetUp: function () {
+      afterRender(function () {
+        if (!hasAnime()) return;
+        const sheet = document.querySelector(".gv-info-sheet");
+        if (!sheet) return;
+        window.anime.remove(sheet);
+        window.anime({
+          targets: sheet,
+          translateY: ["100dvh", 0],
+          opacity: [0, 1],
+          duration: 420,
+          easing: "spring(1, 92, 16, 0)",
+          complete: function () {
+            clearInlineStyles(sheet);
+          },
+        });
+      });
+    },
+
     springShareModal: function () {
       afterRender(function () {
         if (!hasAnime()) return;

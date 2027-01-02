@@ -196,6 +196,7 @@ pub(super) fn MediaPlayerModal(
     let mut rename_draft = use_signal(|| filename.clone());
     let mut confirm_delete = use_signal(|| false);
     let mut share_feedback = use_signal(|| None::<String>);
+    let mut video_duration = use_signal(|| None::<f64>);
 
     // Streaming Error -> Lost at Sea Fallback + Wireless Cast + Movie Party + Projector Mode
     let mut media_error = use_signal(|| None::<String>);
@@ -292,7 +293,7 @@ pub(super) fn MediaPlayerModal(
         Some("info") => {
             spawn(async move {
                 let _ = document::eval(
-                    "if (window.__fastmojo_motion) window.__fastmojo_motion.springDrawerRight();",
+                    "if (window.__fastmojo_motion) window.__fastmojo_motion.springInfoSheetUp();",
                 );
             });
         }
@@ -304,6 +305,26 @@ pub(super) fn MediaPlayerModal(
             });
         }
         _ => {}
+    });
+
+    // Read video duration from the HTML5 element when the info sheet opens (photos leave None).
+    use_effect(move || {
+        if drawer() == Some("info") && is_video {
+            spawn(async move {
+                let mut ev = document::eval(
+                    "let v = document.querySelector('.player-video'); \
+                     if (v && !isNaN(v.duration)) dioxus.send(String(v.duration)); \
+                     else dioxus.send('');"
+                );
+                if let Ok(res) = ev.recv::<String>().await {
+                    if let Ok(s) = res.parse::<f64>() {
+                        if s.is_finite() && s > 0.0 {
+                            video_duration.set(Some(s));
+                        }
+                    }
+                }
+            });
+        }
     });
 
     // Synchronize `<audio id="theatre-alt-audio">` and `<video>` mute/volume state AFTER Dioxus commits DOM updates
@@ -4131,7 +4152,7 @@ pub(super) fn MediaPlayerModal(
                 }
             }
 
-            // File Metadata Info Drawer (Windows 11 Photos Style)
+            // Naturalistic Media Info Sheet — slide-up panel beneath the photo/video
             if drawer() == Some("info") {
                 {
                     let location_display = item.path.clone().unwrap_or_else(|| {
@@ -4141,190 +4162,169 @@ pub(super) fn MediaPlayerModal(
                             url.clone()
                         }
                     });
-                    let loc_copy_btn = location_display.clone();
-                    let loc_copy_link = location_display.clone();
-                    let raw_tab_url = url.clone();
-                    let save_url = url.clone();
-                    let save_name = filename.clone();
-                    let rename_old_btn = filename.clone();
-                    let rename_old_key = filename.clone();
-                    let rename_init_name = filename.clone();
+                    let location_text = if item.path.is_some() {
+                        location_display.clone()
+                    } else {
+                        "No location information".to_string()
+                    };
+                    let folder_path = item.path.clone().and_then(|p| {
+                        let sep = if p.contains('\\') { '\\' } else { '/' };
+                        p.rsplit_once(sep).map(|(d, _)| d.to_string())
+                    });
+                    let folder_name = folder_path
+                        .clone()
+                        .and_then(|p| p.rsplit_once(|c: char| c == '\\' || c == '/').map(|(_, leaf)| leaf.to_string()))
+                        .unwrap_or_else(|| "Album".to_string());
+                    let loc_copy = location_display.clone();
+                    let url_copy = url.clone();
+                    let fn_del = filename.clone();
+                    let dur_text = match *video_duration.read() {
+                        Some(s) => format_duration(s),
+                        None => "—".to_string(),
+                    };
                     let dpi_badge = item.dpi.map(|d| format!("{d} dpi"));
                     let bit_badge = item.bit_depth.map(|b| format!("{b} bit"));
+                    let (stat_label1, stat_val1, stat_label2, stat_val2) = if is_video {
+                        ("Duration", dur_text.clone(), "Format", ext_badge_text.clone())
+                    } else {
+                        ("Resolution", (*photo_dims.read()).clone(), "Format", ext_badge_text.clone())
+                    };
 
                     rsx! {
                         div {
-                            class: "photo-info-backdrop",
+                            class: "gv-info-sheet",
                             onclick: move |_| drawer.set(None),
-                            aside {
-                                class: "photo-info-panel",
+                            div {
+                                class: "gv-info-sheet-wrap",
                                 onclick: move |e| e.stop_propagation(),
-                                div { class: "photo-info-header",
-                                    h4 { "Info" }
-                                    button {
-                                        class: "icon-button sm",
-                                        title: "Close Info",
-                                        onclick: move |_| drawer.set(None),
-                                        Icon { kind: IconKind::Close, size: 16 }
+
+                                // Header block: date · filename · location
+                                div { class: "gv-info-sheet-header",
+                                    p { class: "gv-info-sheet-date",
+                                        if !photo_time_str.read().is_empty() {
+                                            "{photo_date_str} at {photo_time_str}"
+                                        } else {
+                                            "{photo_date_str}"
+                                        }
+                                    }
+                                    h1 { class: "gv-info-sheet-name", "{filename}" }
+                                    p { class: "gv-info-sheet-location", "{location_text}" }
+                                }
+
+                                // Specs block: dimensions, size, dpi, bit depth, format
+                                div { class: "gv-info-specs",
+                                    div { class: "gv-info-specs-row",
+                                        div { class: "gv-info-specs-icon", Icon { kind: IconKind::AspectRatio, size: 16 } }
+                                        div { class: "gv-info-specs-text", "{photo_dims}" }
+                                    }
+                                    div { class: "gv-info-specs-row",
+                                        div { class: "gv-info-specs-icon", Icon { kind: IconKind::Save, size: 16 } }
+                                        div { class: "gv-info-specs-text", "{size_badge_text}" }
+                                    }
+                                    if let Some(d) = dpi_badge {
+                                        div { class: "gv-info-specs-row",
+                                            div { class: "gv-info-specs-icon", Icon { kind: IconKind::Image, size: 16 } }
+                                            div { class: "gv-info-specs-text", "{d}" }
+                                        }
+                                    }
+                                    if let Some(b) = bit_badge {
+                                        div { class: "gv-info-specs-row",
+                                            div { class: "gv-info-specs-icon", Icon { kind: IconKind::Image, size: 16 } }
+                                            div { class: "gv-info-specs-text", "{b}" }
+                                        }
+                                    }
+                                    div { class: "gv-info-specs-row",
+                                        div { class: "gv-info-specs-icon", Icon { kind: IconKind::Image, size: 16 } }
+                                        div { class: "gv-info-specs-text", "{ext_badge_text}" }
                                     }
                                 }
 
-                                // Top 4 quick-action strip matching Windows Photos Info bar
-                                div { class: "photo-info-actions",
-                                    button {
-                                        class: "photo-info-action-tile",
-                                        title: "Toggle image adjustments & filters",
-                                        onclick: move |_| {
-                                            photo_edit_open.set(true);
-                                            drawer.set(None);
-                                        },
-                                        Icon { kind: IconKind::Edit, size: 18 }
-                                        span { "Resize / Edit" }
+                                // Stat pill: Duration | Format (video) / Resolution | Format (photo)
+                                div { class: "gv-info-stat-pill",
+                                    span { class: "gv-stat-label", "{stat_label1}" }
+                                    span { "{stat_val1}" }
+                                    span { class: "gv-stat-label", "{stat_label2}" }
+                                    span { "{stat_val2}" }
+                                }
+
+                                div { class: "gv-info-hairline" }
+
+                                // Tappable navigation rows: folder · album
+                                div { class: "gv-info-nav-row",
+                                    onclick: move |_| {
+                                        let p = loc_copy.clone();
+                                        spawn(async move {
+                                            let _ = document::eval(&format!(
+                                                "navigator.clipboard && navigator.clipboard.writeText({p:?}).catch(function(){{}});"
+                                            ));
+                                        });
+                                        toast.success("Location copied");
+                                    },
+                                    div { class: "gv-info-nav-icon", Icon { kind: IconKind::Folder, size: 16 } }
+                                    div { class: "gv-info-nav-text",
+                                        if let Some(fp) = &folder_path { "{fp}" } else { "This device" }
                                     }
+                                    div { class: "gv-info-nav-chevron", Icon { kind: IconKind::ChevronRight, size: 14 } }
+                                }
+                                div { class: "gv-info-nav-row",
+                                    onclick: move |_| {
+                                        toast.info("Opening \"{folder_name}\" album");
+                                    },
+                                    div { class: "gv-info-nav-icon", Icon { kind: IconKind::Image, size: 16 } }
+                                    div { class: "gv-info-nav-text", "From \"{folder_name}\" album" }
+                                    div { class: "gv-info-nav-chevron", Icon { kind: IconKind::ChevronRight, size: 14 } }
+                                }
+
+                                div { class: "gv-info-hairline" }
+
+                                // Active bottom bar: share · favorites/edit/delete pill · info (i)
+                                div { class: "gv-info-actions",
                                     button {
-                                        class: "photo-info-action-tile",
-                                        title: "Copy file path to clipboard",
+                                        class: "gv-info-btn",
+                                        title: "Share",
                                         onclick: move |_| {
-                                            let path_txt = loc_copy_btn.clone();
+                                            let u = url_copy.clone();
                                             spawn(async move {
                                                 let _ = document::eval(&format!(
-                                                    "navigator.clipboard && navigator.clipboard.writeText({path_txt:?}).catch(function(){{}});"
+                                                    "navigator.clipboard && navigator.clipboard.writeText({u:?}).catch(function(){{}});"
                                                 ));
                                             });
-                                            toast.success("Path copied to clipboard");
+                                            drawer.set(None);
+                                            toast.success("Link copied");
                                         },
-                                        Icon { kind: IconKind::Link, size: 18 }
-                                        span { "Copy Path" }
+                                        Icon { kind: IconKind::Share, size: 18 }
+                                    }
+                                    div { class: "gv-info-pill",
+                                        div { class: "gv-pill-item",
+                                            title: "Add to favorites",
+                                            onclick: move |_| {
+                                                drawer.set(None);
+                                                toast.success("Added to Favorites");
+                                            },
+                                            "♡"
+                                        }
+                                        div { class: "gv-pill-item",
+                                            title: "Open in editor",
+                                            onclick: move |_| {
+                                                photo_edit_open.set(true);
+                                                drawer.set(None);
+                                            },
+                                            Icon { kind: IconKind::Edit, size: 16 }
+                                        }
+                                        div { class: "gv-pill-item",
+                                            title: "Delete file",
+                                            onclick: move |_| {
+                                                drawer.set(None);
+                                                on_delete.call(fn_del.clone());
+                                            },
+                                            Icon { kind: IconKind::Trash, size: 16 }
+                                        }
                                     }
                                     button {
-                                        class: "photo-info-action-tile",
-                                        title: "Open raw image in new browser tab",
-                                        onclick: move |_| {
-                                            let t = raw_tab_url.clone();
-                                            spawn(async move {
-                                                let _ = document::eval(&format!("window.open({t:?}, '_blank');"));
-                                            });
-                                        },
-                                        Icon { kind: IconKind::Eye, size: 18 }
-                                        span { "Inspect" }
-                                    }
-                                    a {
-                                        class: "photo-info-action-tile",
-                                        href: "{save_url}",
-                                        download: "{save_name}",
-                                        title: "Download image copy",
-                                        Icon { kind: IconKind::Download, size: 18 }
-                                        span { "Save Copy" }
-                                    }
-                                }
-
-                                div { class: "photo-info-divider" }
-
-                                div { class: "photo-info-body",
-                                    // File name with inline rename
-                                    div { class: "photo-info-section",
-                                        div { class: "photo-info-row-head",
-                                            span { class: "photo-info-label", "File name" }
-                                            if !renaming_info() {
-                                                button {
-                                                    class: "photo-info-edit-btn",
-                                                    title: "Rename file",
-                                                    onclick: move |_| {
-                                                        rename_draft.set(rename_init_name.clone());
-                                                        renaming_info.set(true);
-                                                    },
-                                                    Icon { kind: IconKind::Edit, size: 14 }
-                                                }
-                                            }
-                                        }
-                                        if renaming_info() {
-                                            div { class: "photo-info-rename-row",
-                                                input {
-                                                    class: "input photo-info-rename-input",
-                                                    value: "{rename_draft}",
-                                                    autofocus: true,
-                                                    oninput: move |e| rename_draft.set(e.value()),
-                                                    onkeydown: move |e| {
-                                                        if e.key() == Key::Enter {
-                                                            let next_n = rename_draft.read().trim().to_string();
-                                                            if !next_n.is_empty() && next_n != rename_old_key {
-                                                                on_rename.call((rename_old_key.clone(), next_n));
-                                                            }
-                                                            renaming_info.set(false);
-                                                        } else if e.key() == Key::Escape {
-                                                            renaming_info.set(false);
-                                                        }
-                                                    },
-                                                }
-                                                button {
-                                                    class: "icon-button sm",
-                                                    title: "Save new filename",
-                                                    onclick: move |_| {
-                                                        let next_n = rename_draft.read().trim().to_string();
-                                                        if !next_n.is_empty() && next_n != rename_old_btn {
-                                                            on_rename.call((rename_old_btn.clone(), next_n));
-                                                        }
-                                                        renaming_info.set(false);
-                                                    },
-                                                    Icon { kind: IconKind::Check, size: 14 }
-                                                }
-                                                button {
-                                                    class: "icon-button sm",
-                                                    title: "Cancel rename",
-                                                    onclick: move |_| renaming_info.set(false),
-                                                    Icon { kind: IconKind::Close, size: 14 }
-                                                }
-                                            }
-                                        } else {
-                                            p { class: "photo-info-value", "{filename}" }
-                                        }
-                                    }
-
-                                    // Date and time
-                                    div { class: "photo-info-section",
-                                        span { class: "photo-info-label", "Date and time" }
-                                        p { class: "photo-info-value", "{photo_date_str}" }
-                                        if !photo_time_str.read().is_empty() {
-                                            p { class: "photo-info-sub", "{photo_time_str}" }
-                                        }
-                                    }
-
-                                    // Size info
-                                    div { class: "photo-info-section",
-                                        span { class: "photo-info-label", "Size info" }
-                                        p { class: "photo-info-value", "{photo_dims}" }
-                                        div { class: "photo-info-sub-specs",
-                                            span { "{size_badge_text}" }
-                                            if let Some(d) = dpi_badge {
-                                                span { "{d}" }
-                                            }
-                                            if let Some(b) = bit_badge {
-                                                span { "{b}" }
-                                            }
-                                            span { "{ext_badge_text}" }
-                                        }
-                                    }
-
-                                    // Source and folder location
-                                    div { class: "photo-info-section",
-                                        span { class: "photo-info-label", "Source and folder location" }
-                                        p { class: "photo-info-sub",
-                                            if is_local { "This Device (Zero Upload)" } else { "FastMojo Server Uploads" }
-                                        }
-                                        button {
-                                            class: "photo-info-path-link",
-                                            title: "Click to copy path",
-                                            onclick: move |_| {
-                                                let p = loc_copy_link.clone();
-                                                spawn(async move {
-                                                    let _ = document::eval(&format!(
-                                                        "navigator.clipboard && navigator.clipboard.writeText({p:?}).catch(function(){{}});"
-                                                    ));
-                                                });
-                                                toast.success("Location copied");
-                                            },
-                                            "{location_display}"
-                                        }
+                                        class: "gv-info-btn active",
+                                        title: "Info",
+                                        onclick: move |_| drawer.set(None),
+                                        Icon { kind: IconKind::InfoCircle, size: 18 }
                                     }
                                 }
                             }

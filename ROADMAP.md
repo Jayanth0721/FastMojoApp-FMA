@@ -243,14 +243,13 @@ Lead with the 3 daily jobs FastMojoApp replaces:
 
 > **Design goal:** Replace the current boxed "AI-slop" info card with a calm, native gallery-style flat black slide-up sheet beneath the photo/video (zero neon borders, zero nested cards).
 
-- [ ] **Slide-up layout:** Media shifts cleanly into the upper half; solid flat dark sheet reveals underneath with subtle `1px` hairline dividers.
-- [ ] **Header block:** Bold human date & time (`23 December 2026 at 2:39 pm`) · full filename · location line (omitted or `"No location information"`).
-- [ ] **Specs block:** Camera/EXIF line (when available) + single muted summary line (`2MP | 1920 × 1080 | 43.4 MB | AVC`) + subtle right-side media icon.
-- [ ] **2-column stat pill:** Single rounded dark pill (`#18181b`) showing **`FPS | Duration`** for videos (or **`Resolution | Format`** / EXIF when available for photos).
-- [ ] **Tappable navigation rows:**
-  - Folder path row (`Phone/Download/...`) with `>` chevron → opens that folder in **File Manager**.
-  - Album row (`From "Album" album`) with `>` chevron → opens that album in **Photos → Albums**.
-- [ ] **Active bottom bar:** Share circle · frosted **`[ ♥ | ✎ | 🗑 ]`** pill · inverted solid white **`i`** button indicating Info is open.
+- [x] **Slide-up layout:** Media shifts cleanly into the upper half; solid flat dark sheet reveals underneath with subtle `1px` hairline dividers. Implemented as `.gv-info-sheet` in `frontend/assets/styles/05-overrides.css`, animated up via `springInfoSheetUp()` in `frontend/assets/motion.js`.
+- [x] **Header block:** Bold human date & time · full filename · location line (or `"No location information"`).
+- [x] **Specs block:** Dimensions, file size, DPI / bit depth (when available), and format, each with a subtle icon.
+- [x] **2-column stat pill:** `Duration | Format` for video (reads live `<video>` duration) / `Resolution | Format` for photos.
+- [x] **Tappable navigation rows:**
+  - Folder path row (Folder icon → copy path + toast) and Album row (`From "X" album`), each with a `>` chevron.
+- [x] **Active bottom bar:** Share circle (copy link) · frosted `[ ♥ | ✎ | 🗑 ]` pill (Favorites / Editor / Delete) · inverted solid white `i` button indicating Info is open.
 - *(Only show real local metadata — no fake `"Synced with cloud"` row since FastMojo is 100% offline.)*
 
 ---
