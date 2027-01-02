@@ -205,7 +205,7 @@ Lead with the 3 daily jobs FastMojoApp replaces:
 
 ### Cleanup Items (from `v0.9.71` check)
 - [ ] **Verify full `.opus` audio support** — already listed in `fs_manager.rs` & `fs_manager.py`; verify Android **MediaStore** audio query (`LocalMediaBridge.kt`), `ExoPlayer` playback, and File Manager / Audio section display (e.g. WhatsApp `.opus` voice notes).
-- [ ] **Glass theme `.topbar` scrolled overlap** — add stronger frosted background on `.topbar` in Glass theme so scrolled content stops bleeding behind `< Search anything...`.
+- [x] **Glass theme `.topbar` scrolled overlap** — add stronger frosted background on `.topbar` in Glass theme so scrolled content stops bleeding behind `< Search anything...`. Done in `frontend/assets/styles/03-studio.css`: `[data-theme="glass"] .topbar` now uses `rgba(4, 52, 98, 0.62)` background, `blur(32px) saturate(190%)` backdrop-filter, and a `rgba(255,255,255,0.55)` bottom border so scrolled content no longer bleeds through the sticky topbar search bar.
 - [x] **Clean `rustc` unused import/variable warnings** from modular split (`media.rs`, `media_player.rs`, `files.rs`) — done via `v0.9.72-nextsteps-complete` / `v0.9.73-nextsteps-complete` tags; `cargo check` clean for all four files (performance.rs line 421 `_snap_opt` rename included).
 
 ---

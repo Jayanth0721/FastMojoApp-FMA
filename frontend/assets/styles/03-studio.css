@@ -65,6 +65,17 @@
   box-shadow: var(--shadow-md);
 }
 
+/* Glass theme topbar: stronger frosted surface so scrolled content
+   stops bleeding behind the sticky search bar when at the top. */
+[data-theme="glass"] .topbar,
+.app.glass .topbar {
+  background: rgba(4, 52, 98, 0.62);
+  backdrop-filter: blur(32px) saturate(190%);
+  -webkit-backdrop-filter: blur(32px) saturate(190%);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.55);
+  box-shadow: 0 4px 20px rgba(10, 24, 52, 0.4);
+}
+
 [data-theme="glass"] .sidebar-link.active {
   background: rgba(255, 255, 255, 0.22);
   border-color: rgba(255, 255, 255, 0.38);
