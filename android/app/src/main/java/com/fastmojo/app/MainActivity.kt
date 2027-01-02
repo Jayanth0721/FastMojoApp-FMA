@@ -195,6 +195,12 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var bridgeAttachedPort: Int = -1
 
+    // Navigation stack for proper step-by-step Android Back behavior.
+    // Mirrors in-app route changes so Back goes to the previous screen
+    // (e.g. video → Media list, subfolder → parent folder) instead of
+    // jumping straight to Home.
+    private val navStack = mutableListOf<String>()
+
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
 
     private val pendingDownloadLock = Any()
@@ -595,6 +601,10 @@ class MainActivity : AppCompatActivity() {
         when (msg.optString("type")) {
             "app_ready" -> {
                 runOnUiThread { markAppReadyForSplashDismiss() }
+            }
+            "route_change" -> {
+                val route = msg.optString("route", "/").trim()
+                runOnUiThread { onRouteChanged(route) }
             }
             "set_brightness" -> {
                 val normalized = normalizeScreenBrightness(msg.optDouble("value", -1.0).toFloat())
@@ -1149,6 +1159,43 @@ class MainActivity : AppCompatActivity() {
             .start()
     }
 
+    // ---- Navigation stack for proper step-by-step Android Back ----
+
+    /** Called by the frontend whenever the in-app route changes. Mirrors the
+     *  route trail so Back goes to the previous screen instead of Home. */
+    private fun onRouteChanged(route: String) {
+        val normalized = if (route.isEmpty() || route == "/") "/" else route
+        // Ensure "/" (Home) is always the bottom of the stack.
+        if (navStack.isEmpty()) {
+            navStack.add("/")
+            if (normalized != "/") {
+                navStack.add(normalized)
+            }
+            return
+        }
+        when {
+            navStack.last() == normalized -> {
+                // Same route as top, nothing to do.
+            }
+            navStack.size >= 2 && navStack[navStack.size - 2] == normalized -> {
+                // Navigating back to a previous route (e.g. forward then back).
+                navStack.removeAt(navStack.size - 1)
+            }
+            else -> {
+                navStack.add(normalized)
+            }
+        }
+    }
+
+    /** Navigate the WebView to an in-app route. */
+    private fun navigateToRoute(route: String) {
+        if (serverPort <= 0) return
+        val url = "http://127.0.0.1:$serverPort$route"
+        runOnUiThread {
+            webView.loadUrl(url)
+        }
+    }
+
     private fun registerBackNavigation() {
         onBackPressedDispatcher.addCallback(
             this,
@@ -1160,7 +1207,7 @@ class MainActivity : AppCompatActivity() {
                         return
                     }
                     val js = "(function(){" +
-                        "var bd=document.querySelector('.fma-del-backdrop,.fma-upcoming-backdrop,.fs-plus-backdrop,.media-sel-more-backdrop');" +
+                        "var bd=document.querySelector('.fma-del-backdrop,.fma-upcoming-backdrop,.fs-plus-backdrop,.media-sel-more-backdrop,.fs-quicklook-backdrop');" +
                         "if(bd){bd.click();return '1';}" +
                         "var tb=document.getElementById('theatre-back-btn');" +
                         "if(tb){tb.click();return '1';}" +
@@ -1170,13 +1217,17 @@ class MainActivity : AppCompatActivity() {
                         "if(r&&r.getAttribute('data-can-handle-back')==='1'){var b=document.getElementById('fs-back-intercept-btn');if(b){b.click();return '1';}}" +
                         "var lf=document.querySelector('.lf-shell .lf-topbar-left button,.lf-shell .lf-icon-btn');" +
                         "if(lf){lf.click();return '1';}" +
-                        "if(window.location&&window.location.pathname&&window.location.pathname!=='/'){window.history.back();return '1';}" +
                         "return '0';" +
                         "})()"
                     webView.evaluateJavascript(js) { res ->
                         if (res != "\"1\"") {
-                            if (webView.canGoBack()) {
-                                webView.goBack()
+                            // Use the navigation stack instead of WebView history so Back goes
+                            // to the previous screen (e.g. video → Media list) rather than
+                            // jumping straight to Home.
+                            if (navStack.size > 1) {
+                                navStack.removeAt(navStack.size - 1)
+                                val prev = navStack.lastOrNull() ?: "/"
+                                navigateToRoute(prev)
                             } else if (StreamingService.isMediaPlayingNow) {
                                 // Exit to home screen without destroying WebView so background audio keeps playing.
                                 moveTaskToBack(true)

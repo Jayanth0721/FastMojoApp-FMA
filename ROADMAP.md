@@ -192,9 +192,9 @@ Lead with the 3 daily jobs FastMojoApp replaces:
 
 ### Next Product Decisions (Queued @ `v0.9.71`)
 - [x] **1. Drop `Performance` feature → replace with `Compress`** — removed `/performance` page, sidebar entry, Rust/Python performance routes/tests, and replaced with **Compress** (`/compress` high-quality offline Image & PDF compressor with blueprint isometric vice-press icon). *(shipped in `v0.9.73`)*
-- [x] **2. PPT/PPTX arrows & missing document elements** — render connector lines, arrow shapes (`rightArrow`, `leftArrow`, `upArrow`, `downArrow`, curved/bent arrows), callouts, and missing Word/PPT shapes/symbols properly in `fs_office.rs` + `fs_quick_look.rs` + Python parity.
-- [ ] **3. Universal tap-to-preview / open everywhere (including Trash)** — ensure tapping any file opens an inline preview consistently across **Home Recent Files**, **Converted**, **Documents**, **File Manager**, **Albums**, and **Trash** (preview trashed items before deciding Restore vs Delete).
-- [ ] **4. Proper step-by-step Android Back (`<|`) stack** — fix Back jumping straight to Home:
+- [x] **2. PPT/PPTX arrows & missing document elements** — render connector lines, arrow shapes (`rightArrow`, `leftArrow`, `upArrow`, `downArrow`, curved/bent arrows), callouts, and missing Word/PPT shapes/symbols properly in `fs_office.rs` + `fs_quick_look.rs` + Python parity. *(shipped in `953acd6` / `v0.9.77-office-arrows`)*
+- [x] **3. Universal tap-to-preview / open everywhere (including Trash)** — ensure tapping any file opens an inline preview consistently across **Home Recent Files**, **Converted**, **Documents**, **File Manager**, **Albums**, and **Trash** (preview trashed items before deciding Restore vs Delete). *(shipped in `022d516` / `v0.9.74-preview-everywhere`)*
+- [x] **4. Proper step-by-step Android Back (`<|`) stack** — fix Back jumping straight to Home:
   - Playing video → return to **Videos list** (not Home)
   - Inside subfolder → return to **parent folder** (not Home)
   - Viewing a file/preview → return to **the list/folder it was opened from**

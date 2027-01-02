@@ -348,6 +348,26 @@ pub fn App() -> Element {
         });
     });
 
+    // Inject __fma_get_back_target() so Android can ask the frontend for the
+    // proper back-destination instead of relying on WebView history.
+    use_effect(move || {
+        spawn(async move {
+            let _ = document::eval(
+                "(function(){ \
+                    window.__fma_get_back_target = function() { \
+                        // If a Quick Look / modal / overlay is open, let the backdrop click handle it. \
+                        if (document.querySelector('.fs-quicklook-backdrop, .fma-del-backdrop, .fma-upcoming-backdrop, .fs-plus-backdrop, .media-sel-more-backdrop, .gv-overlay')) return null; \
+                        var r = document.getElementById('fs-explorer-root'); \
+                        if (r && r.getAttribute('data-can-handle-back') === '1') return null; \
+                        var cur = window.location && window.location.pathname ? window.location.pathname : '/'; \
+                        if (cur === '/' || cur === '') return null; \
+                        return '/'; \
+                    }; \
+                })()",
+            );
+        });
+    });
+
     use_effect(move || {
         spawn(async move {
             let _ = document::eval(

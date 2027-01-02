@@ -47,6 +47,35 @@ pub fn AppShell() -> Element {
             trail.push(route);
         }
     }));
+    // Notify Android of route changes so the native back stack can mirror
+    // in-app navigation (proper step-by-step back instead of jumping to Home).
+    use_effect(move || {
+        let route_str = match current_route() {
+            Route::Home {} => "/".to_string(),
+            Route::Media {} => "/media".to_string(),
+            Route::Files {} => "/files".to_string(),
+            Route::Convert {} => "/convert".to_string(),
+            Route::Converted {} => "/converted".to_string(),
+            Route::Vault {} => "/vault".to_string(),
+            Route::CleanUp {} => "/cleaner".to_string(),
+            Route::Compress {} => "/compress".to_string(),
+            Route::Tutorial {} => "/tutorial".to_string(),
+            Route::Roadmap {} => "/roadmap".to_string(),
+            Route::About {} => "/about".to_string(),
+            Route::Trash {} => "/trash".to_string(),
+            Route::Settings {} => "/settings".to_string(),
+            Route::WatchStream { filename } => format!("/watch/{}", filename),
+            Route::MoviePartyView { party_id } => format!("/party/{}", party_id),
+            Route::TransferView { session_id } => format!("/transfer/{}", session_id),
+            Route::NotFound { segments } => format!("/{}", segments.join("/")),
+        };
+        spawn(async move {
+            let _ = document::eval(&format!(
+                "if (window.FastMojoNative && typeof window.FastMojoNative.postMessage === 'function') {{ window.FastMojoNative.postMessage(JSON.stringify({{ type: 'route_change', route: '{}' }})); }}",
+                route_str
+            )).await;
+        });
+    });
     let show_topbar_back = !matches!(current_route, Route::Home {});
     let hide_shell_topbar = matches!(current_route, Route::Trash {} | Route::Files {});
     let fullscreen_content = matches!(current_route, Route::Trash {} | Route::Files {});
