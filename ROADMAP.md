@@ -39,7 +39,7 @@ Lead with the 3 daily jobs FastMojoApp replaces:
 
 ### 1. Product Manager (User Pain → Daily Habit)
 - [x] Unify top bar, `⋮` menu, and gesture grammar across Photos, Videos, PDF, Office, and Files *(CSS tokens + `MoreVertical` size unified across `.lf-topbar`, `.trash-topbar`, `.gv-topbar`, `.acrobat-top-bar`, `.docs-circle-btn`, `.gv-circle-btn`, `.lf-popover-menu` — local edits ready; pending `bump`)*
-- [ ] 10-second onboarding: ask *All Files Access* once, scan cleanly, land directly on populated tiles (no `0` flash)
+- [x] 10-second onboarding: ask *All Files Access* once, scan cleanly, land directly on populated tiles (no `0` flash). *(v0.9.86)*
 - [x] Desktop File Manager simplification: single breadcrumb + contextual action bar when items are selected
 - [x] Single global search (`Ctrl+K` / Home bar) spanning filenames + PDF/DOCX text + Vault notes *(unified Commands + Vault + Files search in `shell.rs`, `v0.9.31`)*
 - [ ] Optional: higher-fidelity `.docx` preview (`docx-preview` or LibreOffice→PDF auto-detect on PC)
