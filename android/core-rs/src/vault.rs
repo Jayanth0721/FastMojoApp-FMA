@@ -23,6 +23,7 @@ use crate::system::AppState;
 pub(crate) use crate::vault_types::*;
 pub use crate::vault_types::{KeepNote, VaultExportQuery, VaultItem, VaultPathQuery, VaultSearchQuery};
 
+/// Parses text fields from either `multipart/form-data` or `application/x-www-form-urlencoded`.
 async fn extract_form_fields(req: Request, state: &AppState) -> Result<HashMap<String, String>, StatusCode> {
     let content_type = req
         .headers()

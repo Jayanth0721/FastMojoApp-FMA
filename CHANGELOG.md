@@ -2,6 +2,15 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.98]
+### Fixed
+- **Android `core-rs` build (`vault_types.rs`, `vault.rs`)** — Moved dangling `///` doc comment from EOF of `vault_types.rs` back above `extract_form_fields` in `vault.rs`, added `use std::sync::Mutex;`, and marked `SNAPSHOT_LOCK` and `TemplateDef.body` `pub(crate)`.
+
+### Changed
+- **Monolith split Slices 16–17 (refactor, zero behavior change)** — Extracted **459 lines** into focused modules:
+  - `convert_data.rs` → `convert_data_types.rs` (extension lists, archive limits, `TempDirGuard`, `BoundedWriter`, `validate_archive_entry_path`)
+  - `fs_pane.rs` → `fs_pane_state.rs` (`Pane`, `Tab`, `ExplorerState`, `ModalKind`, `BatchState`, `ResizeState`, `UiState`)
+
 ## [v0.9.97]
 ### Changed
 - **Monolith split Slices 12–15 (refactor, zero behavior change)** — Extracted **646 lines** of constants, types, validators, and pure helpers into focused modules:

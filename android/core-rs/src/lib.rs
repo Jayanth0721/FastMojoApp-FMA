@@ -4,6 +4,7 @@ pub mod cleaner;
 pub mod cloud;
 pub mod config;
 pub mod convert_data;
+pub(crate) mod convert_data_types;
 pub mod convert_docs_media;
 pub(crate) mod convert_formats;
 pub mod desktop_platform;

@@ -2,6 +2,7 @@
 //! shared by ault.
 
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::http::StatusCode;
@@ -24,7 +25,7 @@ pub(crate) const MAX_ZIP_TOTAL_BYTES: u64 = 50 * 1024 * 1024;
 pub(crate) const MAX_ZIP_ENTRIES: usize = 500;
 pub(crate) const KEEP_FILE_NAME: &str = "keep_notes.json";
 
-static SNAPSHOT_LOCK: Mutex<()> = Mutex::new(());
+pub(crate) static SNAPSHOT_LOCK: Mutex<()> = Mutex::new(());
 
 /// Vault tree entry matching `frontend/src/api/types.rs` (`VaultItem`).
 #[derive(Debug, Clone, Serialize)]
@@ -61,7 +62,7 @@ pub(crate) struct TemplateDef {
     pub(crate) id: &'static str,
     pub(crate) name: &'static str,
     pub(crate) description: &'static str,
-    body: &'static str,
+    pub(crate) body: &'static str,
 }
 
 pub(crate) const BUILTIN_TEMPLATES: &[TemplateDef] = &[
@@ -215,5 +216,3 @@ pub(crate) fn is_valid_iso_date(s: &str) -> bool {
     let day: u32 = s[8..10].parse().unwrap_or(0);
     (1..=12).contains(&month) && (1..=31).contains(&day)
 }
-
-/// Parses text fields from either `multipart/form-data` or `application/x-www-form-urlencoded`.
