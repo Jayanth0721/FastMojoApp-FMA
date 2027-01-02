@@ -3,7 +3,6 @@ use dioxus::prelude::*;
 use super::media_helpers::*;
 use super::media_player::{extract_local_stream_id, MediaPlayerModal};
 use crate::api::types::{
-    LocalFolderItem, LocalMediaFolder,
     LocalFolderItem, LocalMediaFolder, TransferCreateResponse, TransferFileEntry,
 };
 use crate::api::{use_api_client, MediaListResponse};
