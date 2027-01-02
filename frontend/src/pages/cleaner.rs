@@ -293,6 +293,44 @@ async fn delete_leftovers_async(
     deleting.set(false);
 }
 
+/// Isometric blueprint disk-cleanup icon (HDD drive + angled broom + cyan sparkles).
+pub fn cleanup_iso_icon(size: u32) -> Element {
+    rsx! {
+        svg {
+            view_box: "0 0 64 64",
+            width: "{size}",
+            height: "{size}",
+            fill: "none",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            // Isometric drive plinth (bottom + left/right bevels)
+            polygon { points: "6,38 30,52 54,38 30,24", fill: "#0e1522", stroke: "#94a3b8", stroke_width: "1.6" }
+            polygon { points: "6,38 30,52 30,58 6,44", fill: "#090d14", stroke: "#64748b", stroke_width: "1.5" }
+            polygon { points: "30,52 54,38 54,44 30,58", fill: "#0b111c", stroke: "#94a3b8", stroke_width: "1.5" }
+            // Drive top recessed deck
+            polygon { points: "11,38 30,49 49,38 30,27", fill: "#132035", stroke: "#475569", stroke_width: "1.2" }
+            // Drive front status LEDs
+            circle { cx: "13", cy: "44", r: "1.3", fill: "#38bdf8" }
+            circle { cx: "18", cy: "47", r: "1.1", fill: "#34d399" }
+            // Isometric platter ellipse + inner spindle
+            ellipse { cx: "28", cy: "37", rx: "11", ry: "6.4", fill: "#0b1220", stroke: "#f8fafc", stroke_width: "1.5" }
+            ellipse { cx: "28", cy: "37", rx: "3.6", ry: "2.1", fill: "#0e1726", stroke: "#38bdf8", stroke_width: "1.4" }
+            // Sweeping broom handle (angled from top-right)
+            line { x1: "53", y1: "6", x2: "41", y2: "26", stroke: "#f8fafc", stroke_width: "2.6" }
+            // Broom ferrule collar
+            polygon { points: "37,24 45,28.5 43,32 35,27.5", fill: "#0e1522", stroke: "#38bdf8", stroke_width: "1.5" }
+            // Broom bristle head
+            polygon { points: "35,27.5 43,32 39,40 27,34", fill: "#16243a", stroke: "#38bdf8", stroke_width: "1.6" }
+            line { x1: "32", y1: "36.5", x2: "36.5", y2: "28.5", stroke: "#7dd3fc", stroke_width: "1.1" }
+            line { x1: "35.5", y1: "38.2", x2: "40", y2: "30.2", stroke: "#7dd3fc", stroke_width: "1.1" }
+            // Clean sparkle accents
+            path { d: "M16 20 L17.3 23.2 L20.5 24.5 L17.3 25.8 L16 29 L14.7 25.8 L11.5 24.5 L14.7 23.2 Z", fill: "#38bdf8", stroke: "none" }
+            circle { cx: "24", cy: "17", r: "1.6", fill: "#7dd3fc" }
+            circle { cx: "11", cy: "31", r: "1.2", fill: "#38bdf8" }
+        }
+    }
+}
+
 #[component]
 pub fn CleanUp() -> Element {
     let api = use_api_client();
@@ -368,9 +406,15 @@ pub fn CleanUp() -> Element {
     rsx! {
         section { class: "cleaner-page",
             div { class: "page-header-bar cleaner-header",
-                div { class: "page-header-left",
-                    h1 { "CleanUP" }
-                    p { "Space analyzer - find large folders, big files, junk and duplicates. Review before moving to Trash." }
+                div { class: "page-header-left", style: "display: flex; align-items: center; gap: 14px;",
+                    div {
+                        style: "width: 58px; height: 58px; border-radius: 15px; display: flex; align-items: center; justify-content: center; background: var(--bg-surface-elevated); border: 1px solid var(--border-strong); flex-shrink: 0;",
+                        { cleanup_iso_icon(46) }
+                    }
+                    div {
+                        h1 { "CleanUP" }
+                        p { "Space analyzer - find large folders, big files, junk and duplicates. Review before moving to Trash." }
+                    }
                 }
                 div { class: "workspace-hero-actions",
                     button {

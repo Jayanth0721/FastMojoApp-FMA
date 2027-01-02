@@ -3493,3 +3493,217 @@
     background: #ffffff;
     color: #09090b;
 }
+
+/* Shared Calendar / Date-Time Picker (matches dark rounded reference UI) */
+.fma-cal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1300;
+    background: rgba(0, 0, 0, 0.64);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    padding: 14px;
+    box-sizing: border-box;
+}
+
+.fma-cal-sheet {
+    width: 100%;
+    max-width: 420px;
+    background: #09090b;
+    color: #f8fafc;
+    border-radius: 26px;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-sizing: border-box;
+}
+
+.fma-cal-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.fma-cal-title {
+    font-size: 1rem;
+    font-weight: 700;
+}
+
+.fma-cal-pill {
+    padding: 7px 16px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: #1c1c1e;
+    color: #f8fafc;
+    font-size: 0.88rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.fma-cal-pill.is-done {
+    background: #2563eb;
+    border-color: #3b82f6;
+}
+
+.fma-cal-card {
+    background: #141416;
+    border-radius: 20px;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.fma-cal-summary-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.fma-cal-summary-label {
+    font-size: 0.88rem;
+    color: rgba(248, 250, 252, 0.72);
+    margin-right: auto;
+}
+
+.fma-cal-chip {
+    padding: 6px 12px;
+    border-radius: 999px;
+    border: none;
+    background: #242426;
+    color: #f8fafc;
+    font-size: 0.84rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.fma-cal-chip.is-active {
+    background: #2563eb;
+    color: #ffffff;
+}
+
+.fma-cal-month-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.fma-cal-nav {
+    width: 34px;
+    height: 34px;
+    border-radius: 999px;
+    border: none;
+    background: transparent;
+    color: #f8fafc;
+    font-size: 1.35rem;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.fma-cal-month-btn {
+    border: none;
+    background: transparent;
+    color: #f8fafc;
+    font-size: 0.96rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.fma-cal-month-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.fma-cal-weekdays,
+.fma-cal-grid {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    text-align: center;
+    gap: 4px;
+}
+
+.fma-cal-weekdays span {
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: rgba(248, 250, 252, 0.45);
+    padding-bottom: 4px;
+}
+
+.fma-cal-day {
+    width: 38px;
+    height: 38px;
+    margin: 0 auto;
+    border-radius: 999px;
+    border: 1.5px solid transparent;
+    background: transparent;
+    color: #f8fafc;
+    font-size: 0.9rem;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.fma-cal-day.is-muted {
+    color: rgba(248, 250, 252, 0.32);
+}
+
+.fma-cal-day.is-today {
+    border-color: #2563eb;
+    color: #60a5fa;
+}
+
+.fma-cal-day.is-selected {
+    background: #2563eb;
+    border-color: #2563eb;
+    color: #ffffff;
+    font-weight: 700;
+}
+
+.fma-cal-time-row {
+    display: flex;
+    gap: 10px;
+}
+
+.fma-cal-time-field {
+    flex: 1 1 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 0.8rem;
+    color: rgba(248, 250, 252, 0.65);
+}
+
+.fma-cal-time-field input {
+    padding: 9px 10px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: #242426;
+    color: #f8fafc;
+    font-size: 0.95rem;
+}
+
+.fma-cal-extra {
+    gap: 6px;
+}
+
+.fma-cal-extra-label {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: rgba(248, 250, 252, 0.72);
+}
+
+.fma-cal-extra-input {
+    border: none;
+    background: transparent;
+    color: #f8fafc;
+    font-size: 0.94rem;
+    outline: none;
+    width: 100%;
+}

@@ -24,7 +24,7 @@ mod vault;
 mod watch_party;
 
 pub use about::About;
-pub use cleaner::CleanUp;
+pub use cleaner::{cleanup_iso_icon, CleanUp};
 pub use compress::Compress;
 pub use convert::Convert;
 pub use converted::Converted;

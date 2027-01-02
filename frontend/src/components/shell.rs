@@ -423,7 +423,7 @@ pub fn AppShell() -> Element {
                         class: if matches!(current_route, Route::CleanUp {}) { "sidebar-link active" } else { "sidebar-link" },
                         to: Route::CleanUp {},
                         onclick: move |_| mobile_open.set(false),
-                        Icon { kind: IconKind::Sliders, size: 17 }
+                        { crate::pages::cleanup_iso_icon(19) }
                         span { "CleanUP" }
                     }
                     Link {

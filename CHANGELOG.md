@@ -2,6 +2,12 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.90]
+### Added
+- **Blueprint isometric `CleanUP` icon (`cleaner.rs`, `shell.rs`)** — Replaced generic sliders icon with a custom HDD + cyan platter + broom + sparkle isometric SVG in both the `CleanUP` hero header and sidebar navigation.
+- **Display Refresh / Frame Rate option (`media_player.rs`, `MainActivity.kt`)** — Added `FPS` / `24Hz` / `30Hz` / `60Hz` refresh-rate matcher chip wired to Android `Window.attributes.preferredRefreshRate` (resets to `Auto` on close).
+- **Shared Calendar / Date-Time Picker (`components/date_picker.rs`)** — Added reusable dark rounded `DateTimePicker` sheet matching our UI standard (`Cancel` / title / blue `Done` pill, `#141416` rounded card, `#2563eb` selected date pill & circle, today outline, month jump grid, optional time & note input card).
+
 ## [v0.9.88]
 ### Added
 - **Offline Photo Editor (`photo_editor.rs`)** — Full-screen dark HTML5 `<canvas>` editor opened from the Photo Viewer **`Edit` (`✎`)** button (100% offline, zero cloud uploads). Includes `Cancel` / `Quality ▾` (`JPG 92%`, `JPG 80%`, `WebP 85%`, `PNG Lossless`) / `Save`, `Undo` / `Redo` / `Before / After` compare toggle, and all 7 tool tabs: **Crop**, **Adjust**, **Style**, **Text**, **Markup**, **Pixelate / Blur**, and **Frame / Watermark**.

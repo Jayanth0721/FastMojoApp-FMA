@@ -1553,8 +1553,19 @@ class MainActivity : AppCompatActivity() {
                 player.clearMediaItems()
                 exoPlayerView.visibility = View.GONE
                 requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                val lp = window.attributes
+                lp.preferredRefreshRate = 0f
+                window.attributes = lp
             }
             "aspect_ratio" -> cycleExoPlayerAspectRatio()
+            "frame_rate" -> {
+                val targetHz = if (value > 0.0) value.toFloat() else 0f
+                val lp = window.attributes
+                lp.preferredRefreshRate = targetHz
+                window.attributes = lp
+                val label = if (targetHz > 0f) "${targetHz.toInt()} Hz" else "Auto"
+                exoShowGestureHud("Refresh: $label")
+            }
             "volume" -> player.volume = (value / 100.0).coerceIn(0.0, 1.0).toFloat()
             "brightness" -> {
                 val lp = window.attributes

@@ -73,6 +73,7 @@ pub(super) fn MediaPlayerModal(
     let mut volume = use_signal(|| 100.0_f64); // 0.0 to 200.0%
     let mut playback_rate = use_signal(|| 1.0_f64);
     let mut aspect_ratio = use_signal(|| "contain".to_string());
+    let mut frame_rate_mode = use_signal(|| 0.0f64); // 0.0 = Auto | 24.0 | 30.0 | 60.0 Hz
     let mut rotation = use_signal(|| 0_i32);
     let mut mirror_mode = use_signal(|| false);
     let mut night_mode = use_signal(|| false);
@@ -1857,6 +1858,31 @@ pub(super) fn MediaPlayerModal(
                                         if drawer() == Some("decoder") { drawer.set(None); } else { drawer.set(Some("decoder")); }
                                     },
                                     "{hw_mode()}"
+                                }
+                                button {
+                                    class: if frame_rate_mode() > 0.0 { "mx-decoder-chip active" } else { "mx-decoder-chip" },
+                                    r#type: "button",
+                                    title: "Display Refresh / Frame Rate Match (Auto / 24 Hz / 30 Hz / 60 Hz)",
+                                    aria_label: "Display refresh rate selector",
+                                    onclick: move |_| {
+                                        let next = match frame_rate_mode() as u32 {
+                                            0 => 24.0,
+                                            24 => 30.0,
+                                            30 => 60.0,
+                                            _ => 0.0,
+                                        };
+                                        frame_rate_mode.set(next);
+                                        let label = if next > 0.0 { format!("{} Hz", next as u32) } else { "Auto".to_string() };
+                                        let _ = document::eval(&format!(
+                                            "try {{ if (window.FastMojoNative) {{ window.FastMojoNative.postMessage(JSON.stringify({{ type: 'native_player_control', action: 'frame_rate', value: {next} }})); }} }} catch (_) {{}}"
+                                        ));
+                                        toast.info(format!("Refresh rate: {label}"));
+                                    },
+                                    if frame_rate_mode() > 0.0 {
+                                        "{frame_rate_mode() as u32}Hz"
+                                    } else {
+                                        "FPS"
+                                    }
                                 }
                                 button {
                                     class: "mx-decoder-chip",
