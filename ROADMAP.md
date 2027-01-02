@@ -187,7 +187,7 @@ Lead with the 3 daily jobs FastMojoApp replaces:
 - [x] Add dedicated `/compress` route (or focused mode in `convert.rs`) with Image | PDF tabs — `#[route("/compress")] Compress {}` in `frontend/src/app.rs:134`; `CompressTab::Images` / `CompressTab::Pdf` tabs in `frontend/src/pages/compress.rs:407-420`.
 - [x] Wire Image quality/target-size compressor — client-side canvas compressor (`run_canvas_compress`, `frontend/src/pages/compress.rs:176`) with quality presets (90/78/60), target size (< 500 KB / < 1 MB / Off), max-width resize (Original / 1920 / 1280), and live before/after size delta.
 - [x] Wire PDF presets + target-size selector into existing `/api/pdf/compress`.
-- [ ] Add live before/after size & visual comparison card + batch progress bar.
+- [x] Add live before/after size & visual comparison card + batch progress bar — Before/After slider comparison card (`compress-comparison` CSS + `img_comparison` signal) in `frontend/src/pages/compress.rs`; multi-file batch queue with sequential processing and progress bar (`compress-progress` CSS + `img_overall_progress` signal); batch results history list with per-item download.
 - [ ] Add **Compress** shortcut from **Photos** multi-select `More` menu & **File Manager** selection bar.
 
 ### Next Product Decisions (Queued @ `v0.9.71`)

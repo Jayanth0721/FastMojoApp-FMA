@@ -285,6 +285,32 @@ fn trigger_download(data_url: &str, filename: &str) {
 }
 
 #[component]
+fn CompressBatchItem(
+    res: ImageResult,
+    pct_text: String,
+    dl_url: String,
+    smaller: bool,
+) -> Element {
+    rsx! {
+        div { class: "compress-batch-item",
+            div { class: "compress-batch-item-info",
+                strong { "{res.name}" }
+                span { class: "compress-batch-item-stats",
+                    "{format_bytes(res.original_bytes)} → {format_bytes(res.compressed_bytes)}"
+                    span { class: if smaller { "compress-badge is-good" } else { "compress-badge" }, "{pct_text}" }
+                }
+            }
+            button {
+                class: "btn btn-primary btn-sm",
+                onclick: move |_| trigger_download(&dl_url, &res.out_name),
+                Icon { kind: IconKind::Download, size: 14 }
+                span { "Download" }
+            }
+        }
+    }
+}
+
+#[component]
 pub fn Compress() -> Element {
     let api = use_api_client();
     let mut toast = use_toast();
@@ -297,7 +323,12 @@ pub fn Compress() -> Element {
     let mut img_target_bytes = use_signal(|| 0u64); // 0 = Off | 512000 | 1048576
     let mut img_busy = use_signal(|| false);
     let mut img_result = use_signal(|| Option::<ImageResult>::None);
-    let mut img_source = use_signal(|| Option::<(String, String, u64, String)>::None); // (name, mime, bytes, data_url)
+    let mut img_source = use_signal(|| Option::<(String, String, u64, String)>::None); // (name, mime, bytes, data_url) — original for comparison
+    // Batch queue
+    let mut img_queue = use_signal(|| Vec::<(String, String, u64, String)>::new()); // (name, mime, bytes, data_url)
+    let mut img_batch_results = use_signal(|| Vec::<ImageResult>::new());
+    let mut img_overall_progress = use_signal(|| 0u32); // 0-100
+    let mut img_comparison = use_signal(|| 50f64); // before/after slider 0-100
     let mut img_error = use_signal(String::new);
 
     // PDF state
@@ -311,47 +342,66 @@ pub fn Compress() -> Element {
     let mut pdf_source = use_signal(|| Option::<(String, Vec<u8>)>::None);
 
     let mut run_image_compression = move || {
-        let Some((name, mime, orig_bytes, data_url)) = img_source() else {
+        let q = img_queue.read().clone();
+        if q.is_empty() {
             return;
-        };
-        let quality = (img_preset() as f64) / 100.0;
-        let max_width = img_max_width();
-        let target_bytes = img_target_bytes();
+        }
         img_busy.set(true);
         img_error.set(String::new());
+        img_result.set(None);
+        img_source.set(None);
         spawn(async move {
-            match run_canvas_compress(JsCompressInput {
-                data_url,
-                quality,
-                max_width,
-                target_bytes,
-                mime: mime.clone(),
-            })
-            .await
-            {
-                Ok(out) if out.ok => {
-                    let ext = out_ext_for_mime(&out.mime);
-                    let out_name = build_compressed_name(&name, ext);
-                    img_result.set(Some(ImageResult {
-                        name,
-                        out_name,
-                        original_bytes: orig_bytes,
-                        compressed_bytes: out.bytes,
-                        width: out.width,
-                        height: out.height,
-                        data_url: out.data_url,
-                        mime: out.mime,
-                    }));
-                    toast.success("Image compressed cleanly");
-                }
-                Ok(out) => {
-                    img_error.set(out.error);
-                }
-                Err(err) => {
-                    img_error.set(err);
+            let total = q.len();
+            let mut done = 0usize;
+            let mut current_queue = q.clone();
+            while !current_queue.is_empty() {
+                let (name, mime, orig_bytes, data_url) = current_queue.remove(0);
+                let data_url_for_source = data_url.clone();
+                let quality = (img_preset() as f64) / 100.0;
+                let max_width = img_max_width();
+                let target_bytes = img_target_bytes();
+                match run_canvas_compress(JsCompressInput {
+                    data_url,
+                    quality,
+                    max_width,
+                    target_bytes,
+                    mime: mime.clone(),
+                })
+                .await
+                {
+                    Ok(out) if out.ok => {
+                        let ext = out_ext_for_mime(&out.mime);
+                        let out_name = build_compressed_name(&name, ext);
+                        let result = ImageResult {
+                            name: name.clone(),
+                            out_name,
+                            original_bytes: orig_bytes,
+                            compressed_bytes: out.bytes,
+                            width: out.width,
+                            height: out.height,
+                            data_url: out.data_url,
+                            mime: out.mime,
+                        };
+                        img_source.set(Some((name, mime, orig_bytes, data_url_for_source)));
+                        img_result.set(Some(result.clone()));
+                        let mut results = img_batch_results.read().clone();
+                        results.push(result);
+                        img_batch_results.set(results);
+                        done += 1;
+                        img_overall_progress.set(if total > 0 { (done as u32 * 100) / total as u32 } else { 0 });
+                    }
+                    Ok(out) => {
+                        img_error.set(format!("{}: {}", name, out.error));
+                    }
+                    Err(err) => {
+                        img_error.set(format!("{}: {}", name, err));
+                    }
                 }
             }
+            img_queue.set(Vec::new());
             img_busy.set(false);
+            img_overall_progress.set(100);
+            toast.success("Batch compression complete");
         });
     };
 
@@ -392,6 +442,19 @@ pub fn Compress() -> Element {
         });
     };
 
+    let batch_items = use_memo(move || {
+        if img_batch_results.read().is_empty() {
+            Vec::<(ImageResult, String, String, bool)>::new()
+        } else {
+            img_batch_results.read().iter().map(|res| {
+                let (pct, sm) = saved_pct_label(res.original_bytes, res.compressed_bytes);
+                (res.clone(), pct, res.data_url.clone(), sm)
+            }).collect()
+        }
+    });
+
+    let batch_data = batch_items.read().clone();
+
     rsx! {
         div { class: "page-shell compress-page",
             div { class: "compress-hero",
@@ -425,26 +488,42 @@ pub fn Compress() -> Element {
                         input {
                             r#type: "file",
                             accept: "image/*,.jpg,.jpeg,.png,.webp,.heic,.heif",
+                            multiple: true,
                             onchange: move |evt| {
                                 let files = evt.files();
-                                if let Some(file) = files.into_iter().next() {
-                                    let name = file.name();
-                                    let mime = guess_image_mime(&name).to_string();
+                                if files.len() > 0 {
                                     img_error.set(String::new());
                                     img_result.set(None);
+                                    img_source.set(None);
+                                    let mut files_to_read = Vec::new();
+                                    for i in 0..files.len() {
+                                        if let Some(f) = files.get(i) {
+                                            files_to_read.push(f.clone());
+                                        }
+                                    }
                                     spawn(async move {
-                                        match file.read_bytes().await {
-                                            Ok(data) => {
-                                                let bytes = data.to_vec();
-                                                let size = bytes.len() as u64;
-                                                let b64 = base64_encode(&bytes);
-                                                let src_mime = mime.clone();
-                                                let data_url = format!("data:{src_mime};base64,{b64}");
-                                                img_source.set(Some((name, mime, size, data_url)));
+                                        let mut new_queue = Vec::new();
+                                        for file in files_to_read {
+                                            let name = file.name();
+                                            let mime = guess_image_mime(&name).to_string();
+                                            match file.read_bytes().await {
+                                                Ok(data) => {
+                                                    let bytes = data.to_vec();
+                                                    let size = bytes.len() as u64;
+                                                    let b64 = base64_encode(&bytes);
+                                                    let src_mime = mime.clone();
+                                                    let data_url = format!("data:{src_mime};base64,{b64}");
+                                                    new_queue.push((name, src_mime, size, data_url));
+                                                }
+                                                Err(err) => {
+                                                    let _ = err;
+                                                }
                                             }
-                                            Err(err) => {
-                                                img_error.set(format!("Could not read file: {err}"));
-                                            }
+                                        }
+                                        if !new_queue.is_empty() {
+                                            let mut q = img_queue.read().clone();
+                                            q.extend(new_queue);
+                                            img_queue.set(q);
                                         }
                                     });
                                 }
@@ -454,9 +533,12 @@ pub fn Compress() -> Element {
                         if let Some((name, _, size, _)) = img_source() {
                             strong { "{name}" }
                             span { class: "compress-drop-sub", "{format_bytes(size)} · Tap to change image" }
-                        } else {
+                        } else if img_queue.read().is_empty() {
                             strong { "Pick an image to compress" }
-                            span { class: "compress-drop-sub", "JPG, PNG, WebP, HEIC · 100% offline" }
+                            span { class: "compress-drop-sub", "JPG, PNG, WebP, HEIC · 100% offline · Multi-select supported" }
+                        } else {
+                            strong { "{img_queue.read().len()} images queued" }
+                            span { class: "compress-drop-sub", "Tap Compress Image to start batch" }
                         }
                     }
 
@@ -501,7 +583,7 @@ pub fn Compress() -> Element {
 
                     button {
                         class: "btn btn-primary compress-submit",
-                        disabled: img_source().is_none() || img_busy(),
+                        disabled: img_queue.read().is_empty() || img_busy(),
                         onclick: move |_| run_image_compression(),
                         if img_busy() {
                             "Compressing..."
@@ -514,11 +596,27 @@ pub fn Compress() -> Element {
                         div { class: "compress-error", "{img_error()}" }
                     }
 
-                    if let Some(res) = img_result() {
+                    // Batch progress bar
+                    if img_busy() {
+                        div { class: "compress-progress",
+                            div { class: "compress-progress-label",
+                                span { "Compressing batch…" }
+                                span { class: "compress-progress-pct", "{img_overall_progress()}%" }
+                            }
+                            div { class: "compress-progress-bar",
+                                div { class: "compress-progress-fill", style: "width: {img_overall_progress()}%" }
+                            }
+                        }
+                    }
+
+                    // Before / After visual comparison card (live slider)
+                    if let (Some(res), Some((_, _, _, orig_data_url))) = (img_result(), img_source()) {
                         {
                             let (pct_text, smaller) = saved_pct_label(res.original_bytes, res.compressed_bytes);
                             let dl_url = res.data_url.clone();
                             let dl_name = res.out_name.clone();
+                            let orig_url = orig_data_url.clone();
+                            let slider = img_comparison();
                             rsx! {
                                 div { class: "compress-result",
                                     div { class: "compress-result-stats",
@@ -529,16 +627,58 @@ pub fn Compress() -> Element {
                                         }
                                         span { class: "compress-meta", "{res.width}×{res.height} · {res.mime}" }
                                     }
-                                    img {
-                                        class: "compress-preview",
-                                        src: "{res.data_url}",
-                                        alt: "{res.name}",
+                                    div { class: "compress-comparison",
+                                        div { class: "compress-comparison-labels",
+                                            span { class: "compress-label-before", "Before" }
+                                            span { class: "compress-slider-val", "{slider as u32}%" }
+                                            span { class: "compress-label-after", "After" }
+                                        }
+                                        div { class: "compress-comparison-container",
+                                            div { class: "compress-comparison-before",
+                                                img { class: "compress-preview", src: "{orig_url}", alt: "Before" }
+                                            }
+                                            div { class: "compress-comparison-after", style: "width: {slider}%",
+                                                img { class: "compress-preview", src: "{dl_url}", alt: "After" }
+                                            }
+                                            div { class: "compress-comparison-slider", style: "left: {slider}%",
+                                                div { class: "compress-comparison-handle" }
+                                            }
+                                        }
+                                        input {
+                                            r#type: "range",
+                                            min: "0",
+                                            max: "100",
+                                            value: "{slider}",
+                                            class: "compress-slider-input",
+                                            oninput: move |e| {
+                                                if let Ok(v) = e.value().parse::<f64>() {
+                                                    img_comparison.set(v);
+                                                }
+                                            },
+                                        }
                                     }
                                     button {
                                         class: "btn btn-primary",
                                         onclick: move |_| trigger_download(&dl_url, &dl_name),
                                         Icon { kind: IconKind::Download, size: 16 }
-                                        span { "Download {res.out_name}" }
+                                        span { "Download {dl_name}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Batch results history
+                    if !batch_data.is_empty() {
+                        div { class: "compress-batch-history",
+                            h4 { "Batch results" }
+                            div { class: "compress-batch-list",
+                                for (res, pct_text, dl_url, smaller) in batch_data.iter() {
+                                    CompressBatchItem {
+                                        res: res.clone(),
+                                        pct_text: pct_text.clone(),
+                                        dl_url: dl_url.clone(),
+                                        smaller: *smaller,
                                     }
                                 }
                             }
