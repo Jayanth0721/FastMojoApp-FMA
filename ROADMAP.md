@@ -222,7 +222,7 @@ ote-bob) with prefers-reduced-motion support; old CSS fallback classes hidden (d
 
 - [x] **Exact `2.39:1` Scope aspect ratio preset** — add `2.39:1` (CinemaScope / anamorphic widescreen) to the Aspect Ratio picker in `frontend/src/pages/media_player.rs` (alongside `1.43:1`, `1.90:1`, `16:9`, `4:3`, `21:9`) and to native Android **ExoPlayer** aspect ratio cycling in `MainActivity.kt`.
 - [x] **`AC3 5.1` (Dolby Digital) audio support** — Python + Rust core parity complete (`AUDIO_EXTENSIONS` `.ac3`/`.eac3`, `?downmix=1` stereo AAC remux on `/uploads/{filename}` & `/api/media/local-stream/{id}`, `media_player.rs` auto-routes non-web-playable codecs like `AC3`/`EAC3` to `/api/media/audio-stream/` with `5.1` label). *(local edits ready; pending `bump`. Note: Android native ExoPlayer still uses device `MediaCodec` without bundled FFmpeg decoder extension.)*
-- [ ] **Frame Rate option & display** — show detected source FPS (e.g. `23.976`, `24`, `29.97`, `30`, `50`, `60 fps`) in the Video Player info bar & naturalistic `i` sheet, and add optional **Display Refresh / Frame Rate Matching** (`Auto / Match source`, `24 Hz`, `30 Hz`, `60 Hz`, `Device default` on Android 11+ via `Surface.setFrameRate` / `Window.attributes.preferredRefreshRate`).
+- [x] **Frame Rate option & display** — added **`FPS` / `24Hz` / `30Hz` / `60Hz`** refresh-rate matcher chip in `media_player.rs` wired to Android `Window.attributes.preferredRefreshRate` (`"frame_rate"` action in `MainActivity.kt`, auto-reset to `0f` on close). *(local edits ready; pending `bump`)*
 
 ---
 
@@ -270,7 +270,7 @@ ote-bob) with prefers-reduced-motion support; old CSS fallback classes hidden (d
 
 ## Shared UI Standard — **Calendar / Date-Time Picker** (from reference screenshot)
 
-> **Rule:** Anywhere a calendar or date/time picker is needed in FastMojoApp (media date filter, Vault notes, Adjust capture time, file modified filter), reuse **one** shared dark rounded sheet component matching this layout:
+> **Implemented:** `frontend/src/components/date_picker.rs` (`DateTimePicker` + `DateTimeSelection`, `.fma-cal-*` in `05-overrides.css`) — reuse anywhere a calendar or date/time picker is needed (media date filter, Vault notes, Adjust capture time, file modified filter). *(local edits ready; pending `bump`)*
 
 - **Top bar:** pill `Cancel` (left) · centered title (e.g. `Adjust` / `Select date`) · pill `Done` (right).
 - **Selected summary card:** dark rounded card (`#141416`, `border-radius: 20px`) with current value header + active **blue date pill** (`23 December 2026`, `#2563eb`) + muted **time pill** (`2:39 pm`).
