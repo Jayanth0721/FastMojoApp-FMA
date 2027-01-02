@@ -199,7 +199,7 @@ Lead with the 3 daily jobs FastMojoApp replaces:
   - Inside subfolder → return to **parent folder** (not Home)
   - Viewing a file/preview → return to **the list/folder it was opened from**
   - Only jump to Home from top-level sections, and exit only from Home.
-- [ ] **5. Separate PDF Workbench out of `Convert` into its own page** — give it a clean standalone route & name (e.g. **PDF Studio** instead of "PDF Workbench", so **Convert** stays fast & focused on format conversion while **PDF Studio** holds merge/split/sign/OCR/edit).
+- [x] **5. Separate PDF Workbench out of `Convert` into its own page** — give it a clean standalone route & name (e.g. **PDF Studio** instead of "PDF Workbench", so **Convert** stays fast & focused on format conversion while **PDF Studio** holds merge/split/sign/OCR/edit).
 
 ---
 

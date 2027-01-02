@@ -55,6 +55,7 @@ pub fn AppShell() -> Element {
             Route::Media {} => "/media".to_string(),
             Route::Files {} => "/files".to_string(),
             Route::Convert {} => "/convert".to_string(),
+            Route::PdfStudio {} => "/pdf-studio".to_string(),
             Route::Converted {} => "/converted".to_string(),
             Route::Vault {} => "/vault".to_string(),
             Route::CleanUp {} => "/cleaner".to_string(),
@@ -212,10 +213,18 @@ pub fn AppShell() -> Element {
             is_refresh: false,
         },
         CmdEntry {
-            label: "Convert & PDF Studio",
-            hint: "Convert, Scan, Merge, Sign & OCR",
+            label: "File Converter",
+            hint: "Convert files between formats",
             icon: IconKind::Convert,
             route: Some(Route::Convert {}),
+            is_theme: false,
+            is_refresh: false,
+        },
+        CmdEntry {
+            label: "PDF Studio",
+            hint: "Merge, split, sign, OCR & edit PDFs",
+            icon: IconKind::File,
+            route: Some(Route::PdfStudio {}),
             is_theme: false,
             is_refresh: false,
         },
@@ -423,6 +432,13 @@ pub fn AppShell() -> Element {
                         onclick: move |_| mobile_open.set(false),
                         Icon { kind: IconKind::Layers, size: 17 }
                         span { "Compress" }
+                    }
+                    Link {
+                        class: if matches!(current_route, Route::PdfStudio {}) { "sidebar-link active" } else { "sidebar-link" },
+                        to: Route::PdfStudio {},
+                        onclick: move |_| mobile_open.set(false),
+                        Icon { kind: IconKind::File, size: 17 }
+                        span { "PDF Studio" }
                     }
 
                     div { class: "sidebar-divider" }

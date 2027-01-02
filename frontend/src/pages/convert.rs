@@ -7,12 +7,10 @@ use crate::components::blueprint::{BlueprintGraphic, BlueprintKind};
 use crate::components::icons::{Icon, IconKind};
 use crate::components::toast::use_toast;
 use crate::pages::pdf_tools::ScanToPdfPanel;
-use crate::pages::pdf_workbench::PdfWorkbenchPanel;
 
 #[derive(Clone, Copy, PartialEq)]
 enum StudioTab {
     Convert,
-    Workbench,
     ScanPdf,
 }
 
@@ -556,7 +554,7 @@ pub fn Convert() -> Element {
     use_effect(move || {
         let _tab = studio_tab();
         spawn(async move {
-            let _ = document::eval("if (window.__fastmojo_motion) window.__fastmojo_motion.staggerCards('.convert-layout > *, .pdfcraft-workbench');");
+            let _ = document::eval("if (window.__fastmojo_motion) window.__fastmojo_motion.staggerCards('.convert-layout > *');");
         });
     });
 
@@ -581,8 +579,8 @@ pub fn Convert() -> Element {
             // Compact Studio Page Header
             div { class: "page-header-bar",
                 div { class: "page-header-left",
-                    h1 { "File & PDF Studio" }
-                    p { "Convert files, combine scans into PDF, merge, split, number pages, sign, and run offline OCR." }
+                    h1 { "File Converter" }
+                    p { "Convert files between formats: PDF, Word, images, audio, video, spreadsheets, and more." }
                 }
             }
             { let _ = &caps; rsx! {} }
@@ -596,34 +594,12 @@ pub fn Convert() -> Element {
                     span { "Format Converter" }
                 }
                 button {
-                    class: if studio_tab() == StudioTab::Workbench { "studio-mode-btn active" } else { "studio-mode-btn" },
-                    onclick: move |_| studio_tab.set(StudioTab::Workbench),
-                    Icon { kind: IconKind::Grid, size: 15 }
-                    span { "PDF Workbench (All-in-One)" }
-                }
-                button {
                     class: if studio_tab() == StudioTab::ScanPdf { "studio-mode-btn active" } else { "studio-mode-btn" },
                     onclick: move |_| studio_tab.set(StudioTab::ScanPdf),
                     Icon { kind: IconKind::Camera, size: 15 }
                     span { "Scan & Image → PDF" }
                 }
             }
-
-            if studio_tab() == StudioTab::Workbench {
-                PdfWorkbenchPanel {
-                    on_complete: {
-                        let api = api.clone();
-                        move |_| {
-                            let api = api.clone();
-                            spawn(async move {
-                                if let Ok(list) = api.list_converted().await {
-                                    history.set(list.files);
-                                }
-                            });
-                        }
-                    },
-                }
-            } else {
             // Main Layout: Active Studio Panel on left, Conversion History on right
             div { class: "convert-layout",
                 if studio_tab() == StudioTab::Convert {
@@ -1447,7 +1423,6 @@ pub fn Convert() -> Element {
                         }
                     }
                 }
-            }
             }
 
             {
