@@ -2,6 +2,13 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.78]
+### Added
+- **AC3 / EAC3 5.1 stereo downmix parity** — Added `.ac3`/`.eac3` support and `?downmix=1` stereo AAC remux (`-c:v copy -c:a aac -ac 2 -b:a 192k`) across both Python (`backend/services/media.py`, `backend/routers/media.py`) and Rust core (`android/core-rs/src/media.rs`). WebView automatically routes non-native codecs like AC3/EAC3/DTS/TrueHD through the stereo downmix stream with `5.1` channel labels.
+
+### Changed
+- **Monolith split Slices 4 & 5** — Moved MediaStore/favorites/streaming helpers + `DisplayItem`/`SortBy` into `frontend/src/pages/media_helpers.rs` (`media.rs`: 5,781 → 5,594 lines) and extracted `FilesBatchRenameModal` into `frontend/src/pages/files_modals.rs` (`files.rs`: 4,587 → 4,320 lines). Zero behavior change.
+
 ## [v0.9.76]
 ### Changed
 - **Unified top bar & `⋮` overflow menus** — Standardized header height (`54px`), padding, `38×38px` circular action buttons, `19px` `⋮` icon weight, and frosted popover menus (with Glass theme contrast) across Photos, Videos, Audio, Documents, Trash, Photo Viewer, and PDF Workbench.

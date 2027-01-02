@@ -261,11 +261,12 @@ def api_stream_local_media_item(
     request: Request,
     audio_track: int | None = None,
     a: int | None = None,
+    downmix: int = 0,
 ):
     if _is_remote_locked(request):
         raise HTTPException(status_code=403, detail="Local media streaming is only accessible on this device.")
     track = audio_track if audio_track is not None else a
-    return stream_local_media_item(item_id, request, audio_track=track)
+    return stream_local_media_item(item_id, request, audio_track=track, downmix=bool(downmix))
 
 
 @router.post("/api/media/open-local-file")
@@ -316,7 +317,13 @@ def serve_media_audio_only(
 
 
 @router.get("/uploads/{filename}")
-def serve_media(filename: str, request: Request, audio_track: int | None = None, a: int | None = None):
+def serve_media(
+    filename: str,
+    request: Request,
+    audio_track: int | None = None,
+    a: int | None = None,
+    downmix: int = 0,
+):
     if _is_remote_locked(request):
         vtok = (
             request.cookies.get(PARTY_COOKIE_NAME)
@@ -327,7 +334,7 @@ def serve_media(filename: str, request: Request, audio_track: int | None = None,
         if not is_file_authorized_for_remote(filename, viewer_token=vtok, party_id=pid):
             raise HTTPException(status_code=403, detail="Unauthorized stream access")
     track = audio_track if audio_track is not None else a
-    return build_media_response(filename, request, audio_track=track)
+    return build_media_response(filename, request, audio_track=track, downmix=bool(downmix))
 
 
 @router.delete("/api/media/delete/{filename}")

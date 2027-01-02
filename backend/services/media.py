@@ -33,6 +33,8 @@ mimetypes.add_type("video/webm", ".webm")
 mimetypes.add_type("audio/flac", ".flac")
 mimetypes.add_type("audio/mp4", ".m4a")
 mimetypes.add_type("audio/mp4", ".mp4a")
+mimetypes.add_type("audio/ac3", ".ac3")
+mimetypes.add_type("audio/eac3", ".eac3")
 mimetypes.add_type("image/webp", ".webp")
 
 
@@ -882,14 +884,16 @@ def build_audio_stream_response(
 
 
 def _ensure_audio_track_mp4(file_path: Path, audio_track: int) -> Path:
-    """Remux a specific audio stream index into a cached fast-start MP4 for browser playback."""
+    """Remux one audio stream (AC3/EAC3/DTS/TrueHD/etc.) as fast-start MP4 with stereo AAC downmix."""
+    if audio_track < 0:
+        raise HTTPException(status_code=400, detail="Invalid audio track index")
     cache_dir = UPLOAD_DIR / ".track_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     st = file_path.stat()
     key = hashlib.sha256(
-        f"{file_path.resolve()}|{st.st_size}|{st.st_mtime_ns}|{audio_track}".encode("utf-8", errors="ignore")
+        f"{file_path.resolve()}|{st.st_size}|{st.st_mtime_ns}|ac2|{audio_track}".encode("utf-8", errors="ignore")
     ).hexdigest()[:16]
-    cached = cache_dir / f"{key}.a{audio_track}.mp4"
+    cached = cache_dir / f"{key}.a{audio_track}.ac2.mp4"
     if cached.exists() and cached.stat().st_size > 0:
         return cached
 
@@ -897,6 +901,7 @@ def _ensure_audio_track_mp4(file_path: Path, audio_track: int) -> Path:
     if not ffmpeg_bin:
         raise HTTPException(status_code=503, detail="ffmpeg is required to switch audio tracks")
 
+    tmp_path = cache_dir / f".{key}.a{audio_track}.tmp.mp4"
     cmd = [
         ffmpeg_bin,
         "-y",
@@ -916,12 +921,13 @@ def _ensure_audio_track_mp4(file_path: Path, audio_track: int) -> Path:
         "192k",
         "-movflags",
         "+faststart",
-        str(cached),
+        str(tmp_path),
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False, **hidden_subprocess_kwargs())
-    if proc.returncode != 0 or not cached.exists() or cached.stat().st_size == 0:
-        cached.unlink(missing_ok=True)
+    if proc.returncode != 0 or not tmp_path.exists() or tmp_path.stat().st_size == 0:
+        tmp_path.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail=f"Unable to select audio track {audio_track}")
+    tmp_path.replace(cached)
     return cached
 
 
@@ -970,18 +976,29 @@ def _serve_file_with_ranges(
     )
 
 
+def _downmixed_track_mime(file_path: Path) -> str:
+    """Return container MIME for a remuxed/downmixed track (audio-only vs video source)."""
+    if file_path.suffix.lower() in AUDIO_EXTENSIONS:
+        return "audio/mp4"
+    return "video/mp4"
+
+
 def build_media_response(
-    filename: str, request: Request, audio_track: int | None = None
+    filename: str,
+    request: Request,
+    audio_track: int | None = None,
+    downmix: bool = False,
 ) -> StreamingResponse | FileResponse:
-    """Serve a media file (or selected audio track) with HTTP byte-range support."""
+    """Serve a media file (or selected/downmixed audio track) with HTTP byte-range support."""
     clean_name = safe_filename(filename)
     file_path = safe_resolve(UPLOAD_DIR, clean_name)
     if not file_path.exists() or not file_path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
 
-    if audio_track is not None and audio_track > 0:
-        cached = _ensure_audio_track_mp4(file_path, audio_track)
-        return _serve_file_with_ranges(cached, "video/mp4", request)
+    track_idx = audio_track if audio_track is not None else 0
+    if downmix or track_idx > 0:
+        cached = _ensure_audio_track_mp4(file_path, track_idx)
+        return _serve_file_with_ranges(cached, _downmixed_track_mime(file_path), request)
 
     media_type, _ = mimetypes.guess_type(str(file_path))
     media_type = media_type or "application/octet-stream"
@@ -1420,9 +1437,12 @@ def stream_local_audio_only(
 
 
 def stream_local_media_item(
-    item_id: str, request: Request, audio_track: int | None = None
+    item_id: str,
+    request: Request,
+    audio_track: int | None = None,
+    downmix: bool = False,
 ) -> StreamingResponse | FileResponse:
-    """Stream one indexed local media item (or selected audio track) with HTTP byte-range support."""
+    """Stream one indexed local media item (or selected/downmixed audio track) with HTTP ranges."""
     if not re.match(r"^f_[0-9a-f]{16}$", item_id):
         raise HTTPException(status_code=400, detail="Invalid media item id")
     with _LOCAL_INDEX_LOCK:
@@ -1432,9 +1452,10 @@ def stream_local_media_item(
     file_path, media_type = entry
     if not file_path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
-    if audio_track is not None and audio_track > 0:
-        cached = _ensure_audio_track_mp4(file_path, audio_track)
-        resp = _serve_file_with_ranges(cached, "video/mp4", request)
+    track_idx = audio_track if audio_track is not None else 0
+    if downmix or track_idx > 0:
+        cached = _ensure_audio_track_mp4(file_path, track_idx)
+        resp = _serve_file_with_ranges(cached, _downmixed_track_mime(file_path), request)
     else:
         resp = _serve_file_with_ranges(file_path, media_type, request)
     resp.headers["X-Content-Type-Options"] = "nosniff"

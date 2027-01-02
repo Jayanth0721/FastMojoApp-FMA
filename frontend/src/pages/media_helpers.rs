@@ -1,8 +1,12 @@
 //! Pure formatting, sorting, and localStorage preference helpers shared by the Media page.
 
-use super::media::MediaCategory;
-use crate::api::types::{LocalFolderItem, LocalMediaFolder};
-use crate::api::MediaFile;
+use dioxus::prelude::*;
+
+use super::media::{ActivePlayItem, MediaCategory};
+use crate::api::types::{
+    LocalFolderItem, LocalMediaFolder, NormalStreamEnableResponse, PartyCreateResponse,
+};
+use crate::api::{ApiClient, MediaFile};
 
 pub(super) fn category_name(cat: MediaCategory) -> &'static str {
     match cat {
@@ -351,5 +355,192 @@ pub(super) fn format_gallery_header_time(modified_sec: Option<f64>) -> String {
             x => x,
         };
         format!("{h12}:{m:02} {suffix}")
+    }
+}
+
+/// True for Android MediaStore-backed local item ids (`v_`, `a_`, `i_` + row id).
+pub(super) fn is_mediastore_media_id(id: &str) -> bool {
+    let Some((prefix, rest)) = id.split_once('_') else {
+        return false;
+    };
+    matches!(prefix, "v" | "a" | "i")
+        && !rest.is_empty()
+        && rest.bytes().all(|b| b.is_ascii_digit())
+}
+
+pub(super) fn persist_gallery_favorites(favs: &[String]) {
+    if let Ok(json_s) = serde_json::to_string(favs) {
+        let _ = document::eval(&format!(
+            "try {{ localStorage.setItem('fma_gallery_favs', {}); }} catch (_) {{}}",
+            serde_json::to_string(&json_s).unwrap_or_else(|_| "\"[]\"".to_string())
+        ));
+    }
+}
+
+/// Merges Android MediaStore `IS_FAVORITE` flags into the localStorage-backed favourites list.
+pub(super) fn merge_media_store_favorites(
+    gallery_favorites: &mut Signal<Vec<String>>,
+    items: &[LocalFolderItem],
+    favorite_supported: bool,
+) {
+    if !favorite_supported || items.is_empty() {
+        return;
+    }
+    let mut changed = false;
+    {
+        let mut favs = gallery_favorites.write();
+        for it in items {
+            if !is_mediastore_media_id(&it.id) {
+                continue;
+            }
+            if it.favorite {
+                if !favs.contains(&it.id) {
+                    favs.push(it.id.clone());
+                    changed = true;
+                }
+            } else if let Some(pos) = favs.iter().position(|x| x == &it.id) {
+                favs.remove(pos);
+                changed = true;
+            }
+        }
+        if changed {
+            persist_gallery_favorites(&favs);
+        }
+    }
+}
+
+/// Pushes favourite toggles for MediaStore-backed items to Android (`IS_FAVORITE`).
+pub(super) fn sync_favorites_to_device(api: &ApiClient, ids: &[String], favorite: bool) {
+    let targets: Vec<String> = ids
+        .iter()
+        .filter(|id| is_mediastore_media_id(id))
+        .cloned()
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let api = api.clone();
+    spawn(async move {
+        for id in targets {
+            let _ = api.set_local_favorite(&id, favorite).await;
+        }
+    });
+}
+
+/// Best-effort MediaStore trash request fallback when raw filesystem delete is denied.
+pub(super) async fn fallback_trash_local_media(api: &ApiClient, ids: &[String]) -> Result<bool, String> {
+    let targets: Vec<String> = ids
+        .iter()
+        .filter(|id| is_mediastore_media_id(id))
+        .cloned()
+        .collect();
+    if targets.is_empty() {
+        return Err(
+            "File path unavailable - delete from File Manager to move to Trash.".to_string(),
+        );
+    }
+    let res = api.trash_local_media(&targets).await?;
+    if res.ok {
+        Ok(res.confirmation_required)
+    } else {
+        Err(res
+            .error
+            .unwrap_or_else(|| "Could not move to Trash".to_string()))
+    }
+}
+
+pub(super) fn mediastore_id_for_name(
+    name: &str,
+    all_files: &[LocalFolderItem],
+    folder_items: &[LocalFolderItem],
+) -> Option<String> {
+    all_files
+        .iter()
+        .chain(folder_items.iter())
+        .find(|it| it.name == name)
+        .map(|it| it.id.clone())
+        .filter(|id| is_mediastore_media_id(id))
+}
+
+pub(super) fn stop_active_streaming_session(
+    api: &ApiClient,
+    filename: &str,
+    active_party: Signal<Option<PartyCreateResponse>>,
+    normal_cast_info: Signal<Option<NormalStreamEnableResponse>>,
+    projector_mode: Signal<bool>,
+) {
+    let party_opt = active_party.peek().clone();
+    let norm_opt = normal_cast_info.peek().clone();
+    let proj_on = *projector_mode.peek();
+    let _ = document::eval(
+        "if (window.__fastmojo_host_sync_cleanup) window.__fastmojo_host_sync_cleanup(); \
+         if (window.__fastmojo_player && window.__fastmojo_player.resetBrightness) window.__fastmojo_player.resetBrightness();",
+    );
+    if party_opt.is_some() || norm_opt.is_some() || proj_on {
+        let api = api.clone();
+        let fn_c = filename.to_string();
+        spawn(async move {
+            if let Some(p) = party_opt {
+                let _ = api
+                    .control_party(
+                        &p.party_id,
+                        &p.host_secret,
+                        "stop",
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some(false),
+                        None,
+                    )
+                    .await;
+            }
+            if norm_opt.is_some() {
+                let _ = api.disable_normal_stream(&fn_c).await;
+            }
+            if proj_on {
+                let _ = api.set_projector_mode(false).await;
+            }
+        });
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum SortBy {
+    Name,
+    SizeDesc,
+    Type,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub(super) struct DisplayItem {
+    pub(super) name: String,
+    pub(super) size: u64,
+    pub(super) category: MediaCategory,
+    pub(super) url: String,
+    pub(super) is_local: bool,
+    pub(super) meta: String,
+    pub(super) modified: Option<f64>,
+    pub(super) duration: Option<f64>,
+    pub(super) width: Option<u32>,
+    pub(super) height: Option<u32>,
+    pub(super) codec: Option<String>,
+    pub(super) dpi: Option<u32>,
+    pub(super) bit_depth: Option<u32>,
+    pub(super) path: Option<String>,
+}
+
+pub(super) fn play_item_from_display(entry: &DisplayItem) -> ActivePlayItem {
+    ActivePlayItem {
+        name: entry.name.clone(),
+        url: entry.url.clone(),
+        is_local: entry.is_local,
+        size: Some(entry.size),
+        modified: entry.modified,
+        width: entry.width,
+        height: entry.height,
+        dpi: entry.dpi,
+        bit_depth: entry.bit_depth,
+        path: entry.path.clone(),
     }
 }

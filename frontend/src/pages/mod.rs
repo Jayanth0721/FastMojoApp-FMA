@@ -5,6 +5,7 @@ mod convert;
 mod converted;
 mod files;
 mod files_helpers;
+mod files_modals;
 mod home;
 mod media;
 mod media_helpers;

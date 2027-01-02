@@ -161,7 +161,7 @@ def resolve_web_dir() -> Path:
 DIOXUS_WEB_DIR = resolve_web_dir()
 
 VIDEO_EXTENSIONS = {".mp4", ".avi", ".mkv", ".mov", ".webm", ".flv", ".wmv", ".m4v"}
-AUDIO_EXTENSIONS = {".mp3", ".wav", ".flac", ".ogg", ".m4a", ".mp4a", ".aac", ".wma"}
+AUDIO_EXTENSIONS = {".mp3", ".wav", ".flac", ".ogg", ".m4a", ".mp4a", ".aac", ".wma", ".ac3", ".eac3"}
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg", ".tiff"}
 
 CORS_ORIGINS = [

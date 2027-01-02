@@ -32,13 +32,15 @@ static TRACK_REMUX_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = Onc
 
 const FFPROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "avi", "mkv", "mov", "webm", "flv", "wmv", "m4v"];
-const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac", "wma"];
+const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac", "wma", "ac3", "eac3"];
 const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "tiff", "tif"];
 
 #[derive(Debug, Deserialize)]
 pub struct ServeMediaQuery {
     pub audio_track: Option<usize>,
     pub a: Option<usize>,
+    #[serde(default)]
+    pub downmix: Option<u8>,
     pub party: Option<String>,
     pub ptk: Option<String>,
 }
@@ -2504,8 +2506,9 @@ pub async fn serve_media(
         return json_error(StatusCode::NOT_FOUND, "File not found");
     }
 
-    let track = query.audio_track.or(query.a);
-    let (serve_path, media_type) = if let Some(track_idx) = track.filter(|&i| i > 0) {
+    let track_idx = query.audio_track.or(query.a).unwrap_or(0);
+    let force_downmix = query.downmix.unwrap_or(0) != 0;
+    let (serve_path, media_type) = if force_downmix || track_idx > 0 {
         let uploads_c = uploads_dir.clone();
         let src_c = file_path.clone();
         match tokio::task::spawn_blocking(move || {
@@ -3465,8 +3468,9 @@ pub async fn stream_local_media(
         let Some((file_path, mime)) = entry.filter(|(p, _)| p.is_file()) else {
             return json_error(StatusCode::NOT_FOUND, "Local media item not indexed");
         };
-        let track = query.audio_track.or(query.a);
-        if let Some(track_idx) = track.filter(|&t| t > 0) {
+        let track_idx = query.audio_track.or(query.a).unwrap_or(0);
+        let force_downmix = query.downmix.unwrap_or(0) != 0;
+        if force_downmix || track_idx > 0 {
             let uploads_dir = match state.inner.dirs.read() {
                 Ok(d) => d.uploads.clone(),
                 Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Server state error"),
