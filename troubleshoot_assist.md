@@ -99,6 +99,11 @@ Quick-reference playbook for agents working in this repo so we catch build failu
 - **Symptom:** `TypeError: Document.write() got an unexpected keyword argument 'image_quality'`.
 - **Fix:** Call `doc.rewrite_images(dpi_target=dpi, quality=q)` before `doc.tobytes(garbage=4, deflate=True, clean=True)` (guard with `hasattr(doc, "rewrite_images")`).
 
+### 14. JS `//` Comment Inside Rust `\`-Continued String Literal
+- **Seen in:** `v0.9.90` (`frontend/src/app.rs:361`, `__fma_get_back_target`).
+- **Symptom:** Rust strips the newline & whitespace after `\`, so `// ...` comments out the rest of the entire JS snippet → hard `SyntaxError: Unexpected end of input` on every app launch in Android WebView.
+- **Fix:** Never use `//` comments inside `\`-continued Rust strings (remove them or use `/* ... */` / raw `r#"..."#`).
+
 ---
 
 ## Pre-Push Checklist (Every Bump)

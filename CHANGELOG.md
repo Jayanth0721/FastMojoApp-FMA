@@ -2,6 +2,13 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.91]
+### Fixed
+- **Critical startup fix on Android & Windows (`app.rs`)** — Removed a single-line JS `//` comment inside a Rust `\`-continued string literal in `__fma_get_back_target` that commented out the rest of the injected function and caused a `SyntaxError: Unexpected end of input` on launch (which left Storage & Home counts stuck at `0` / `Unavailable`).
+
+### Docs
+- Updated `troubleshoot_assist.md` with pattern #14.
+
 ## [v0.9.90]
 ### Added
 - **Blueprint isometric `CleanUP` icon (`cleaner.rs`, `shell.rs`)** — Replaced generic sliders icon with a custom HDD + cyan platter + broom + sparkle isometric SVG in both the `CleanUP` hero header and sidebar navigation.
