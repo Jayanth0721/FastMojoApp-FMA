@@ -2,6 +2,10 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.105]
+### Changed
+- **File Manager Quick Action icon (`home.rs`)** — Replaced the overlapping diamond-box folder icon with a crisp open folder featuring a raised left tab, staggered peeking document sheets, cyan top lip, and minimal center latch matching the blueprint `#0c121d` / `#f8fafc` / `#38bdf8` icon family.
+
 ## [v0.9.104]
 ### Fixed
 - **Video player seeking stall & stutter (`player_engine.js`, `media.rs`)** — Scrubber now only previews the bar during `pointermove` and commits `v.currentTime` once on `pointerup`/`pointercancel` (stops flooding HTTP `206` seeks & resetting the WebView decoder), resumes `audioCtx` and playback on `seeked`, and bumps `STREAM_CHUNK_BYTES` from `64 KiB → 256 KiB` for 4× fewer stream yields per seek.

@@ -212,7 +212,7 @@ fn iso_qa_icon(kind: &str) -> Element {
                 line { x1: "22", y1: "41", x2: "22", y2: "45", stroke: "#38bdf8", stroke_width: "1.9" }
             }
         },
-        // 04: Isometric 3D folder stack with cyan active tab
+        // 04: Clean isometric open folder with peeking sheets & cyan top lip
         "files" => rsx! {
             svg {
                 view_box: "0 0 64 64",
@@ -221,15 +221,49 @@ fn iso_qa_icon(kind: &str) -> Element {
                 fill: "none",
                 stroke_linecap: "round",
                 stroke_linejoin: "round",
-                // Back folder plate
-                polygon { points: "12,24 22,18 34,24 52,14 52,38 12,56", fill: "#0c121d", stroke: "#64748b", stroke_width: "1.4" }
-                // Inner floating document edge (cyan)
-                polygon { points: "18,22 36,12 46,17 28,27", fill: "#0e1d2b", stroke: "#38bdf8", stroke_width: "1.8" }
-                // Front folder body
-                polygon { points: "10,30 32,42 54,30 54,44 32,56 10,44", fill: "#0d1420", stroke: "#f8fafc", stroke_width: "1.8" }
-                polygon { points: "10,30 32,18 54,30 32,42", fill: "#111a28", stroke: "#f8fafc", stroke_width: "1.6" }
-                // Cyan active folder tab dot
-                line { x1: "16", y1: "39", x2: "24", y2: "43.5", stroke: "#38bdf8", stroke_width: "1.9" }
+                // Back folder plate with raised left tab
+                path {
+                    d: "M10 18 L24 18 L28 23 L50 23 Q53 23 53 26 L53 47 Q53 50 50 50 L13 50 Q10 50 10 47 Z",
+                    fill: "#0c121d",
+                    stroke: "#64748b",
+                    stroke_width: "1.6",
+                }
+                // Back peeking document sheet
+                rect {
+                    x: "17",
+                    y: "14",
+                    width: "26",
+                    height: "19",
+                    rx: "2.5",
+                    transform: "rotate(-5 30 23)",
+                    fill: "#172334",
+                    stroke: "#94a3b8",
+                    stroke_width: "1.3",
+                }
+                // Front peeking document sheet with cyan text lines
+                rect {
+                    x: "20",
+                    y: "16",
+                    width: "28",
+                    height: "20",
+                    rx: "2.5",
+                    fill: "#e2e8f0",
+                    stroke: "#f8fafc",
+                    stroke_width: "1.2",
+                }
+                line { x1: "25", y1: "22", x2: "39", y2: "22", stroke: "#38bdf8", stroke_width: "2" }
+                line { x1: "25", y1: "26.5", x2: "34", y2: "26.5", stroke: "#64748b", stroke_width: "1.6" }
+                // Front angled folder flap
+                path {
+                    d: "M8 31 Q8 28 11 28 L53 28 Q56 28 56 31 L53 47 Q52.5 50 49.5 50 L14.5 50 Q11.5 50 11 47 Z",
+                    fill: "#0d1420",
+                    stroke: "#f8fafc",
+                    stroke_width: "1.8",
+                }
+                // Crisp cyan top lip accent across front flap
+                line { x1: "12", y1: "32.5", x2: "52", y2: "32.5", stroke: "#38bdf8", stroke_width: "2" }
+                // Minimal latch / handle dot
+                line { x1: "26", y1: "41", x2: "38", y2: "41", stroke: "#94a3b8", stroke_width: "1.8" }
             }
         },
         // 04b: Isometric vice-press compress icon
