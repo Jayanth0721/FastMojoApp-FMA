@@ -1837,12 +1837,6 @@ pub fn Files() -> Element {
         .cloned()
         .collect();
 
-    let chip_name = "{name}";
-    let chip_n = "{n}";
-    let chip_n3 = "{n:03}";
-    let chip_date = "{date}";
-    let chip_ext = "{ext}";
-    let pattern_hint = "e.g. IMG_{n:03}_{date}";
     let api_keys = api.clone();
     let api_tab_add = api.clone();
     let api_render_pane = api.clone();

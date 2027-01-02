@@ -2,6 +2,16 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.79]
+### Fixed
+- **Batch Rename modal compile fix (`files_modals.rs`)** — Moved `chip_name`/`chip_n`/`chip_n3`/`chip_date`/`chip_ext`/`pattern_hint` into `FilesBatchRenameModal` and removed unused copies from `files.rs` (`E0425`).
+- **Android Back navigation route sync (`shell.rs`)** — Switched `current_route()` to `use_reactive(&current_route, ...)` (`E0618`).
+- **Office preview unit test (`test_office_preview.py`)** — Accept `rect` or `text` shape classification for PPTX `roundRect` text elements.
+- **Warning cleanup (`media.rs`)** — Removed 3 unused imports left after Slice 4.
+
+### Docs
+- Updated `troubleshoot_assist.md` with CI failure patterns #10–#12.
+
 ## [v0.9.78]
 ### Added
 - **AC3 / EAC3 5.1 stereo downmix parity** — Added `.ac3`/`.eac3` support and `?downmix=1` stereo AAC remux (`-c:v copy -c:a aac -ac 2 -b:a 192k`) across both Python (`backend/services/media.py`, `backend/routers/media.py`) and Rust core (`android/core-rs/src/media.rs`). WebView automatically routes non-native codecs like AC3/EAC3/DTS/TrueHD through the stereo downmix stream with `5.1` channel labels.

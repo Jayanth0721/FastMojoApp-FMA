@@ -49,8 +49,8 @@ pub fn AppShell() -> Element {
     }));
     // Notify Android of route changes so the native back stack can mirror
     // in-app navigation (proper step-by-step back instead of jumping to Home).
-    use_effect(move || {
-        let route_str = match current_route() {
+    use_effect(use_reactive(&current_route, move |route| {
+        let route_str = match route {
             Route::Home {} => "/".to_string(),
             Route::Media {} => "/media".to_string(),
             Route::Files {} => "/files".to_string(),
@@ -75,7 +75,7 @@ pub fn AppShell() -> Element {
                 route_str
             )).await;
         });
-    });
+    }));
     let show_topbar_back = !matches!(current_route, Route::Home {});
     let hide_shell_topbar = matches!(current_route, Route::Trash {} | Route::Files {});
     let fullscreen_content = matches!(current_route, Route::Trash {} | Route::Files {});

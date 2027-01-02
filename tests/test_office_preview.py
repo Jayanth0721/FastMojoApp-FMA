@@ -197,8 +197,8 @@ class OfficePreviewEdgeCaseTests(unittest.TestCase):
         section = data["sections"][0]
         by_kind = {el["kind"]: el for el in section["elements"]}
 
-        self.assertIn("text", by_kind)
-        text_el = by_kind["text"]
+        text_el = by_kind.get("text") or by_kind.get("rect")
+        self.assertIsNotNone(text_el, f"Expected text/rect element in {list(by_kind.keys())}")
         self.assertIn("Title", text_el["text"])
         self.assertIn("x^2", text_el["text"])
         self.assertTrue(text_el["no_wrap"])

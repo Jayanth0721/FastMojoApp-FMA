@@ -4,9 +4,9 @@ use super::media_helpers::*;
 use super::media_player::{extract_local_stream_id, MediaPlayerModal};
 use crate::api::types::{
     LocalFolderItem, LocalMediaFolder,
-    NormalStreamEnableResponse, PartyCreateResponse, TransferCreateResponse, TransferFileEntry,
+    LocalFolderItem, LocalMediaFolder, TransferCreateResponse, TransferFileEntry,
 };
-use crate::api::{use_api_client, ApiClient, MediaListResponse};
+use crate::api::{use_api_client, MediaListResponse};
 use crate::app::{HandoffState, Route, ThemeState, UpdateState};
 use crate::components::blueprint::{BlueprintGraphic, BlueprintKind};
 use crate::components::gesture_prefs::load_gesture_prefs;

@@ -13,6 +13,12 @@ pub(super) fn FilesBatchRenameModal(
     preview_now: Callback<()>,
     apply_batch: Callback<()>,
 ) -> Element {
+    let chip_name = "{name}";
+    let chip_n = "{n}";
+    let chip_n3 = "{n:03}";
+    let chip_date = "{date}";
+    let chip_ext = "{ext}";
+    let pattern_hint = "e.g. IMG_{n:03}_{date}";
     rsx! {
         div {
             class: "modal-backdrop",

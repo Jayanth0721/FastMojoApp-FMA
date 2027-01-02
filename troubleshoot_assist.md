@@ -79,6 +79,21 @@ Quick-reference playbook for agents working in this repo so we catch build failu
 - **Fix:** Use `r##"..."##` whenever a raw string embeds CSS/canvas `#hex` colors.
 - Also: use public `api.convert_download_url(&filename)` instead of private `api.url(...)` (`E0624`).
 
+### 10. Local `let` Constants Left Behind When Extracting RSX Modal Slices (`E0425`)
+- **Seen in:** `v0.9.78` (`run 53249003240`, `src/pages/files_modals.rs`).
+- **Symptom:** `cannot find value 'chip_name' / 'chip_n' / 'chip_n3' / 'chip_date' / 'chip_ext' / 'pattern_hint' in this scope` (plus `unused_variables` warnings in `files.rs`).
+- **Fix:** When extracting an RSX block into a new `#[component]`, check **lowercase** local bindings too (not just `Callback` / `Signal` / uppercase types) and move them into the new component.
+
+### 11. Dioxus `use_route::<Route>()` Is a Value, Not a Signal (`E0618`)
+- **Seen in:** `v0.9.78-back-stack` (`run 53250088591`, `src/components/shell.rs:53`).
+- **Symptom:** `error[E0618]: expected function, found 'Route'` on `current_route()`.
+- **Fix:** Use `use_effect(use_reactive(&current_route, move |route| { ... }))` instead of calling `current_route()`.
+
+### 12. Office Preview Shape Classifier Tests (`'text'` vs `'rect'`)
+- **Seen in:** `v0.9.77-office-arrows` (`run 53248710529`, `tests/test_office_preview.py:200`).
+- **Symptom:** `AssertionError: 'text' not found in {'rect': ...}` after adding PPTX arrow/shape classification.
+- **Fix:** When a PPTX `roundRect` / geometric shape carries text runs, assert against `by_kind.get("text") or by_kind.get("rect")` (or update the test to match the intentional shape `kind`).
+
 ---
 
 ## Pre-Push Checklist (Every Bump)
