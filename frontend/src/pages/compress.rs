@@ -442,6 +442,51 @@ pub fn Compress() -> Element {
         });
     };
 
+    let handoff = use_context::<crate::app::HandoffState>();
+
+    let api_for_handoff = api.clone();
+
+    // Load pre-selected files from handoff (Compress shortcut from media/files multi-select)
+    use_effect(move || {
+        let mut handoff_c = handoff.clone();
+        let api_c = api_for_handoff.clone();
+        spawn(async move {
+            let paths = handoff_c.pending.read().compress_paths.clone();
+            if let Some(paths) = paths {
+                if !paths.is_empty() {
+                    let mut queue = Vec::new();
+                    for path in paths {
+                        let name = path
+                            .rsplit(|c| c == '/' || c == '\\')
+                            .next()
+                            .unwrap_or(&path)
+                            .to_string();
+                        let mime = guess_image_mime(&name).to_string();
+                        match api_c.fs_fetch_bytes(&path).await {
+                            Ok(bytes) => {
+                                let size = bytes.len() as u64;
+                                let b64 = base64_encode(&bytes);
+                                let src_mime = mime.clone();
+                                let data_url = format!("data:{src_mime};base64,{b64}");
+                                queue.push((name, src_mime, size, data_url));
+                            }
+                            Err(e) => {
+                                let _ = e;
+                            }
+                        }
+                    }
+                    if !queue.is_empty() {
+                        img_queue.set(queue.clone());
+                        if let Some((name, mime, size, data_url)) = queue.first().cloned() {
+                            img_source.set(Some((name, mime, size, data_url)));
+                        }
+                    }
+                }
+                handoff_c.pending.set(crate::app::PendingHandoff::default());
+            }
+        });
+    });
+
     let batch_items = use_memo(move || {
         if img_batch_results.read().is_empty() {
             Vec::<(ImageResult, String, String, bool)>::new()

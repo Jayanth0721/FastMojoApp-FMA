@@ -62,6 +62,7 @@ pub enum IconKind {
     Speedometer,
     Server,
     Cloud,
+    Compress,
     Shuffle,
     Playlist,
     Grip,
@@ -372,6 +373,11 @@ pub fn Icon(
                 },
                 IconKind::Cloud => rsx! {
                     path { d: "M6.5 19a4.5 4.5 0 0 1-.82-8.92A7 7 0 0 1 19.36 12 4.5 4.5 0 0 1 17.5 20H6.5Z" }
+                },
+                IconKind::Compress => rsx! {
+                    path { d: "M7 7L17 17m0 0L7 17M17 7L7 17M7 7L17 7" }
+                    path { d: "M10 7h4m0 0v4m0-4L6 11" }
+                    path { d: "M14 17h-4m0 0v-4m0 4l4-4" }
                 },
                 IconKind::Shuffle => rsx! {
                     path { d: "M16 3h5v5m0 8v5h-5M4 20l5.5-5.5m5-5L21 3M4 4l17 17" }

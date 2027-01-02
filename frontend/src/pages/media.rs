@@ -3384,6 +3384,39 @@ pub fn Media() -> Element {
                                                         button {
                                                             class: "media-sel-more-item",
                                                             r#type: "button",
+                                                            onclick: move |_| {
+                                                                lf_sel_more_open.set(false);
+                                                                let mut handoff_c = handoff.clone();
+                                                                let sel_ids = lf_selected.read().clone();
+                                                                let img_paths: Vec<String> = lf_all_files
+                                                                    .read()
+                                                                    .iter()
+                                                                    .chain(local_folder_items.read().iter())
+                                                                    .filter(|it| sel_ids.contains(&it.id))
+                                                                    .filter(|it| {
+                                                                        let ext = it.name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+                                                                        matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp" | "heic" | "heif")
+                                                                    })
+                                                                    .filter_map(|it| it.path.clone())
+                                                                    .filter(|p| !p.trim().is_empty())
+                                                                    .collect();
+                                                                if img_paths.is_empty() {
+                                                                    toast.error("Select at least one image (JPG, PNG, WebP, HEIC) to compress.");
+                                                                    return;
+                                                                }
+                                                                handoff_c.pending.set(crate::app::PendingHandoff {
+                                                                    compress_paths: Some(img_paths.clone()),
+                                                                    ..Default::default()
+                                                                });
+                                                                toast.info(format!("Compressing {} image(s)…", img_paths.len()));
+                                                                nav_lf.push(Route::Compress {});
+                                                            },
+                                                            Icon { kind: IconKind::Compress, size: 16 }
+                                                            span { "Compress" }
+                                                        }
+                                                        button {
+                                                            class: "media-sel-more-item",
+                                                            r#type: "button",
                                                             onclick: {
                                                                 let api_priv = api.clone();
                                                                 move |_| {

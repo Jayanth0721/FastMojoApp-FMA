@@ -2874,6 +2874,40 @@ pub fn Files() -> Element {
                                         },
                                         span { "Quick Share" }
                                     }
+                                    button {
+                                        class: "lf-popover-item",
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            mobile_sel_more_open.set(false);
+                                            let sel_panes = state.read();
+                                            let t_idx = sel_panes.active_tab;
+                                            let Some(tab) = sel_panes.tabs.get(t_idx) else {
+                                                toast.error("No active tab.");
+                                                return;
+                                            };
+                                            let p_idx = tab.active_pane;
+                                            let Some(pane) = tab.panes.get(p_idx) else {
+                                                toast.error("No active pane.");
+                                                return;
+                                            };
+                                            let sel_paths: Vec<String> = pane.selected
+                                                .iter()
+                                                .cloned()
+                                                .filter(|p| !p.trim().is_empty())
+                                                .collect();
+                                            if sel_paths.is_empty() {
+                                                toast.error("Select at least one file to compress.");
+                                                return;
+                                            }
+                                            handoff.pending.set(crate::app::PendingHandoff {
+                                                compress_paths: Some(sel_paths.clone()),
+                                                ..Default::default()
+                                            });
+                                            toast.info(format!("Compressing {} file(s)…", sel_paths.len()));
+                                            nav_back_home.push(crate::app::Route::Compress {});
+                                        },
+                                        span { "Compress" }
+                                    }
                                     if has_clipboard {
                                         div { class: "lf-popover-divider" }
                                         button {

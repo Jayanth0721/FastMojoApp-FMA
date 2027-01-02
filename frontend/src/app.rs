@@ -68,6 +68,7 @@ pub struct PendingHandoff {
     pub vault_note_title: Option<String>,
     pub vault_note_body: Option<String>,
     pub vault_open_path: Option<String>,
+    pub compress_paths: Option<Vec<String>>,
 }
 
 #[derive(Clone, Default, PartialEq)]
