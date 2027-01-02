@@ -204,7 +204,14 @@ Lead with the 3 daily jobs FastMojoApp replaces:
 ---
 
 ### Cleanup Items (from `v0.9.71` check)
-- [ ] **Verify full `.opus` audio support** — already listed in `fs_manager.rs` & `fs_manager.py`; verify Android **MediaStore** audio query (`LocalMediaBridge.kt`), `ExoPlayer` playback, and File Manager / Audio section display (e.g. WhatsApp `.opus` voice notes).
+- [x] **Verify full `.opus` audio support** — verified end-to-end across the stack (no code changes needed; all parity already in place):
+  - Rust `fs_manager.rs` (`AUDIO_EXTENSIONS` includes `opus`) + `fs_manager.py` (`_AUDIO_EXTS` includes `.opus`) — already listed.
+  - Android `LocalMediaBridge.kt` queries `MediaStore.Audio.Media.EXTERNAL_CONTENT_URI` (line 133) → `.opus` indexed audio surfaces in File Manager / Audio section.
+  - Android `StreamingService.kt` uses `ExoPlayer` with `C.AUDIO_CONTENT_TYPE_MUSIC` (line 536) → native MediaCodec Opus decode (platform-supported since API 21).
+  - Frontend `media_player.rs`: `is_audio` (line 62) + `is_web_playable_audio_codec` includes `OPUS` (line 39) → plays natively, no downmix needed.
+  - Frontend `media.rs` (lines 280/877/1422), `home.rs` (lines 36-43/59/1321), `converted.rs` (lines 29/412), `trash.rs` (line 84) — all route `.opus` to audio.
+  - `convert.rs`: `.opus` is a conversion target (lines 238-245) & downmix source (line 280); `convert_docs_media.rs` selects `libopus` encoder (lines 1676-1697); `media.py` registers `audio/opus` MIME (line 38); `converter.py` muxes `-c:a libopus` (line 507).
+  - Caveat: WhatsApp `.opus` voice notes sit in app-private dirs NOT visible to MediaStore without All Files Access — Android OS limitation, not a code gap.
 - [x] **Glass theme `.topbar` scrolled overlap** — add stronger frosted background on `.topbar` in Glass theme so scrolled content stops bleeding behind `< Search anything...`. Done in `frontend/assets/styles/03-studio.css`: `[data-theme="glass"] .topbar` now uses `rgba(4, 52, 98, 0.62)` background, `blur(32px) saturate(190%)` backdrop-filter, and a `rgba(255,255,255,0.55)` bottom border so scrolled content no longer bleeds through the sticky topbar search bar.
 - [x] **Clean `rustc` unused import/variable warnings** from modular split (`media.rs`, `media_player.rs`, `files.rs`) — done via `v0.9.72-nextsteps-complete` / `v0.9.73-nextsteps-complete` tags; `cargo check` clean for all four files (performance.rs line 421 `_snap_opt` rename included).
 
