@@ -1,7 +1,7 @@
 //! PDF content-stream redaction engine, zlib/stream decompression, and matrix helpers
 //! shared by pdf_edit.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
 
 use flate2::read::ZlibDecoder;

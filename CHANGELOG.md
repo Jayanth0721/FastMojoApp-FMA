@@ -2,6 +2,17 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.100]
+### Fixed
+- **Android `core-rs` build (`pdf_edit_redact.rs`)** — Added missing `BTreeMap` import (`use std::collections::{BTreeMap, HashSet};`), fixing `E0425` at line `211`.
+
+### Changed
+- **Production `.unwrap()` cleanup (`4 → 0`)** — Eliminated all remaining non-test `.unwrap()` calls across `android/core-rs/src/` (`fs_jobs.rs`, `convert_data.rs`, `convert_extract.rs`).
+- **Static JS extraction & CI syntax guard** — Moved 647-line inline Web Audio/gesture/fullscreen JS out of `media_player.rs` into `frontend/assets/player_engine.js` (`-651` lines) and added `node --check frontend/assets/*.js` in `sanity-checks.yml`.
+- **Monolith split Slice 21 (`not_found.rs`)** — Moved WASM physics simulation out of `not_found.rs` (`2,735 → 293` lines, `-89%`) into `not_found_sim.rs`.
+- **Release tooling & CI efficiency** — Added `scripts/bump_version.py` (single-command 9-file + `versionCode` bumper) and `concurrency: cancel-in-progress: true` on `build-android.yml` & `sanity-checks.yml`.
+- **Docs (`troubleshoot_assist.md`)** — Expanded Pattern #17 (`v0.9.97`–`v0.9.99` extraction pitfalls) and documented `0.9.100+` patch numbering.
+
 ## [v0.9.99]
 ### Fixed
 - **Android `core-rs` build (`convert_data.rs`)** — Restored `use std::sync::atomic::Ordering;` (fixes `E0433` on `BATCH_ZIP_SEQ.fetch_add`).

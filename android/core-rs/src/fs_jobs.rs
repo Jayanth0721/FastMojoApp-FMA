@@ -1618,8 +1618,7 @@ pub fn batch_rename_sync(p: BatchRenameParams<'_>) -> Result<Value, (StatusCode,
     if p.dry_run {
         return Ok(base);
     }
-    if error_count > 0 {
-        let first = items.iter().find(|it| it.error.is_some()).unwrap();
+    if let Some(first) = items.iter().find(|it| it.error.is_some()) {
         let err = first.error.clone().unwrap_or_default();
         let status = if err.contains("exists") || err.contains("Duplicate") {
             StatusCode::CONFLICT

@@ -6,11 +6,24 @@ on:
   pull_request:
     branches: ["main"]
 
+concurrency:
+  group: sanity-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   sanity:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: JS syntax check (frontend/assets/*.js)
+        run: |
+          for f in frontend/assets/*.js; do
+            echo "Checking $f"
+            node --check "$f"
+          done
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"

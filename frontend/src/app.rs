@@ -24,6 +24,7 @@ const CSS_FILES: Asset = asset!("/assets/styles/04-files.css");
 const CSS_OVERRIDES: Asset = asset!("/assets/styles/05-overrides.css");
 const ANIME_JS: Asset = asset!("/assets/anime.min.js");
 const MOTION_JS: Asset = asset!("/assets/motion.js");
+const PLAYER_ENGINE_JS: Asset = asset!("/assets/player_engine.js");
 const PDFJS_JS: Asset = asset!("/assets/pdfjs/pdf.min.js");
 const PDFJS_WORKER_JS: Asset = asset!("/assets/pdfjs/pdf.worker.min.js");
 const PDF_VIEWER_JS: Asset = asset!("/assets/pdf_viewer.js");
@@ -509,6 +510,7 @@ pub fn App() -> Element {
         script { "{pdf_worker_boot_js}" }
         document::Script { src: ANIME_JS }
         document::Script { src: MOTION_JS }
+        document::Script { src: PLAYER_ENGINE_JS }
         document::Script { src: PDFJS_JS }
         document::Script { src: PDF_VIEWER_JS }
         ErrorBoundary {

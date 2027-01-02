@@ -383,7 +383,9 @@ pub(crate) fn strip_html_blocks(raw: &str) -> String {
                 continue;
             }
         }
-        let ch = raw[i..].chars().next().unwrap();
+        let Some(ch) = raw[i..].chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }

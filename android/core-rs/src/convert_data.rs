@@ -733,7 +733,9 @@ impl XmlNode {
         let mut res = self.attrs;
         for (tag, mut vals) in grouped {
             if vals.len() == 1 {
-                res.insert(tag, vals.pop().unwrap());
+                if let Some(v) = vals.pop() {
+                    res.insert(tag, v);
+                }
             } else {
                 res.insert(tag, Value::Array(vals));
             }
@@ -1260,7 +1262,9 @@ fn replace_br_ascii_ci(input: &str) -> String {
                 }
             }
         }
-        let ch = input[i..].chars().next().unwrap();
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }
