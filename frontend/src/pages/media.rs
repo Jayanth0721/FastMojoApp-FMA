@@ -277,7 +277,7 @@ pub fn Media() -> Element {
             }
             let ext = item.name.rsplit('.').next().unwrap_or("").to_lowercase();
             let is_audio =
-                ["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac", "wma"].contains(&ext.as_str());
+                ["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac", "wma", "opus"].contains(&ext.as_str());
             if !is_audio {
                 return;
             }
@@ -874,7 +874,7 @@ pub fn Media() -> Element {
                                             else if (f.type.startsWith("image/")) cat = "image";
                                             else {
                                                 let ext = f.name.split('.').pop().toLowerCase();
-                                                if (["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac"].includes(ext)) cat = "audio";
+                                                if (["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac", "opus"].includes(ext)) cat = "audio";
                                                 else if (["jpg", "jpeg", "png", "gif", "webp", "bmp", "svg"].includes(ext)) cat = "image";
                                             }
                                             let mod_sec = f.lastModified ? (f.lastModified / 1000.0) : "";
@@ -1419,7 +1419,7 @@ pub fn Media() -> Element {
             // Built-in VLC / MX Theatre Player Modal (video & image; audio routes to MusicPlayerOverlay)
             if let Some(item) = active_player_item.read().clone().filter(|i| {
                 let ext = i.name.rsplit('.').next().unwrap_or("").to_lowercase();
-                !["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac", "wma"]
+                !["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac", "wma", "opus"]
                     .contains(&ext.as_str())
             }) {
                 MediaPlayerModal {

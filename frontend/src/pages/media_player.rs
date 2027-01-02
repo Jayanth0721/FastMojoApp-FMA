@@ -59,7 +59,7 @@ pub(super) fn MediaPlayerModal(
     let is_video =
         ["mp4", "avi", "mkv", "mov", "webm", "flv", "wmv", "m4v"].contains(&ext.as_str());
     let is_audio =
-        ["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac", "wma"].contains(&ext.as_str());
+        ["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac", "wma", "opus"].contains(&ext.as_str());
     let is_image =
         ["jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "tiff"].contains(&ext.as_str());
 

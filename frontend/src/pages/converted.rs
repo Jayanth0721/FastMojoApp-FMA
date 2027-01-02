@@ -26,7 +26,7 @@ fn file_icon_kind(name: &str) -> IconKind {
     match ext.as_str() {
         "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "ico" | "avif" | "heic" => IconKind::Image,
         "mp4" | "mkv" | "webm" | "mov" | "avi" | "m4v" => IconKind::Video,
-        "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" => IconKind::Music,
+        "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "opus" => IconKind::Music,
         "zip" | "tar" | "gz" | "bz2" | "xz" | "7z" | "rar" => IconKind::Archive,
         _ => IconKind::File,
     }
@@ -409,7 +409,7 @@ pub fn Converted() -> Element {
                     let ext = pv_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
                     let is_img = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "ico" | "avif" | "heic");
                     let is_vid = matches!(ext.as_str(), "mp4" | "webm" | "mkv" | "mov" | "avi" | "m4v");
-                    let is_aud = matches!(ext.as_str(), "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac");
+                    let is_aud = matches!(ext.as_str(), "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "opus");
                     let is_pdf = ext == "pdf";
                     let pv_sz = fmt_bytes(pv_size);
                     rsx! {

@@ -33,13 +33,14 @@ fn get_available_targets(filename: &str) -> Vec<&'static str> {
         "csv" => vec!["xlsx", "json", "html"],
         "json" => vec!["csv", "txt"],
         "mp4" | "mkv" | "mov" | "avi" | "webm" => vec!["mp3", "wav", "aac", "flac", "ogg", "m4a", "mp4a", "gif", "mp4"],
-        "mp3" => vec!["wav", "aac", "flac", "ogg", "m4a", "mp4a"],
-        "wav" => vec!["mp3", "aac", "flac", "ogg", "m4a", "mp4a"],
-        "aac" => vec!["mp3", "wav", "flac", "ogg", "m4a", "mp4a"],
-        "flac" => vec!["mp3", "wav", "aac", "ogg", "m4a", "mp4a"],
-        "ogg" => vec!["mp3", "wav", "aac", "flac", "m4a", "mp4a"],
-        "m4a" => vec!["mp3", "wav", "aac", "flac", "ogg", "mp4a"],
-        "mp4a" => vec!["mp3", "wav", "aac", "flac", "ogg", "m4a"],
+        "mp3" => vec!["wav", "aac", "flac", "ogg", "m4a", "mp4a", "opus"],
+        "wav" => vec!["mp3", "aac", "flac", "ogg", "m4a", "mp4a", "opus"],
+        "aac" => vec!["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "opus"],
+        "flac" => vec!["mp3", "wav", "aac", "ogg", "m4a", "mp4a", "opus"],
+        "ogg" => vec!["mp3", "wav", "aac", "flac", "m4a", "mp4a", "opus"],
+        "m4a" => vec!["mp3", "wav", "aac", "flac", "ogg", "mp4a", "opus"],
+        "mp4a" => vec!["mp3", "wav", "aac", "flac", "ogg", "m4a", "opus"],
+        "opus" => vec!["mp3", "wav", "aac", "flac", "ogg", "m4a", "mp4a"],
         _ => vec![],
     }
 }
@@ -55,7 +56,7 @@ fn get_default_target(filename: &str) -> Option<&'static str> {
         "json" => Some("csv"),
         "mp4" | "mkv" | "mov" | "avi" | "webm" => Some("mp3"),
         "mp3" => Some("wav"),
-        "wav" | "aac" | "flac" | "ogg" | "m4a" | "mp4a" => Some("mp3"),
+        "wav" | "aac" | "flac" | "ogg" | "m4a" | "mp4a" | "opus" => Some("mp3"),
         _ => None,
     }
 }
@@ -1317,7 +1318,7 @@ pub fn Home() -> Element {
                     let ext = pv_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
                     let is_img = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "ico" | "avif" | "heic");
                     let is_vid = matches!(ext.as_str(), "mp4" | "webm" | "mkv" | "mov" | "avi" | "m4v");
-                    let is_aud = matches!(ext.as_str(), "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac");
+                    let is_aud = matches!(ext.as_str(), "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "opus");
                     let is_pdf = ext == "pdf";
                     let pv_sz = format_bytes(pv_size);
                     rsx! {

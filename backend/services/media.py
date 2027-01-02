@@ -35,6 +35,7 @@ mimetypes.add_type("audio/mp4", ".m4a")
 mimetypes.add_type("audio/mp4", ".mp4a")
 mimetypes.add_type("audio/ac3", ".ac3")
 mimetypes.add_type("audio/eac3", ".eac3")
+mimetypes.add_type("audio/opus", ".opus")
 mimetypes.add_type("image/webp", ".webp")
 
 
