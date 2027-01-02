@@ -2337,7 +2337,7 @@ pub fn Media() -> Element {
                                                 lf_sort_submenu_open.set(false);
                                                 lf_more_menu_open.set(!lf_more_menu_open());
                                             },
-                                            Icon { kind: IconKind::MoreVertical, size: 18 }
+                                            Icon { kind: IconKind::MoreVertical, size: 19 }
                                         }
 
                                         if lf_view_menu_open() {
@@ -4069,7 +4069,7 @@ pub fn Media() -> Element {
                                                             r#type: "button",
                                                             aria_label: "Details",
                                                             onclick: move |_| gallery_info_open.set(!gallery_info_open()),
-                                                            Icon { kind: IconKind::MoreVertical, size: 20 }
+                                                            Icon { kind: IconKind::MoreVertical, size: 19 }
                                                         }
                                                     }
 

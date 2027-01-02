@@ -2,6 +2,10 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.76]
+### Changed
+- **Unified top bar & `⋮` overflow menus** — Standardized header height (`54px`), padding, `38×38px` circular action buttons, `19px` `⋮` icon weight, and frosted popover menus (with Glass theme contrast) across Photos, Videos, Audio, Documents, Trash, Photo Viewer, and PDF Workbench.
+
 ## [v0.9.75]
 ### Changed
 - **Auto-load gallery on scroll (initial 300)** — Replaced manual 200-item `Show more` tapping in **Photos**, **Videos**, and **Audio** with automatic `IntersectionObserver` + `MutationObserver` pagination (`rootMargin: 600px`). First paint renders 300 items cleanly and appends `+300` seamlessly as you scroll.
