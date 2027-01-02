@@ -457,11 +457,17 @@ pub fn Converted() -> Element {
                                             audio { src: "{pv_url}", controls: true, autoplay: true, style: "width:min(360px,92%);" }
                                         }
                                     } else if is_pdf {
-                                        div { class: "fs-quicklook-media is-full-photo", style: "width:100%;height:100%;padding:0;",
-                                            iframe {
-                                                src: "{pv_url}",
-                                                title: "{pv_name}",
-                                                style: "width:100%;height:100%;border:none;background:#fff;",
+                                        {
+                                            let sep = if pv_url.contains('?') { "&" } else { "?" };
+                                            let pv_inline_url = format!("{pv_url}{sep}inline=1");
+                                            rsx! {
+                                                div { class: "fs-quicklook-media is-full-photo", style: "width:100%;height:100%;padding:0;",
+                                                    iframe {
+                                                        src: "{pv_inline_url}",
+                                                        title: "{pv_name}",
+                                                        style: "width:100%;height:100%;border:none;background:#fff;",
+                                                    }
+                                                }
                                             }
                                         }
                                     } else {

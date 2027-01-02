@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use axum::body::Body;
-use axum::extract::{Multipart, Path as AxumPath, State};
+use axum::extract::{Multipart, Path as AxumPath, Query, State};
+use serde::Deserialize;
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -2400,10 +2401,17 @@ pub async fn download_batch_zip(State(state): State<AppState>) -> Response {
         .into_response()
 }
 
-/// `GET /api/convert/download/{filename}` — downloads a converted file (falling back to `uploads/`).
+#[derive(Debug, Default, Deserialize)]
+pub struct DownloadQuery {
+    #[serde(default)]
+    pub inline: Option<u8>,
+}
+
+/// `GET /api/convert/download/{filename}` — downloads (or previews inline when `?inline=1`) a converted file.
 pub async fn download_converted(
     State(state): State<AppState>,
     AxumPath(filename): AxumPath<String>,
+    Query(query): Query<DownloadQuery>,
 ) -> Response {
     let clean_name = match validate_clean_filename(&filename) {
         Ok(n) => n,
@@ -2451,13 +2459,42 @@ pub async fn download_converted(
     };
     let size = file.metadata().await.map(|m| m.len()).unwrap_or(0);
     let safe_disp = sanitize_content_disposition_name(&clean_name);
+    let is_inline = query.inline.unwrap_or(0) != 0;
+    let content_type = if is_inline {
+        match clean_name
+            .rsplit('.')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "pdf" => "application/pdf",
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            "svg" => "image/svg+xml",
+            "mp4" => "video/mp4",
+            "webm" => "video/webm",
+            "mp3" => "audio/mpeg",
+            "wav" => "audio/wav",
+            "ogg" => "audio/ogg",
+            "opus" => "audio/opus",
+            "txt" => "text/plain; charset=utf-8",
+            "html" => "text/html; charset=utf-8",
+            _ => "application/octet-stream",
+        }
+    } else {
+        "application/octet-stream"
+    };
+    let disp_kind = if is_inline { "inline" } else { "attachment" };
     let stream = ReaderStream::with_capacity(file, 65_536);
     (
         [
-            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (header::CONTENT_TYPE, content_type.to_string()),
             (
                 header::CONTENT_DISPOSITION,
-                format!("attachment; filename=\"{safe_disp}\""),
+                format!("{disp_kind}; filename=\"{safe_disp}\""),
             ),
             (header::CONTENT_LENGTH, size.to_string()),
         ],

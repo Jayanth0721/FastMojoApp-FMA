@@ -70,8 +70,8 @@ def download_batch_zip():
 
 
 @router.get("/api/convert/download/{filename}")
-def download_converted(filename: str):
-    return get_converted_file_response(filename)
+def download_converted(filename: str, inline: int = 0):
+    return get_converted_file_response(filename, inline=bool(inline))
 
 
 @router.delete("/api/convert/delete/{filename}")

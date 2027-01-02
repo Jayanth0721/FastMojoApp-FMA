@@ -135,6 +135,7 @@ pub fn Media() -> Element {
     let mut photos_tab = use_signal(|| "photos"); // "photos" | "albums"
     let mut photos_album_filter = use_signal(|| Option::<String>::None);
     let mut lf_opened_from_home = use_signal(|| false);
+    let mut lf_reopen_after_player = use_signal(|| false);
     let nav_lf = use_navigator();
     let mut gallery_viewer_items = use_signal(Vec::<LocalFolderItem>::new);
     let mut gallery_viewer_index = use_signal(|| None::<usize>);
@@ -507,7 +508,14 @@ pub fn Media() -> Element {
                             let folder_ids: Vec<String> = res
                                 .folders
                                 .iter()
-                                .filter(|f| f.kind.to_lowercase() == norm)
+                                .filter(|f| {
+                                    let k = f.kind.to_lowercase();
+                                    if norm == "gallery" {
+                                        k == "image" || k == "video"
+                                    } else {
+                                        k == norm
+                                    }
+                                })
                                 .map(|f| f.id.clone())
                                 .collect();
                             local_folders.set(res.folders);
@@ -1659,6 +1667,10 @@ pub fn Media() -> Element {
                     },
                     on_close: move |_| {
                         active_player_item.set(None);
+                        if lf_reopen_after_player() {
+                            lf_reopen_after_player.set(false);
+                            local_browser_open.set(true);
+                        }
                         spawn(async move {
                             let _ = document::eval("if (window.FastMojoNative && typeof window.FastMojoNative.postMessage === 'function') { window.FastMojoNative.postMessage(JSON.stringify({ type: 'set_orientation', mode: 'portrait' })); }").await;
                         });
@@ -3053,6 +3065,7 @@ pub fn Media() -> Element {
                                                                                             path: item_path_g.clone(),
                                                                                         }));
                                                                                         if !is_aud {
+                                                                                            lf_reopen_after_player.set(true);
                                                                                             local_browser_open.set(false);
                                                                                         }
                                                                                     },
@@ -3210,6 +3223,7 @@ pub fn Media() -> Element {
                                                                                 path: item_path_l.clone(),
                                                                             }));
                                                                             if !is_aud {
+                                                                                lf_reopen_after_player.set(true);
                                                                                 local_browser_open.set(false);
                                                                             }
                                                                         },
@@ -4153,6 +4167,7 @@ pub fn Media() -> Element {
                                                                             path: cur_open_player.path.clone(),
                                                                         }));
                                                                         gallery_viewer_index.set(None);
+                                                                        lf_reopen_after_player.set(true);
                                                                         local_browser_open.set(false);
                                                                     } else {
                                                                         photo_editor_target.set(Some((s_url, cur_open_player.name.clone())));

@@ -1535,8 +1535,8 @@ def list_converted_files() -> list[dict[str, Any]]:
     ]
 
 
-def get_converted_file_response(filename: str) -> FileResponse:
-    """Return a download response for a converted document."""
+def get_converted_file_response(filename: str, inline: bool = False) -> FileResponse:
+    """Return a download or inline preview response for a converted document."""
     clean_name = safe_filename(filename)
     file_path = safe_resolve(CONVERT_DIR, clean_name)
     if not file_path.exists():
@@ -1545,6 +1545,30 @@ def get_converted_file_response(filename: str) -> FileResponse:
             file_path = legacy_path
         else:
             raise HTTPException(status_code=404, detail="Converted file not found")
+    if inline:
+        ext = file_path.suffix.lower()
+        mime_map = {
+            ".pdf": "application/pdf",
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+            ".gif": "image/gif",
+            ".svg": "image/svg+xml",
+            ".mp4": "video/mp4",
+            ".webm": "video/webm",
+            ".mp3": "audio/mpeg",
+            ".wav": "audio/wav",
+            ".ogg": "audio/ogg",
+            ".opus": "audio/opus",
+            ".txt": "text/plain; charset=utf-8",
+            ".html": "text/html; charset=utf-8",
+        }
+        return FileResponse(
+            file_path,
+            media_type=mime_map.get(ext, "application/octet-stream"),
+            content_disposition_type="inline",
+        )
     return FileResponse(file_path, filename=clean_name, media_type="application/octet-stream")
 
 
