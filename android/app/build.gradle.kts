@@ -32,8 +32,8 @@ android {
         applicationId = "com.fastmojo.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 32549
-        versionName = "0.9.96"
+        versionCode = 32550
+        versionName = "0.9.97"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

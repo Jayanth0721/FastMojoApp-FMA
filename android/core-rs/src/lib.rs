@@ -10,7 +10,9 @@ pub mod desktop_platform;
 pub mod fs_archives;
 pub mod fs_index;
 pub mod fs_jobs;
+pub(crate) mod fs_jobs_util;
 pub mod fs_manager;
+pub(crate) mod fs_manager_types;
 pub mod fs_office;
 pub(crate) mod fs_office_types;
 pub mod media;
@@ -23,6 +25,7 @@ pub mod server;
 pub mod system;
 pub mod transfer;
 pub mod vault;
+pub(crate) mod vault_types;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;

@@ -2,6 +2,14 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.97]
+### Changed
+- **Monolith split Slices 12–15 (refactor, zero behavior change)** — Extracted **646 lines** of constants, types, validators, and pure helpers into focused modules:
+  - `fs_manager.rs` → `fs_manager_types.rs` (limits, extension lists, validators, `FsEntry`, `entry_kind`, `mime_for`)
+  - `vault.rs` → `vault_types.rs` (limits, structs, built-in templates, path validators, UTC date helpers)
+  - `fs_jobs.rs` → `fs_jobs_util.rs` (constants, monotonic ID, UTC stamp/ISO date, JSON helpers)
+  - `pdf_studio.py` → `pdf_studio_helpers.py` (limits, PDF/OCR/image helpers; `test_pdf_studio.py` 9/9 green)
+
 ## [v0.9.96]
 ### Changed
 - **Monolith split Slices 6–11 (refactor, zero behavior change)** — Extracted **1,521 lines** of pure models, constants, and low-level helpers into focused modules:
