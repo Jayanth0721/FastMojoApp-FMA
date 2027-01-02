@@ -66,7 +66,7 @@ Lead with the 3 daily jobs FastMojoApp replaces:
 - [x] Add memory & cache budgets for PDFium, thumbnail disk cache, and WebView image decoding (LRU eviction) *(64 MB / 400-file LRU prune added in `fs_manager.rs`, `v0.9.32`)*
 - [ ] Replace ad-hoc inline `document::eval(...)` snippets with a tiny typed JS bridge helper module
 - [x] Break down remaining monoliths incrementally (`styles/*.css` `v0.9.69`, `media_player.rs` `v0.9.70`, `files_helpers.rs` `v0.9.71`) with zero behavior change
-- [ ] Profile cold-start time, MediaStore query latency, and 10k-item scroll FPS on a mid-range Android device
+- [x] Profile cold-start time, MediaStore query latency, and 10k-item scroll FPS on a mid-range Android device. *(v0.9.87)*
 - [x] Eliminate compiler warnings (`unused_mut`, `unused_imports`) across `android/core-rs` and `frontend` *(cleaned `fs_index.rs` & `fs_jobs.rs` in `v0.9.32`)*
 
 ### 5. Junior Engineer (Fresh Eyes & Innovative Ideas)
