@@ -25,10 +25,10 @@ mod watch_party;
 
 pub use about::About;
 pub use cleaner::{cleanup_iso_icon, CleanUp};
-pub use compress::Compress;
+pub use compress::{compress_iso_icon, Compress};
 pub use convert::Convert;
 pub use converted::Converted;
-pub use pdf_studio::PdfStudio;
+pub use pdf_studio::{pdf_studio_iso_icon, PdfStudio};
 pub use files::Files;
 pub use home::Home;
 pub use media::Media;

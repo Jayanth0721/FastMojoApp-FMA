@@ -2,6 +2,11 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.93]
+### Added
+- **Sidebar isometric icons (`Compress` & `PDF Studio`)** — Replaced generic icons with the blueprint isometric vice-press icon (`Compress`) and a custom stacked-document + blue-strap + 3-folder isometric icon (`PDF Studio` / Workbench).
+- **Universal document fast-scroll thumb (`1/21` + `↕`)** — Added a floating draggable right-edge page indicator & scrubber across PDF Studio, Quick Look, and Office/document viewers (`app.rs`, `05-overrides.css`).
+
 ## [v0.9.92]
 ### Fixed
 - **Genuine decoded video FPS counter (`media_player.rs`)** — Upgraded live FPS measurement from screen refresh `requestAnimationFrame` to real decoded video frames (`requestVideoFrameCallback`, fallback `getVideoPlaybackQuality().totalVideoFrames`) with 1-decimal readout (`24.0 FPS`, `23.9 FPS`, `59.9 FPS`).

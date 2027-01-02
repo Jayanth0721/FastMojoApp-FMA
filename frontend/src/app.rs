@@ -378,6 +378,118 @@ pub fn App() -> Element {
         });
     });
 
+    /* Universal floating page-number fast-scroll thumb for all document viewers */
+    use_effect(move || {
+        spawn(async move {
+            let _ = document::eval(
+                r##"
+                (function() {
+                    if (window.__fmaDocScrubberInstalled) return;
+                    window.__fmaDocScrubberInstalled = true;
+                    const SELECTOR = '.acrobat-canvas, .pdfcraft-canvas, .fs-quicklook-body, .gdoc-body, .office-preview-body';
+                    let activeEl = null;
+                    let dragging = false;
+
+                    const wrap = document.createElement('div');
+                    wrap.className = 'fma-doc-scrubber';
+                    wrap.style.display = 'none';
+                    const badge = document.createElement('span');
+                    badge.className = 'fma-doc-scrub-badge';
+                    badge.textContent = '1/1';
+                    const thumb = document.createElement('button');
+                    thumb.type = 'button';
+                    thumb.className = 'fma-doc-scrub-thumb';
+                    thumb.setAttribute('aria-label', 'Scroll document pages');
+                    thumb.innerHTML = '&#x2195;';
+                    wrap.appendChild(badge);
+                    wrap.appendChild(thumb);
+                    document.body.appendChild(wrap);
+
+                    function pickActiveContainer() {
+                        const els = document.querySelectorAll(SELECTOR);
+                        let best = null;
+                        for (let i = 0; i < els.length; i++) {
+                            const el = els[i];
+                            const r = el.getBoundingClientRect();
+                            if (r.width > 120 && r.height > 120 && el.scrollHeight > el.clientHeight + 80) {
+                                best = el;
+                            }
+                        }
+                        return best;
+                    }
+
+                    function update() {
+                        const el = pickActiveContainer();
+                        if (!el) {
+                            wrap.style.display = 'none';
+                            activeEl = null;
+                            return;
+                        }
+                        activeEl = el;
+                        const rect = el.getBoundingClientRect();
+                        const maxScroll = Math.max(1, el.scrollHeight - el.clientHeight);
+                        const ratio = Math.max(0, Math.min(1, el.scrollTop / maxScroll));
+                        const topPad = rect.top + 16;
+                        const trackH = Math.max(40, rect.height - 76);
+                        wrap.style.display = 'flex';
+                        wrap.style.top = (topPad + ratio * trackH) + 'px';
+                        wrap.style.right = Math.max(6, window.innerWidth - rect.right + 6) + 'px';
+
+                        const pageSheets = el.querySelectorAll('.acrobat-page-sheet, .office-slide-card, .gdoc-page');
+                        let total = pageSheets.length;
+                        let cur = 1;
+                        if (total > 1) {
+                            const midY = rect.top + rect.height * 0.35;
+                            for (let k = 0; k < pageSheets.length; k++) {
+                                const pr = pageSheets[k].getBoundingClientRect();
+                                if (pr.top <= midY) cur = k + 1;
+                            }
+                        } else {
+                            total = Math.max(1, Math.ceil(el.scrollHeight / Math.max(1, el.clientHeight)));
+                            cur = Math.min(total, Math.max(1, Math.round(ratio * (total - 1)) + 1));
+                        }
+                        badge.textContent = cur + '/' + total;
+                    }
+
+                    function scrollToPointer(clientY) {
+                        if (!activeEl) return;
+                        const rect = activeEl.getBoundingClientRect();
+                        const topPad = rect.top + 16;
+                        const trackH = Math.max(40, rect.height - 76);
+                        const ratio = Math.max(0, Math.min(1, (clientY - topPad) / trackH));
+                        const maxScroll = Math.max(0, activeEl.scrollHeight - activeEl.clientHeight);
+                        activeEl.scrollTop = ratio * maxScroll;
+                        update();
+                    }
+
+                    thumb.addEventListener('pointerdown', function(e) {
+                        dragging = true;
+                        wrap.classList.add('is-dragging');
+                        try { thumb.setPointerCapture(e.pointerId); } catch (_) {}
+                        e.preventDefault();
+                        e.stopPropagation();
+                    });
+                    window.addEventListener('pointermove', function(e) {
+                        if (!dragging) return;
+                        scrollToPointer(e.clientY);
+                    });
+                    window.addEventListener('pointerup', function() {
+                        if (!dragging) return;
+                        dragging = false;
+                        wrap.classList.remove('is-dragging');
+                    });
+
+                    document.addEventListener('scroll', function() { update(); }, true);
+                    window.addEventListener('resize', update);
+                    const mo = new MutationObserver(function() { update(); });
+                    if (document.body) mo.observe(document.body, { childList: true, subtree: true });
+                    setInterval(update, 600);
+                })();
+                "##,
+            );
+        });
+    });
+
     let font_face_css = format!(
         "@font-face {{ font-family: 'Inter'; src: url('{INTER_WOFF2}') format('woff2'); font-weight: 100 900; font-style: normal; font-display: swap; }} \
          @font-face {{ font-family: 'Plus Jakarta Sans'; src: url('{JAKARTA_WOFF2}') format('woff2'); font-weight: 200 800; font-style: normal; font-display: swap; }} \

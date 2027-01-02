@@ -3707,3 +3707,55 @@
     outline: none;
     width: 100%;
 }
+
+/* Universal floating document page-number fast-scroll thumb (matches reference UI) */
+.fma-doc-scrubber {
+    position: fixed;
+    z-index: 1090;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    pointer-events: none;
+    user-select: none;
+    transition: opacity 150ms ease;
+}
+
+.fma-doc-scrub-badge {
+    padding: 5px 11px;
+    border-radius: 999px;
+    background: rgba(24, 16, 48, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: #f8fafc;
+    font-size: 0.8rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+}
+
+.fma-doc-scrub-thumb {
+    pointer-events: auto;
+    width: 44px;
+    height: 44px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    background: rgba(30, 20, 58, 0.94);
+    color: #f8fafc;
+    font-size: 1.2rem;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: ns-resize;
+    touch-action: none;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+}
+
+.fma-doc-scrubber.is-dragging .fma-doc-scrub-thumb {
+    background: #2563eb;
+    border-color: #60a5fa;
+    transform: scale(1.08);
+}

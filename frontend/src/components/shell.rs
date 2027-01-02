@@ -430,14 +430,14 @@ pub fn AppShell() -> Element {
                         class: if matches!(current_route, Route::Compress {}) { "sidebar-link active" } else { "sidebar-link" },
                         to: Route::Compress {},
                         onclick: move |_| mobile_open.set(false),
-                        Icon { kind: IconKind::Layers, size: 17 }
+                        { crate::pages::compress_iso_icon(19) }
                         span { "Compress" }
                     }
                     Link {
                         class: if matches!(current_route, Route::PdfStudio {}) { "sidebar-link active" } else { "sidebar-link" },
                         to: Route::PdfStudio {},
                         onclick: move |_| mobile_open.set(false),
-                        Icon { kind: IconKind::File, size: 17 }
+                        { crate::pages::pdf_studio_iso_icon(19) }
                         span { "PDF Studio" }
                     }
 
