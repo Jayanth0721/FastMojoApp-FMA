@@ -2,6 +2,12 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.92]
+### Fixed
+- **Genuine decoded video FPS counter (`media_player.rs`)** — Upgraded live FPS measurement from screen refresh `requestAnimationFrame` to real decoded video frames (`requestVideoFrameCallback`, fallback `getVideoPlaybackQuality().totalVideoFrames`) with 1-decimal readout (`24.0 FPS`, `23.9 FPS`, `59.9 FPS`).
+- **Windows Explorer storage math & interactive drive switcher (`home.rs`)** — Switched desktop drives (and Drives modal) to binary `1024`-based GB matching Windows Explorer (`308 GB`, `173 GB free`) while keeping `1000`-based SI for Android OEM storage. Added clickable drive pills (`C:`, `D:`, `E:`) right inside the Home Storage card.
+- **PDF Studio crisp continuous scroll & full-screen default (`pdf_workbench.rs`)** — Added `continuous_pages` HiDPI pre-render cache (`z.max(1.35)`, up to 12 pages) so non-active pages are sharp instead of upscaled thumbnails; default-hid the right `Pages` side panel for wider reading.
+
 ## [v0.9.91]
 ### Fixed
 - **Critical startup fix on Android & Windows (`app.rs`)** — Removed a single-line JS `//` comment inside a Rust `\`-continued string literal in `__fma_get_back_target` that commented out the rest of the injected function and caused a `SyntaxError: Unexpected end of input` on launch (which left Storage & Home counts stuck at `0` / `Unavailable`).

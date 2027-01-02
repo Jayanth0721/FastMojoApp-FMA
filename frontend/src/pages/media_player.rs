@@ -40,6 +40,87 @@ fn is_web_playable_audio_codec(codec: &str) -> bool {
     )
 }
 
+// Genuine live FPS counter — measures the render loop with requestAnimationFrame
+// (the same technique games and online video frame-rate checkers use).
+// ``start()`` begins counting frames and ``dioxus.send``s the measured frames/sec
+// roughly once per second; ``stop()`` cancels the loop and sends 0.
+const FPS_SETUP_JS: &str = r#"
+window.__fma_fps = window.__fma_fps || {
+    running: false,
+    timerId: null,
+    rvfcId: null,
+    videoEl: null,
+    lastFrames: 0,
+    lastTime: 0,
+    start: function() {
+        if (this.running) return;
+        this.running = true;
+        this.lastFrames = 0;
+        this.lastTime = performance.now();
+        var self = this;
+        function getVideo() {
+            return document.querySelector('.player-video');
+        }
+        function emit(fps) {
+            try { dioxus.send(Math.round(fps * 10) / 10); } catch (_) {}
+        }
+        function tickQuality() {
+            if (!self.running) return;
+            var v = getVideo();
+            var now = performance.now();
+            var elapsed = (now - self.lastTime) / 1000;
+            if (v && !v.paused && v.getVideoPlaybackQuality && elapsed >= 0.8) {
+                var q = v.getVideoPlaybackQuality();
+                var cur = q.totalVideoFrames || 0;
+                if (self.lastFrames > 0 && cur >= self.lastFrames) {
+                    emit((cur - self.lastFrames) / elapsed);
+                }
+                self.lastFrames = cur;
+                self.lastTime = now;
+            } else if (v && v.paused) {
+                emit(0);
+                self.lastFrames = (v.getVideoPlaybackQuality && v.getVideoPlaybackQuality().totalVideoFrames) || 0;
+                self.lastTime = now;
+            }
+            self.timerId = setTimeout(tickQuality, 1000);
+        }
+        var v0 = getVideo();
+        if (v0 && typeof v0.requestVideoFrameCallback === 'function') {
+            self.videoEl = v0;
+            var vFrames = 0;
+            var onFrame = function(now, meta) {
+                if (!self.running) return;
+                vFrames++;
+                var dt = (now - self.lastTime) / 1000;
+                if (dt >= 1.0) {
+                    emit(vFrames / dt);
+                    vFrames = 0;
+                    self.lastTime = now;
+                }
+                var curV = getVideo() || self.videoEl;
+                if (curV && typeof curV.requestVideoFrameCallback === 'function') {
+                    self.videoEl = curV;
+                    self.rvfcId = curV.requestVideoFrameCallback(onFrame);
+                }
+            };
+            self.rvfcId = v0.requestVideoFrameCallback(onFrame);
+        } else {
+            self.timerId = setTimeout(tickQuality, 1000);
+        }
+    },
+    stop: function() {
+        this.running = false;
+        if (this.timerId) { clearTimeout(this.timerId); this.timerId = null; }
+        if (this.videoEl && this.rvfcId && typeof this.videoEl.cancelVideoFrameCallback === 'function') {
+            try { this.videoEl.cancelVideoFrameCallback(this.rvfcId); } catch (_) {}
+        }
+        this.rvfcId = null;
+        this.videoEl = null;
+        try { dioxus.send(0); } catch (_) {}
+    }
+};
+"#;
+
 #[component]
 pub(super) fn MediaPlayerModal(
     item: ActivePlayItem,
@@ -74,6 +155,45 @@ pub(super) fn MediaPlayerModal(
     let mut playback_rate = use_signal(|| 1.0_f64);
     let mut aspect_ratio = use_signal(|| "contain".to_string());
     let mut frame_rate_mode = use_signal(|| 0.0f64); // 0.0 = Auto | 24.0 | 30.0 | 60.0 Hz
+    let mut show_fps = use_signal(|| false);
+    // Read the persisted "Show Live FPS" preference from localStorage so the
+    // player honors the Settings toggle on this device.
+    use_effect(move || {
+        spawn(async move {
+            let mut ev = document::eval(
+                "try { dioxus.send(localStorage.getItem('fma_show_fps') || '0'); } catch (_) { dioxus.send('0'); }"
+            );
+            if let Ok(val) = ev.recv::<String>().await {
+                show_fps.set(val == "1");
+            }
+        });
+    });
+
+    let mut live_fps = use_signal(|| 0.0_f64); // Genuine measured render FPS, streamed ~1/sec
+
+    // Start/Stop the requestAnimationFrame FPS measurement based on the
+    // persisted "Show Live FPS" preference. Measures the genuine render loop
+    // (same technique games and online frame-rate checkers use).
+    use_effect(move || {
+        let enabled = show_fps();
+        spawn(async move {
+            let _ = document::eval(FPS_SETUP_JS);
+            if enabled {
+                let _ = document::eval("window.__fma_fps.stop();"); // ensure clean state before start
+                let mut stream = document::eval("window.__fma_fps.start();");
+                loop {
+                    match stream.recv::<f64>().await {
+                        Ok(fps) => live_fps.set(fps),
+                        Err(_) => break,
+                    }
+                }
+            } else {
+                let _ = document::eval("window.__fma_fps.stop();");
+                live_fps.set(0.0);
+            }
+        });
+    });
+
     let mut rotation = use_signal(|| 0_i32);
     let mut mirror_mode = use_signal(|| false);
     let mut night_mode = use_signal(|| false);
@@ -1882,6 +2002,23 @@ pub(super) fn MediaPlayerModal(
                                         "{frame_rate_mode() as u32}Hz"
                                     } else {
                                         "FPS"
+                                    }
+                                }
+                                // Live measured render FPS (readout only — genuine requestAnimationFrame measurement).
+                                // Shown only when "Show Live FPS in Video Player" is enabled in Settings.
+                                if show_fps() {
+                                    span {
+                                        class: format!(
+                                            "mx-decoder-chip mx-fps-chip {}",
+                                            if live_fps() > 0.0 { "is-live" } else { "" }
+                                        ),
+                                        title: "Live decoded video FPS (requestVideoFrameCallback)",
+                                        aria_label: "Live video frame rate counter",
+                                        if live_fps() > 0.0 {
+                                            format!("{:.1} FPS", live_fps())
+                                        } else {
+                                            "-- FPS"
+                                        }
                                     }
                                 }
                                 button {

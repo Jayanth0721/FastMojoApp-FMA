@@ -392,7 +392,7 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
     let mut top_mode = use_signal(|| TopMode::AllTools);
     let mut view = use_signal(|| WorkbenchView::Canvas);
     let mut left_drawer_open = use_signal(|| true);
-    let mut right_drawer_open = use_signal(|| true);
+    let mut right_drawer_open = use_signal(|| false);
     let mut right_panel = use_signal(|| RightPanel::Thumbnails);
     let mut canvas_tool = use_signal(|| CanvasTool::Select);
 
@@ -412,6 +412,7 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
     let mut canvas_fit_width = use_signal(|| true);
     let mut canvas_rotate = use_signal(|| 0i32);
     let mut page_image = use_signal(String::new);
+    let mut continuous_pages = use_signal(HashMap::<usize, String>::new);
     let page_rendering = use_signal(|| false);
     let mut thumbs = use_signal(HashMap::<usize, String>::new);
     let mut hidden_layers = use_signal(Vec::<String>::new);
@@ -666,6 +667,7 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
             let mut pr = page_rendering;
             let mut pimg = page_image;
             let mut th_sig = thumbs;
+            let mut cont_sig = continuous_pages;
             let mut hl_sig = hidden_layers;
             let mut ph_sig = preserve_history_on_reload;
             let keep_history = ph_sig();
@@ -703,13 +705,26 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                         }
                         pr.set(false);
 
-                        if let Ok(th) = api.pdf_thumbnails(&fname, raw, 40, &pwd).await {
+                        if let Ok(th) = api.pdf_thumbnails(&fname, raw.clone(), 40, &pwd).await {
                             if th.success {
                                 let mut map = HashMap::new();
                                 for t in th.thumbnails {
                                     map.insert(t.page, t.image);
                                 }
                                 th_sig.set(map);
+                            }
+                        }
+                        // Pre-render crisp HiDPI pages (up to 12) for continuous scroll so non-active pages are sharp.
+                        let mut crisp_map: HashMap<usize, String> = HashMap::new();
+                        cont_sig.set(HashMap::new());
+                        let page_total = info.page_count.max(1).min(12);
+                        let crisp_z = z.max(1.35);
+                        for pg_k in 1..=page_total {
+                            if let Ok(rp) = api.pdf_render_page(&fname, raw.clone(), pg_k, crisp_z, &pwd, &[]).await {
+                                if rp.success && !rp.image.is_empty() {
+                                    crisp_map.insert(pg_k, rp.image);
+                                    cont_sig.set(crisp_map.clone());
+                                }
                             }
                         }
                     }
@@ -1826,7 +1841,11 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                                             for pg_i in 1..=card_len.max(1) {
                                                 if pg_i != active_pg {
                                                     {
-                                                        let tsrc = thumbs.read().get(&pg_i).cloned();
+                                                        let tsrc = continuous_pages
+                                                            .read()
+                                                            .get(&pg_i)
+                                                            .cloned()
+                                                            .or_else(|| thumbs.read().get(&pg_i).cloned());
                                                         let render_fn = render_active_page.clone();
                                                         rsx! {
                                                             div {

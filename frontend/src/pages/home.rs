@@ -111,32 +111,38 @@ fn nominal_phone_total_bytes(total_bytes: u64) -> u64 {
     total_bytes
 }
 
-/// Decimal SI (1000-based) formatting for physical disk/partition totals (matches Android Settings & OEM specs).
-fn format_disk_bytes(bytes: u64) -> String {
+/// Formats disk bytes matching OS convention: decimal SI (1000-based) on Android OEM storage,
+/// binary (1024-based) on Windows/desktop so values match File Explorer (`308 GB`, `173 GB free`).
+fn format_disk_bytes_mode(bytes: u64, decimal_si: bool) -> String {
     if bytes == 0 {
         return "0 B".to_string();
     }
-    const KB: f64 = 1000.0;
-    const MB: f64 = 1000.0 * 1000.0;
-    const GB: f64 = 1000.0 * 1000.0 * 1000.0;
-    const TB: f64 = 1000.0 * 1000.0 * 1000.0 * 1000.0;
+    let unit = if decimal_si { 1000.0 } else { 1024.0 };
+    let kb = unit;
+    let mb = unit * unit;
+    let gb = unit * unit * unit;
+    let tb = unit * unit * unit * unit;
     let b = bytes as f64;
-    if b < KB {
+    if b < kb {
         format!("{bytes} B")
-    } else if b < MB {
-        format!("{:.1} KB", b / KB)
-    } else if b < GB {
-        format!("{:.1} MB", b / MB)
-    } else if b < TB {
-        let gb = b / GB;
-        if gb >= 100.0 {
-            format!("{gb:.0} GB")
+    } else if b < mb {
+        format!("{:.1} KB", b / kb)
+    } else if b < gb {
+        format!("{:.1} MB", b / mb)
+    } else if b < tb {
+        let g = b / gb;
+        if g >= 100.0 {
+            format!("{g:.0} GB")
         } else {
-            format!("{gb:.1} GB")
+            format!("{g:.1} GB")
         }
     } else {
-        format!("{:.2} TB", b / TB)
+        format!("{:.2} TB", b / tb)
     }
+}
+
+fn format_disk_bytes(bytes: u64) -> String {
+    format_disk_bytes_mode(bytes, false)
 }
 
 /// Crisp isometric blueprint wireframe icons for Quick Actions matching `blueprint.rs`.
@@ -426,6 +432,8 @@ pub fn Home() -> Element {
     let mut storage_total = use_signal(move || cached.storage_total);
     let mut storage_free = use_signal(move || cached.storage_free);
     let mut storage_used = use_signal(move || cached.storage_used);
+    let mut storage_is_android = use_signal(|| false);
+    let mut active_drive_id = use_signal(String::new);
     let mut storage_root_label = use_signal(move || cached.storage_root_label.clone());
     let mut workspace_root = use_signal(move || cached.workspace_root.clone());
     let mut video_count = use_signal(move || cached.video_count);
@@ -471,25 +479,27 @@ pub fn Home() -> Element {
             let mut merged: Vec<RecentEntry> = Vec::new();
             if let Ok(roots) = api.fs_roots().await {
                 workspace_root.set(roots.default_path.clone());
-                let ws = roots.default_path.to_lowercase();
-                let chosen = roots
+                let all_drives: Vec<crate::api::types::FsRoot> = roots
                     .roots
                     .iter()
                     .filter(|r| r.kind == "drive" && r.total_bytes.unwrap_or(0) > 0)
+                    .cloned()
+                    .collect();
+                drives_list.set(all_drives.clone());
+                let ws = roots.default_path.to_lowercase();
+                let chosen = all_drives
+                    .iter()
                     .filter(|r| ws.starts_with(&r.path.to_lowercase()))
                     .max_by_key(|r| r.path.len())
-                    .or_else(|| {
-                        roots
-                            .roots
-                            .iter()
-                            .find(|r| r.kind == "drive" && r.total_bytes.unwrap_or(0) > 0)
-                    });
+                    .or_else(|| all_drives.first());
                 if let Some(root) = chosen {
                     let raw_total = root.total_bytes.unwrap_or(0);
                     let free = root.free_bytes.unwrap_or(0).min(raw_total);
                     let is_android_internal = root.id == "drive:internal"
                         || root.path == "/storage/emulated/0"
                         || root.path == "/sdcard";
+                    storage_is_android.set(is_android_internal);
+                    active_drive_id.set(root.id.clone());
                     let total = if is_android_internal {
                         nominal_phone_total_bytes(raw_total)
                     } else {
@@ -736,11 +746,11 @@ pub fn Home() -> Element {
                     }
                     div { class: "home-storage-usage",
                         strong { class: "home-storage-used",
-                            if has_disk { "{format_disk_bytes(used_disk)}" } else { "—" }
+                            if has_disk { "{format_disk_bytes_mode(used_disk, storage_is_android())}" } else { "—" }
                         }
                         span { class: "home-storage-divider", "|" }
                         span { class: "home-storage-total",
-                            if has_disk { "{format_disk_bytes(total_disk)}" } else { "—" }
+                            if has_disk { "{format_disk_bytes_mode(total_disk, storage_is_android())}" } else { "—" }
                         }
                     }
                     div { class: "home-storage-bar",
@@ -748,9 +758,58 @@ pub fn Home() -> Element {
                     }
                     div { class: "home-storage-meta",
                         span {
-                            if has_disk { "{format_disk_bytes(free_disk)} free" } else { "Storage details unavailable" }
+                            if has_disk { "{format_disk_bytes_mode(free_disk, storage_is_android())} free" } else { "Storage details unavailable" }
                         }
                         span { "{device_file_total} files on device · {converted_count()} converted · {note_total()} notes" }
+                    }
+                    if drives_list().len() > 1 {
+                        div {
+                            style: "display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px;",
+                            onclick: move |e| e.stop_propagation(),
+                            for drv in drives_list() {
+                                {
+                                    let d_id = drv.id.clone();
+                                    let d_path = drv.path.clone();
+                                    let d_name = drv.name.clone();
+                                    let d_total = drv.total_bytes.unwrap_or(0);
+                                    let d_free = drv.free_bytes.unwrap_or(0).min(d_total);
+                                    let is_active = active_drive_id() == d_id;
+                                    let short_lbl = if !d_name.trim().is_empty() {
+                                        d_name.clone()
+                                    } else {
+                                        friendly_storage_path(&d_path)
+                                    };
+                                    let d_is_android = d_id == "drive:internal"
+                                        || d_path == "/storage/emulated/0"
+                                        || d_path == "/sdcard";
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            style: if is_active {
+                                                "padding: 5px 11px; border-radius: 999px; border: 1px solid #38bdf8; background: rgba(56,189,248,0.18); color: #38bdf8; font-size: 0.78rem; font-weight: 600; cursor: pointer;"
+                                            } else {
+                                                "padding: 5px 11px; border-radius: 999px; border: 1px solid var(--border-strong); background: rgba(255,255,255,0.04); color: var(--text-muted); font-size: 0.78rem; font-weight: 500; cursor: pointer;"
+                                            },
+                                            onclick: move |e| {
+                                                e.stop_propagation();
+                                                let adj_total = if d_is_android {
+                                                    nominal_phone_total_bytes(d_total)
+                                                } else {
+                                                    d_total
+                                                };
+                                                active_drive_id.set(d_id.clone());
+                                                storage_is_android.set(d_is_android);
+                                                storage_total.set(adj_total);
+                                                storage_free.set(d_free);
+                                                storage_used.set(adj_total.saturating_sub(d_free));
+                                                storage_root_label.set(short_lbl.clone());
+                                            },
+                                            "{short_lbl}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 

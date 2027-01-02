@@ -36,6 +36,7 @@ pub fn Settings() -> Element {
     let mut ollama_url = use_signal(|| "http://127.0.0.1:11434".to_string());
     let mut ollama_model = use_signal(|| "llama3.2".to_string());
     let mut lan_full_access = use_signal(|| false);
+    let mut show_fps = use_signal(|| false);
     let mut app_rating = use_signal(|| 0u8);
     let mut saving_prefs = use_signal(|| false);
     let mut gesture_prefs = use_signal(load_gesture_prefs);
@@ -60,6 +61,7 @@ pub fn Settings() -> Element {
                         ollama_model.set(s.ollama_model);
                     }
                     lan_full_access.set(s.lan_full_access);
+                    show_fps.set(s.show_fps);
                     app_rating.set(s.app_rating);
                 }
             });
@@ -654,6 +656,29 @@ pub fn Settings() -> Element {
                                 if lan_full_access() { "Full LAN Open" } else { "Stream / Party Only" }
                             }
                         }
+                        div { class: "setting-row",
+                            div {
+                                strong { "Show Live FPS in Video Player" }
+                                p { class: "muted", "Display a genuine measured frames-per-second counter in the top-right corner of the Theatre video player (right side)." }
+                            }
+                            button {
+                                class: if show_fps() { "button primary sm" } else { "button secondary sm" },
+                                onclick: move |_| {
+                                    let next = !show_fps();
+                                    show_fps.set(next);
+                                    let _ = document::eval(&format!(
+                                        "localStorage.setItem('fma_show_fps', '{}');",
+                                        if next { "1" } else { "0" }
+                                    ));
+                                    if next {
+                                        toast.success("Live FPS overlay enabled");
+                                    } else {
+                                        toast.info("Live FPS overlay disabled");
+                                    }
+                                },
+                                if show_fps() { "Enabled" } else { "Disabled" }
+                            }
+                        }
                         div { style: "display: flex; justify-content: flex-end;",
                             button {
                                 class: "button secondary sm",
@@ -667,6 +692,7 @@ pub fn Settings() -> Element {
                                             "ollama_url": ollama_url(),
                                             "ollama_model": ollama_model(),
                                             "lan_full_access": lan_full_access(),
+                                            "show_fps": show_fps(),
                                         });
                                         saving_prefs.set(true);
                                         spawn(async move {
@@ -822,7 +848,7 @@ pub fn Settings() -> Element {
                             p { "Fast, offline software for the files you already own." }
                         }
                         div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap;",
-                            span { style: "font-size: 0.82rem; color: var(--text-muted); font-weight: 500;", "v0.9.91 • AGPL-3.0 Open Source" }
+                            span { style: "font-size: 0.82rem; color: var(--text-muted); font-weight: 500;", "v0.9.92 • AGPL-3.0 Open Source" }
                             button {
                                 class: "button secondary sm",
                                 disabled: checking_update(),
