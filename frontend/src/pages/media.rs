@@ -187,6 +187,7 @@ pub fn Media() -> Element {
     });
     let mut gallery_touch_start_x = use_signal(|| None::<f64>);
     let mut gallery_info_open = use_signal(|| false);
+    let mut photo_editor_target = use_signal(|| Option::<(String, String)>::None);
     let mut gallery_chrome_visible = use_signal(|| true);
     let mut gallery_favorites = use_signal(Vec::<String>::new);
     let gesture_prefs = use_signal(load_gesture_prefs);
@@ -4132,23 +4133,27 @@ pub fn Media() -> Element {
                                                             button {
                                                                 class: "gv-pill-btn",
                                                                 r#type: "button",
-                                                                aria_label: "Open in player",
+                                                                aria_label: if cur_open_player.category == "video" { "Open in player" } else { "Edit photo" },
                                                                 onclick: move |_| {
                                                                     let s_url = api_open_gv.local_stream_url(&cur_open_player.url);
-                                                                    active_player_item.set(Some(ActivePlayItem {
-                                                                        name: cur_open_player.name.clone(),
-                                                                        url: s_url,
-                                                                        is_local: true,
-                                                                        size: Some(cur_open_player.size),
-                                                                        modified: cur_open_player.modified,
-                                                                        width: cur_open_player.width,
-                                                                        height: cur_open_player.height,
-                                                                        dpi: None,
-                                                                        bit_depth: None,
-                                                                        path: cur_open_player.path.clone(),
-                                                                    }));
-                                                                    gallery_viewer_index.set(None);
-                                                                    local_browser_open.set(false);
+                                                                    if cur_open_player.category == "video" {
+                                                                        active_player_item.set(Some(ActivePlayItem {
+                                                                            name: cur_open_player.name.clone(),
+                                                                            url: s_url,
+                                                                            is_local: true,
+                                                                            size: Some(cur_open_player.size),
+                                                                            modified: cur_open_player.modified,
+                                                                            width: cur_open_player.width,
+                                                                            height: cur_open_player.height,
+                                                                            dpi: None,
+                                                                            bit_depth: None,
+                                                                            path: cur_open_player.path.clone(),
+                                                                        }));
+                                                                        gallery_viewer_index.set(None);
+                                                                        local_browser_open.set(false);
+                                                                    } else {
+                                                                        photo_editor_target.set(Some((s_url, cur_open_player.name.clone())));
+                                                                    }
                                                                 },
                                                                 Icon { kind: IconKind::Edit, size: 19 }
                                                             }
@@ -5599,6 +5604,13 @@ pub fn Media() -> Element {
                             }
                         }
                     }
+                }
+            }
+            if let Some((ed_url, ed_name)) = photo_editor_target() {
+                super::photo_editor::PhotoEditorModal {
+                    image_url: ed_url,
+                    filename: ed_name,
+                    on_close: move |_| photo_editor_target.set(None),
                 }
             }
         }

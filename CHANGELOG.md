@@ -2,6 +2,10 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.88]
+### Added
+- **Offline Photo Editor (`photo_editor.rs`)** — Full-screen dark HTML5 `<canvas>` editor opened from the Photo Viewer **`Edit` (`✎`)** button (100% offline, zero cloud uploads). Includes `Cancel` / `Quality ▾` (`JPG 92%`, `JPG 80%`, `WebP 85%`, `PNG Lossless`) / `Save`, `Undo` / `Redo` / `Before / After` compare toggle, and all 7 tool tabs: **Crop**, **Adjust**, **Style**, **Text**, **Markup**, **Pixelate / Blur**, and **Frame / Watermark**.
+
 ## [v0.9.82]
 ### Fixed
 - **PDF compression presets & target-size (`pdf_studio.py`)** — Replaced invalid `doc.tobytes(..., image_quality=...)` kwarg with PyMuPDF `doc.rewrite_images(dpi_target=dpi, quality=q)` before `doc.tobytes(garbage=4, deflate=True, clean=True)`, fixing `test_pdf_cli.py` and `test_pdf_studio.py` failures from `v0.9.80-pdf-compress-presets` & `v0.9.81-opus-audio`.

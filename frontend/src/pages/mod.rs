@@ -14,6 +14,7 @@ mod not_found;
 mod pdf_tools;
 mod pdf_studio;
 mod pdf_workbench;
+mod photo_editor;
 mod roadmap;
 mod settings;
 mod transfer;
