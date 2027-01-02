@@ -235,13 +235,14 @@ fn get_available_targets(filename: &str) -> Vec<&'static str> {
         "mov" => vec!["mp4", "webm", "mkv", "avi", "gif", "apng", "mp3", "m4a", "wav", "aac", "flac", "ogg", "mp4a", "zip", "tar.gz"],
         "avi" => vec!["mp4", "webm", "mov", "mkv", "gif", "apng", "mp3", "m4a", "wav", "aac", "flac", "ogg", "mp4a", "zip", "tar.gz"],
         "webm" => vec!["mp4", "mov", "mkv", "avi", "gif", "apng", "mp3", "m4a", "wav", "aac", "flac", "ogg", "mp4a", "zip", "tar.gz"],
-        "mp3" => vec!["wav", "aac", "flac", "ogg", "m4a", "mp4a", "zip", "tar.gz"],
-        "wav" => vec!["mp3", "aac", "flac", "ogg", "m4a", "mp4a", "zip", "tar.gz"],
-        "aac" => vec!["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "zip", "tar.gz"],
-        "flac" => vec!["mp3", "wav", "aac", "ogg", "m4a", "mp4a", "zip", "tar.gz"],
-        "ogg" => vec!["mp3", "wav", "aac", "flac", "m4a", "mp4a", "zip", "tar.gz"],
-        "m4a" => vec!["mp3", "wav", "aac", "flac", "ogg", "mp4a", "zip", "tar.gz"],
-        "mp4a" => vec!["mp3", "wav", "aac", "flac", "ogg", "m4a", "zip", "tar.gz"],
+        "mp3" => vec!["wav", "aac", "flac", "ogg", "m4a", "mp4a", "opus", "zip", "tar.gz"],
+        "wav" => vec!["mp3", "aac", "flac", "ogg", "m4a", "mp4a", "opus", "zip", "tar.gz"],
+        "aac" => vec!["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "opus", "zip", "tar.gz"],
+        "flac" => vec!["mp3", "wav", "aac", "ogg", "m4a", "mp4a", "opus", "zip", "tar.gz"],
+        "ogg" => vec!["mp3", "wav", "aac", "flac", "m4a", "mp4a", "opus", "zip", "tar.gz"],
+        "m4a" => vec!["mp3", "wav", "aac", "flac", "ogg", "mp4a", "opus", "zip", "tar.gz"],
+        "mp4a" => vec!["mp3", "wav", "aac", "flac", "ogg", "m4a", "opus", "zip", "tar.gz"],
+        "opus" => vec!["mp3", "wav", "aac", "flac", "ogg", "m4a", "mp4a", "zip", "tar.gz"],
         // Archives
         "zip" => vec!["tar.gz", "tar.bz2", "tar.xz", "tar"],
         "tar" => vec!["zip", "tar.gz", "tar.bz2", "tar.xz"],
@@ -276,7 +277,7 @@ fn get_default_target(filename: &str) -> Option<&'static str> {
         "apng" => Some("gif"),
         "mp4" | "mkv" | "mov" | "avi" | "webm" => Some("mp3"),
         "mp3" => Some("wav"),
-        "wav" | "aac" | "flac" | "ogg" | "m4a" | "mp4a" => Some("mp3"),
+        "wav" | "aac" | "flac" | "ogg" | "m4a" | "mp4a" | "opus" => Some("mp3"),
         "zip" => Some("tar.gz"),
         "tar" | "tar.gz" | "tgz" | "tar.bz2" | "tbz2" | "tar.xz" | "txz" | "7z" | "rar" => Some("zip"),
         "srt" => Some("vtt"),
@@ -294,7 +295,7 @@ fn get_file_category_icon(filename: &str) -> IconKind {
         "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tiff" | "gif" | "ico" => IconKind::Image,
         "csv" | "xlsx" | "json" | "jsonl" | "ndjson" | "yaml" | "yml" | "toml" | "xml" => IconKind::Grid,
         "mp4" | "mkv" | "mov" | "avi" | "webm" | "apng" => IconKind::Video,
-        "mp3" | "wav" | "aac" | "flac" | "ogg" | "m4a" | "mp4a" => IconKind::Music,
+        "mp3" | "wav" | "aac" | "flac" | "ogg" | "m4a" | "mp4a" | "opus" => IconKind::Music,
         "zip" | "tar" | "tar.gz" | "tgz" | "tar.bz2" | "tbz2" | "tar.xz" | "txz" | "7z" | "rar" => IconKind::Archive,
         _ => IconKind::File,
     }
@@ -305,7 +306,7 @@ const ACCEPTED_INPUT_FORMATS: &[&str] = &[
     "png", "jpg", "jpeg", "webp", "bmp", "tiff", "gif", "ico",
     "csv", "xlsx", "json", "jsonl", "ndjson", "yaml", "yml", "toml", "xml",
     "mp4", "mkv", "mov", "avi", "webm", "apng",
-    "mp3", "wav", "aac", "flac", "ogg", "m4a", "mp4a",
+    "mp3", "wav", "aac", "flac", "ogg", "m4a", "mp4a", "opus",
     "zip", "tar", "tar.gz", "tgz", "tar.bz2", "tbz2", "tar.xz", "txz", "7z", "rar",
     "srt", "vtt", "ass", "ssa", "smi", "sami", "lrc",
     "epub", "rtf",
@@ -1584,7 +1585,7 @@ pub fn Convert() -> Element {
                     let ext = pv_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
                     let is_img = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "ico" | "avif" | "heic");
                     let is_vid = matches!(ext.as_str(), "mp4" | "webm" | "mkv" | "mov" | "avi" | "m4v");
-                    let is_aud = matches!(ext.as_str(), "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac");
+                    let is_aud = matches!(ext.as_str(), "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "opus");
                     let pv_sz = format_size(pv_size);
                     rsx! {
                         div {
@@ -1688,7 +1689,7 @@ fn is_playable_media_file(name: &str) -> bool {
     let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     matches!(
         ext.as_str(),
-        "mp4" | "mkv" | "webm" | "mov" | "avi" | "mp3" | "wav" | "flac" | "m4a" | "aac" | "ogg" | "png" | "jpg" | "jpeg" | "webp" | "gif"
+        "mp4" | "mkv" | "webm" | "mov" | "avi" | "mp3" | "wav" | "flac" | "m4a" | "aac" | "ogg" | "opus" | "png" | "jpg" | "jpeg" | "webp" | "gif"
     )
 }
 
