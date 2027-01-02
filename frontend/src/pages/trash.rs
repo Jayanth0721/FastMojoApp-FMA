@@ -2,9 +2,10 @@ use std::collections::HashSet;
 
 use dioxus::prelude::*;
 
-use crate::api::types::{FsTrashItem, SystemTrashItem};
+use crate::api::types::{FsEntry, FsTrashItem, SystemTrashItem};
 use crate::api::{use_api_client, ApiClient};
 use crate::app::Route;
+use crate::components::fs_quick_look::FsQuickLook;
 use crate::components::icons::{Icon, IconKind};
 use crate::components::toast::use_toast;
 
@@ -85,6 +86,42 @@ fn item_kind(it: &FsTrashItem) -> &'static str {
     }
 }
 
+/// Convert an `FsTrashItem` into an `FsEntry` for use with `FsQuickLook`.
+/// The trash `stored` path is used as the entry `path` so `fs_raw_url` can fetch it.
+fn trash_item_to_entry(it: &FsTrashItem) -> FsEntry {
+    let ext = it.name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().to_string();
+    FsEntry {
+        id: it.stored.clone(),
+        path: it.stored.clone(),
+        name: it.name.clone(),
+        is_dir: it.is_dir,
+        is_symlink: false,
+        size: it.size,
+        child_count: 0,
+        modified_ms: it.modified_ms,
+        created_ms: 0,
+        ext: ext.clone(),
+        kind: item_kind(it).to_string(),
+        mime: match ext.as_str() {
+            "pdf" => "application/pdf",
+            "docx" | "doc" | "odt" | "rtf" => "application/msword",
+            "xlsx" | "xls" | "ods" | "csv" | "tsv" => "application/vnd.ms-excel",
+            "pptx" | "ppt" | "odp" => "application/vnd.ms-powerpoint",
+            "jpg" | "jpeg" => "image/jpeg",
+            "png" => "image/png",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            "mp4" => "video/mp4",
+            "mp3" => "audio/mpeg",
+            "txt" | "md" => "text/plain",
+            _ => "*/*",
+        }
+        .to_string(),
+        hidden: false,
+        readonly: false,
+    }
+}
+
 #[component]
 pub fn Trash() -> Element {
     let api = use_api_client();
@@ -102,6 +139,7 @@ pub fn Trash() -> Element {
     let mut confirm_empty = use_signal(|| false);
     let mut more_menu_open = use_signal(|| false);
     let mut props_open = use_signal(|| false);
+    let mut quick_look = use_signal(|| None::<FsEntry>);
 
     // One-time delegated long-press handler on Trash tiles to enter multi-select mode.
     use_effect(move || {
@@ -332,6 +370,7 @@ pub fn Trash() -> Element {
                                 "audio" => IconKind::Music,
                                 _ => IconKind::File,
                             };
+                            let it_owned = (*it).clone();
                             rsx! {
                                 button {
                                     key: "{stored}",
@@ -350,8 +389,8 @@ pub fn Trash() -> Element {
                                                 s.insert(stored_click.clone());
                                             }
                                         } else {
-                                            select_mode.set(true);
-                                            selected.write().insert(stored_click.clone());
+                                            let entry = trash_item_to_entry(&it_owned);
+                                            quick_look.set(Some(entry));
                                         }
                                     },
                                     if !thumb_url.is_empty() {
@@ -655,6 +694,123 @@ pub fn Trash() -> Element {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- Quick Look preview overlay for trashed items ----
+        if let Some(entry) = quick_look() {
+            TrashPreview {
+                entry: entry.clone(),
+                items,
+                total_bytes,
+                quick_look,
+            }
+        }
+    }
+}
+
+#[component]
+fn TrashPreview(
+    entry: FsEntry,
+    items: Signal<Vec<FsTrashItem>>,
+    total_bytes: Signal<u64>,
+    quick_look: Signal<Option<FsEntry>>,
+) -> Element {
+    let mut quick_look = quick_look;
+    let api = use_api_client();
+    let toast = use_toast();
+    let api_restore = api.clone();
+    let api_delete = api.clone();
+    let toast_restore = toast.clone();
+    let toast_delete = toast.clone();
+    let entry_path_restore = entry.path.clone();
+    let entry_name_restore = entry.name.clone();
+    let entry_path_delete = entry.path.clone();
+    let entry_name_delete = entry.name.clone();
+
+    rsx! {
+        div {
+            class: "modal-backdrop fs-quicklook-backdrop",
+            onclick: move |_| quick_look.set(None),
+            div {
+                class: "fs-quicklook-dialog",
+                onclick: move |e| e.stop_propagation(),
+                FsQuickLook {
+                    entry: entry.clone(),
+                    on_close: move |_| quick_look.set(None),
+                    on_open: move |opened_entry: FsEntry| {
+                        quick_look.set(None);
+                        let api_r = api.clone();
+                        let path = opened_entry.path.clone();
+                        let mut items_r = items;
+                        let mut total_bytes_r = total_bytes;
+                        spawn(async move {
+                            let _ = api_r.fs_trash_restore(&path).await;
+                            if let Ok(resp) = api_r.fs_trash_list().await {
+                                total_bytes_r.set(resp.total_bytes);
+                                items_r.set(resp.items);
+                            }
+                        });
+                    },
+                }
+                // Trash-specific action bar (files only)
+                if !entry.is_dir {
+                    div {
+                        style: "display: flex; gap: 10px; justify-content: center; padding: 16px; background: rgba(20,24,34,0.6); backdrop-filter: blur(8px); border-top: 1px solid rgba(255,255,255,0.08);",
+                        button {
+                            class: "btn-primary",
+                            r#type: "button",
+                            onclick: move |_| {
+                                quick_look.set(None);
+                                let api_r = api_restore.clone();
+                                let mut items_r = items;
+                                let mut total_bytes_r = total_bytes;
+                                let mut toast_r = toast_restore.clone();
+                                let path = entry_path_restore.clone();
+                                let name = entry_name_restore.clone();
+                                spawn(async move {
+                                    if api_r.fs_trash_restore(&path).await.is_ok() {
+                                        toast_r.success(format!("Restored “{name}”"));
+                                        if let Ok(resp) = api_r.fs_trash_list().await {
+                                            total_bytes_r.set(resp.total_bytes);
+                                            items_r.set(resp.items);
+                                        }
+                                    } else {
+                                        toast_r.error("Could not restore item");
+                                    }
+                                });
+                            },
+                            Icon { kind: IconKind::Refresh, size: 16 }
+                            span { "Restore" }
+                        }
+                        button {
+                            class: "btn-secondary is-danger",
+                            r#type: "button",
+                            onclick: move |_| {
+                                quick_look.set(None);
+                                let api_r = api_delete.clone();
+                                let mut items_r = items;
+                                let mut total_bytes_r = total_bytes;
+                                let mut toast_r = toast_delete.clone();
+                                let path = entry_path_delete.clone();
+                                let name = entry_name_delete.clone();
+                                spawn(async move {
+                                    if api_r.fs_trash_delete(&[path]).await.is_ok() {
+                                        toast_r.success(format!("Deleted “{name}”"));
+                                        if let Ok(resp) = api_r.fs_trash_list().await {
+                                            total_bytes_r.set(resp.total_bytes);
+                                            items_r.set(resp.items);
+                                        }
+                                    } else {
+                                        toast_r.error("Could not delete item");
+                                    }
+                                });
+                            },
+                            Icon { kind: IconKind::Trash, size: 16 }
+                            span { "Delete" }
                         }
                     }
                 }
