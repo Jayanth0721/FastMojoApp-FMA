@@ -155,7 +155,7 @@ pub fn Tutorial() -> Element {
                             }
                             div { class: "tutorial-card", style: "background: var(--bg-surface);",
                                 h4 { "Aspect Ratio Preview" }
-                                p { "Click the aspect ratio chip (Fit, Fill, 1.43:1, 1.90:1, 16:9, 4:3, 21:9) to preview frames side-by-side and apply." }
+                                p { "Click the aspect ratio chip (Fit, Fill, 1.43:1, 1.90:1, 16:9, 4:3, 21:9, 2.39:1 Scope) to preview frames side-by-side and apply." }
                             }
                             div { class: "tutorial-card", style: "background: var(--bg-surface);",
                                 h4 { "Cast vs. Movie Party" }

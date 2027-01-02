@@ -1040,6 +1040,10 @@ pub(super) fn MediaPlayerModal(
             "fill",
             "aspect-ratio: 21 / 9; max-width: 100%; max-height: 100%; width: auto; height: auto;",
         ),
+        "2.39" => (
+            "fill",
+            "aspect-ratio: 2.39 / 1; max-width: 100%; max-height: 100%; width: auto; height: auto;",
+        ),
         _ => ("contain", "width: 100%; height: 100%;"),
     };
 
@@ -2226,6 +2230,7 @@ pub(super) fn MediaPlayerModal(
                                             "16:9" => "16:9",
                                             "4:3" => "4:3",
                                             "21:9" => "21:9",
+                                            "2.39" => "2.39",
                                             _ => "Fit",
                                         };
                                         rsx! {
@@ -2233,7 +2238,7 @@ pub(super) fn MediaPlayerModal(
                                                 class: if drawer() == Some("aspect") { "mx-decoder-chip mx-aspect-btn active" } else { "mx-decoder-chip mx-aspect-btn" },
                                                 r#type: "button",
                                                 style: "display: inline-flex; align-items: center; gap: 5px; width: auto; padding: 0 9px;",
-                                                title: "Aspect Ratio & Live Preview (Fit, Fill, 1.43:1 IMAX, 1.90:1 IMAX, 16:9, 4:3, 21:9)",
+                                                title: "Aspect Ratio & Live Preview (Fit, Fill, 1.43:1 IMAX, 1.90:1 IMAX, 16:9, 4:3, 21:9, 2.39:1 Scope)",
                                                 aria_label: "Aspect ratio preview and selector, currently {aspect_ratio()}",
                                                 onclick: move |_| {
                                                     if drawer() == Some("aspect") {
@@ -2693,7 +2698,7 @@ pub(super) fn MediaPlayerModal(
                             }
                         }
                         div { class: "player-drawer-body",
-                            p { class: "muted", "Compare your current video frame across all 7 aspect ratios and click any card to apply:" }
+                            p { class: "muted", "Compare your current video frame across all 8 aspect ratios and click any card to apply:" }
                             div { class: "aspect-compare-grid",
                                 for (mode_id, title, coverage, box_style, img_fit) in [
                                     ("contain", "Fit (Original)", "100% Frame • 0 Crop", "width: 86%; height: 86%;", "contain"),
@@ -2703,6 +2708,7 @@ pub(super) fn MediaPlayerModal(
                                     ("16:9", "16:9 Wide", "100% W × 100% H", "width: 100%; height: 100%;", "fill"),
                                     ("4:3", "4:3 Classic", "75% W × 100% H", "width: 75%; height: 100%;", "fill"),
                                     ("21:9", "21:9 Ultra", "100% W × ~76% H", "width: 100%; height: 76%;", "cover"),
+                                    ("2.39", "2.39:1 Scope", "100% W × ~74% H", "width: 100%; height: 74%;", "cover"),
                                 ] {
                                     {
                                         let is_cur = aspect_ratio() == mode_id;

@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
@@ -98,8 +99,54 @@ class MainActivity : AppCompatActivity() {
         data class BlobFile(val completed: ShareCastBridge.CompletedBlob) : PendingDownload()
     }
 
+    private data class ExoAspectMode(
+        val label: String,
+        val resizeMode: Int,
+        val aspectRatio: Float? = null,
+    )
+
+    /**
+     * PlayerView normally resets the content frame aspect ratio to the source video size on every
+     * video-size update. Keep an optional preset ratio override pinned so exact ratios such as
+     * 2.39:1 Scope remain applied for the current video.
+     */
+    private class FastMojoPlayerView(context: Context) : PlayerView(context) {
+        private var aspectRatioOverride: Float? = null
+        private var naturalAspectRatio = 0f
+        private var contentFrame: AspectRatioFrameLayout? = null
+
+        override fun onContentAspectRatioChanged(
+            contentFrame: AspectRatioFrameLayout?,
+            aspectRatio: Float,
+        ) {
+            this.contentFrame = contentFrame
+            if (aspectRatio > 0f) {
+                naturalAspectRatio = aspectRatio
+            }
+            super.onContentAspectRatioChanged(contentFrame, aspectRatioOverride ?: aspectRatio)
+        }
+
+        fun applyAspectRatioOverride(ratio: Float?) {
+            aspectRatioOverride = ratio
+            val frame = contentFrame ?: findContentFrame(this)
+            contentFrame = frame
+            frame?.setAspectRatio(ratio ?: naturalAspectRatio)
+        }
+
+        private fun findContentFrame(view: View): AspectRatioFrameLayout? {
+            if (view is AspectRatioFrameLayout) return view
+            if (view is ViewGroup) {
+                for (index in 0 until view.childCount) {
+                    val found = findContentFrame(view.getChildAt(index))
+                    if (found != null) return found
+                }
+            }
+            return null
+        }
+    }
+
     private lateinit var webView: WebView
-    private lateinit var exoPlayerView: PlayerView
+    private lateinit var exoPlayerView: FastMojoPlayerView
     private var exoPlayer: ExoPlayer? = null
 
     // ---- Native ExoPlayer gesture state ----
@@ -114,6 +161,18 @@ class MainActivity : AppCompatActivity() {
     private var exoLastTapX = 0f
     private var exoLastTapY = 0f
     private var exoAspectRatioIndex = 0
+    private val exoAspectModes = arrayOf(
+        ExoAspectMode("Fit", AspectRatioFrameLayout.RESIZE_MODE_FIT),
+        ExoAspectMode("Zoom", AspectRatioFrameLayout.RESIZE_MODE_ZOOM),
+        ExoAspectMode("Fixed Width", AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH),
+        ExoAspectMode("Fixed Height", AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT),
+        ExoAspectMode("1.43:1 IMAX", AspectRatioFrameLayout.RESIZE_MODE_FIT, 1.43f),
+        ExoAspectMode("1.90:1 IMAX", AspectRatioFrameLayout.RESIZE_MODE_FIT, 1.90f),
+        ExoAspectMode("16:9", AspectRatioFrameLayout.RESIZE_MODE_FIT, 16f / 9f),
+        ExoAspectMode("4:3", AspectRatioFrameLayout.RESIZE_MODE_FIT, 4f / 3f),
+        ExoAspectMode("21:9", AspectRatioFrameLayout.RESIZE_MODE_FIT, 21f / 9f),
+        ExoAspectMode("2.39:1 Scope", AspectRatioFrameLayout.RESIZE_MODE_FIT, 2.39f),
+    )
 
     private lateinit var splashOverlay: FrameLayout
     private lateinit var blobTransferManager: ShareCastBridge.BlobTransferManager
@@ -270,7 +329,7 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
             ),
         )
-        exoPlayerView = PlayerView(this).apply {
+        exoPlayerView = FastMojoPlayerView(this).apply {
             visibility = View.GONE
             setBackgroundColor(Color.BLACK)
             useController = true
@@ -1559,24 +1618,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Cycle through native aspect-ratio modes: Fit → Zoom → Fixed Width → Fixed Height. */
+    /** Cycle through native aspect-ratio modes and exact presets (including 2.39:1 Scope). */
     private fun cycleExoPlayerAspectRatio() {
-        val modes = intArrayOf(
-            AspectRatioFrameLayout.RESIZE_MODE_FIT,
-            AspectRatioFrameLayout.RESIZE_MODE_ZOOM,
-            AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH,
-            AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT,
-        )
-        exoAspectRatioIndex = (exoAspectRatioIndex + 1) % modes.size
-        exoPlayerView.resizeMode = modes[exoAspectRatioIndex]
-        val label = when (modes[exoAspectRatioIndex]) {
-            AspectRatioFrameLayout.RESIZE_MODE_FIT -> "Fit"
-            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom"
-            AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH -> "Fixed Width"
-            AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT -> "Fixed Height"
-            else -> "Unknown"
-        }
-        exoShowGestureHud("Aspect: $label")
+        exoAspectRatioIndex = (exoAspectRatioIndex + 1) % exoAspectModes.size
+        val mode = exoAspectModes[exoAspectRatioIndex]
+        exoPlayerView.applyAspectRatioOverride(mode.aspectRatio)
+        exoPlayerView.resizeMode = mode.resizeMode
+        exoShowGestureHud("Aspect: ${mode.label}")
     }
 
     private fun exoShowGestureHud(label: String) {
