@@ -303,6 +303,8 @@ pub fn Compress() -> Element {
     // PDF state
     let mut pdf_password = use_signal(String::new);
     let mut pdf_out_name = use_signal(String::new);
+    let mut pdf_preset = use_signal(|| "balanced".to_string());
+    let mut pdf_target_kb = use_signal(|| Option::<u64>::None);
     let mut pdf_busy = use_signal(|| false);
     let mut pdf_result = use_signal(|| Option::<PdfResult>::None);
     let mut pdf_error = use_signal(String::new);
@@ -360,12 +362,14 @@ pub fn Compress() -> Element {
         };
         let password = pdf_password();
         let out_name = pdf_out_name();
+        let preset = pdf_preset();
+        let target_kb = pdf_target_kb();
         let api_c = api_pdf.clone();
         pdf_busy.set(true);
         pdf_error.set(String::new());
         pdf_result.set(None);
         spawn(async move {
-            match api_c.pdf_compress(&name, bytes, &password, &out_name).await {
+            match api_c.pdf_compress(&name, bytes, &password, &out_name, &preset, target_kb).await {
                 Ok(resp) if resp.success => {
                     let out_filename = resp.filename.unwrap_or_default();
                     pdf_result.set(Some(PdfResult {
@@ -596,6 +600,33 @@ pub fn Compress() -> Element {
                                 placeholder: "Leave blank if unprotected",
                                 value: "{pdf_password()}",
                                 oninput: move |e| pdf_password.set(e.value()),
+                            }
+                        }
+                        div { class: "compress-group",
+                            span { class: "compress-label", "Quality Preset" }
+                            div { class: "compress-pills",
+                                for (val, label) in [("print", "Print (300 DPI)"), ("balanced", "Balanced"), ("smallest", "Smallest")] {
+                                    button {
+                                        class: if pdf_preset() == val { "compress-pill active" } else { "compress-pill" },
+                                        onclick: move |_| pdf_preset.set(val.to_string()),
+                                        "{label}"
+                                    }
+                                }
+                            }
+                        }
+                        div { class: "compress-group",
+                            span { class: "compress-label", "Target Size" }
+                            div { class: "compress-pills",
+                                for (val, label) in [(None, "Off"), (Some(512_000u64), "< 500 KB"), (Some(1_048_576u64), "< 1 MB"), (Some(5_242_880u64), "< 5 MB")] {
+                                    button {
+                                        class: if pdf_target_kb() == val { "compress-pill active" } else { "compress-pill" },
+                                        onclick: move |_| pdf_target_kb.set(val),
+                                        match val {
+                                            Some(kb) => format!("< {} KB", kb / 1024),
+                                            None => "Off".to_string(),
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

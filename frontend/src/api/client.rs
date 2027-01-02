@@ -1305,6 +1305,8 @@ impl ApiClient {
         bytes: Vec<u8>,
         password: &str,
         output_name: &str,
+        preset: &str,
+        target_size_kb: Option<u64>,
     ) -> Result<PdfCompressResponse, String> {
         self.post_multipart(
             "/api/pdf/compress",
@@ -1312,6 +1314,11 @@ impl ApiClient {
             vec![
                 ("password", password.to_string()),
                 ("output_name", output_name.to_string()),
+                ("preset", preset.to_string()),
+                (
+                    "target_size_kb",
+                    target_size_kb.map(|v| v.to_string()).unwrap_or_default(),
+                ),
             ],
         )
         .await

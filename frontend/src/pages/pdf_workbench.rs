@@ -2269,7 +2269,7 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                                                 let outn = output_name();
                                                 busy.set(true);
                                                 spawn(async move {
-                                                    match api.pdf_compress(&fname, bytes, &pwd, &outn).await {
+                                                    match api.pdf_compress(&fname, bytes, &pwd, &outn, "balanced", None).await {
                                                         Ok(res) if res.success => {
                                                             let out = res.filename.unwrap_or_default();
                                                             let orig = res.original_bytes.unwrap_or(0);

@@ -510,6 +510,8 @@ async def pdf_compress_endpoint(
     file: UploadFile = File(...),
     password: str = Form(""),
     output_name: str = Form(""),
+    preset: str = Form("balanced"),
+    target_size_kb: Optional[int] = Form(None),
 ) -> dict:
     try:
         content = await _read_pdf_upload(file)
@@ -518,6 +520,8 @@ async def pdf_compress_endpoint(
             source_name=file.filename or "document.pdf",
             password=password,
             output_name=output_name,
+            preset=preset,
+            target_size_kb=target_size_kb,
         )
     except HTTPException:
         raise

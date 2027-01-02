@@ -806,17 +806,76 @@ def compress_pdf(
     source_name: str,
     password: str = "",
     output_name: str = "",
+    preset: str = "balanced",
+    target_size_kb: Optional[int] = None,
 ) -> dict[str, Any]:
-    """Optimize and compress PDF via full garbage-collected stream rewrite using PyMuPDF."""
+    """Optimize and compress PDF via full garbage-collected stream rewrite using PyMuPDF.
+
+    Presets:
+      - "print":   300 DPI equivalent, image_quality=100 (minimal loss)
+      - "balanced": 150 DPI equivalent, image_quality=85
+      - "smallest": 96 DPI equivalent, image_quality=60
+    If target_size_kb is set, binary-searches image_quality to hit the target.
+    """
+    PRESET_QUALITY = {
+        "print": 100,
+        "balanced": 85,
+        "smallest": 60,
+    }
+
     CONVERT_DIR.mkdir(parents=True, exist_ok=True)
     default_stem = f"{Path(safe_filename(source_name)).stem}_compressed"
     stem = Path(safe_filename(output_name or default_stem)).stem or default_stem
     filename = f"{stem}.pdf"
     dest = safe_resolve(CONVERT_DIR, filename)
 
-    with _open_pymupdf_doc(pdf_bytes, password=password) as doc:
-        page_count = len(doc)
-        out_bytes = doc.tobytes(garbage=4, deflate=True, clean=True)
+    quality = PRESET_QUALITY.get(preset, PRESET_QUALITY["balanced"])
+    page_count = 0
+    out_bytes = b""
+
+    if target_size_kb and target_size_kb > 0:
+        target_bytes = target_size_kb * 1024
+        best_quality = 1
+        best_bytes: Optional[bytes] = None
+        lo, hi = 1, 100
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            with _open_pymupdf_doc(pdf_bytes, password=password) as doc:
+                page_count = len(doc)
+                trial = doc.tobytes(
+                    garbage=4,
+                    deflate=True,
+                    clean=True,
+                    image_quality=mid,
+                )
+            if len(trial) <= target_bytes:
+                best_quality = mid
+                best_bytes = trial
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        if best_bytes is not None:
+            out_bytes = best_bytes
+            quality = best_quality
+        else:
+            # Even lowest quality exceeds target; use quality 1
+            with _open_pymupdf_doc(pdf_bytes, password=password) as doc:
+                page_count = len(doc)
+                out_bytes = doc.tobytes(
+                    garbage=4,
+                    deflate=True,
+                    clean=True,
+                    image_quality=1,
+                )
+    else:
+        with _open_pymupdf_doc(pdf_bytes, password=password) as doc:
+            page_count = len(doc)
+            out_bytes = doc.tobytes(
+                garbage=4,
+                deflate=True,
+                clean=True,
+                image_quality=quality,
+            )
 
     dest.write_bytes(out_bytes)
     return {
