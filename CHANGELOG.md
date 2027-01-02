@@ -2,6 +2,13 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.82]
+### Fixed
+- **PDF compression presets & target-size (`pdf_studio.py`)** — Replaced invalid `doc.tobytes(..., image_quality=...)` kwarg with PyMuPDF `doc.rewrite_images(dpi_target=dpi, quality=q)` before `doc.tobytes(garbage=4, deflate=True, clean=True)`, fixing `test_pdf_cli.py` and `test_pdf_studio.py` failures from `v0.9.80-pdf-compress-presets` & `v0.9.81-opus-audio`.
+
+### Docs
+- Updated `troubleshoot_assist.md` with pattern #13.
+
 ## [v0.9.79]
 ### Fixed
 - **Batch Rename modal compile fix (`files_modals.rs`)** — Moved `chip_name`/`chip_n`/`chip_n3`/`chip_date`/`chip_ext`/`pattern_hint` into `FilesBatchRenameModal` and removed unused copies from `files.rs` (`E0425`).

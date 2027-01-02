@@ -94,6 +94,11 @@ Quick-reference playbook for agents working in this repo so we catch build failu
 - **Symptom:** `AssertionError: 'text' not found in {'rect': ...}` after adding PPTX arrow/shape classification.
 - **Fix:** When a PPTX `roundRect` / geometric shape carries text runs, assert against `by_kind.get("text") or by_kind.get("rect")` (or update the test to match the intentional shape `kind`).
 
+### 13. PyMuPDF `doc.tobytes()` Has No `image_quality=` Argument
+- **Seen in:** `v0.9.80-pdf-compress-presets` (`run 53259524762`) & `v0.9.81-opus-audio` (`run 53260034845`) — broke `test_pdf_cli.py` and `test_pdf_studio.py`.
+- **Symptom:** `TypeError: Document.write() got an unexpected keyword argument 'image_quality'`.
+- **Fix:** Call `doc.rewrite_images(dpi_target=dpi, quality=q)` before `doc.tobytes(garbage=4, deflate=True, clean=True)` (guard with `hasattr(doc, "rewrite_images")`).
+
 ---
 
 ## Pre-Push Checklist (Every Bump)
