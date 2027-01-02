@@ -1,6 +1,6 @@
-# FastMojoApp (FMA) ⚡ v0.9.82
+# FastMojoApp (FMA) ⚡ v0.9.83
 
-[![Version](https://img.shields.io/badge/Version-v0.9.82-6366f1?style=for-the-badge)](https://github.com/Jayanth0721/FastMojoApp-FMA/releases/tag/v0.9.82)
+[![Version](https://img.shields.io/badge/Version-v0.9.83-6366f1?style=for-the-badge)](https://github.com/Jayanth0721/FastMojoApp-FMA/releases/tag/v0.9.83-media-info-sheet)
 [![GitHub Downloads](https://img.shields.io/github/downloads/Jayanth0721/FastMojoApp-FMA/total?style=for-the-badge&color=2563eb&label=Downloads)](https://github.com/Jayanth0721/FastMojoApp-FMA/releases)
 [![GitHub Release](https://img.shields.io/github/v/release/Jayanth0721/FastMojoApp-FMA?style=for-the-badge&color=0ea5e9)](https://github.com/Jayanth0721/FastMojoApp-FMA/releases)
 [![GitHub Stars](https://img.shields.io/github/stars/Jayanth0721/FastMojoApp-FMA?style=for-the-badge&color=f59e0b)](https://github.com/Jayanth0721/FastMojoApp-FMA/stargazers)
@@ -221,6 +221,31 @@ FastMojoApp-FMA/
 | **LibreOffice** | High-fidelity `DOCX / PPTX → PDF` conversion (optional on Windows if MS Office is absent) | [libreoffice.org](https://www.libreoffice.org/download/download-libreoffice/) |
 | **Tesseract OCR** | Cross-platform OCR fallback (Windows already uses built-in WinRT OCR) | [github.com/tesseract-ocr](https://github.com/tesseract-ocr/tesseract) |
 | **Ollama** | Optional local AI RAG chat inside Knowledge Vault | [ollama.com/download](https://ollama.com/download) |
+
+---
+
+## 🖥️📱 Multiplatform Feature Support Matrix
+
+| Feature | Windows | Linux / macOS | Android | Web / LAN |
+| :--- | :--- | :--- | :--- | :--- |
+| **File Manager & Converter** | ✅ Full | ✅ Full | ✅ Via Web/LAN | ✅ Browser |
+| **PDF Studio** (Merge/Split/Sign/OCR/Annotate) | ✅ Full | ✅ Full | ✅ Via Web/LAN | ✅ Browser |
+| **Compress** (Images `JPG/PNG/WebP/HEIC` & PDF) | ✅ Full | ✅ Full | ✅ Via Web/LAN | ✅ Browser |
+| **CleanUP** (Space Analyzer / duplicates / leftovers) | ✅ Full | ✅ Full | ⚠️ Limited (no root) | ✅ Via Web/LAN |
+| **AC3 / EAC3 / OPUS audio** | ✅ Full (FFmpeg) | ✅ Full (FFmpeg) | ⚠️ MediaCodec dependent | ✅ Browser (web codecs) |
+| **Media Theatre / Video Player** | ✅ Full | ✅ Full | ✅ ExoPlayer native | ✅ HTML5 video |
+| **Privacy** (Zero cloud, local-only) | ✅ All platforms | ✅ All platforms | ✅ All platforms | ✅ All platforms |
+| **Movie Party & Wireless Cast** | ✅ Full | ✅ Full | ✅ Via Web/LAN | ✅ Browser |
+| **Knowledge Vault** (Markdown notes + graph) | ✅ Full | ✅ Full | ✅ Via Web/LAN | ✅ Browser |
+
+Legend: ✅ Native support · ⚠️ Platform-dependent · **(Via Web/LAN)** = accessible from mobile/tablet through your PC server (`--host 0.0.0.0 --port 8000`).
+
+Cross-platform notes:
+- **Compress** runs fully offline via `/compress` — quality presets (`Print` / `Balanced` / `Smallest` / `Max Quality`), optional target-size limits, max-width resize, and live before/after delta on every platform the server runs on.
+- **CleanUP** Space Analyzer inspects folder sizes, large files, and duplicates (size + partial hash). Windows includes a read-only leftover-scan preview; Android is scoped to app-accessible storage (no root, no other-app `/data/data/*` caches).
+- **PDF Studio** is separated from Convert — load a PDF once and work across Merge/Split/Sign/OCR/Annotate without re-uploading, live inside PDF Studio on Windows/Linux/macOS, reachable from Android/Web over LAN.
+- **AC3 / OPUS / EAC3** audio has full parity on desktop via FFmpeg (`AUDIO_EXTENSIONS`, `?downmix=1` stereo AAC remux). On Android, native ExoPlayer relies on device `MediaCodec` (no bundled FFmpeg decoder extension).
+- **Privacy** is uniform across all platforms — zero cloud servers, zero telemetry, zero ads. See [PRIVACY.md](PRIVACY.md) for the full policy.
 
 ---
 
