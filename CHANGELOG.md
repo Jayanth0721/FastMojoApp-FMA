@@ -2,6 +2,10 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.75]
+### Changed
+- **Auto-load gallery on scroll (initial 300)** — Replaced manual 200-item `Show more` tapping in **Photos**, **Videos**, and **Audio** with automatic `IntersectionObserver` + `MutationObserver` pagination (`rootMargin: 600px`). First paint renders 300 items cleanly and appends `+300` seamlessly as you scroll.
+
 ## [v0.9.73]
 ### Added
 - **Compress (Images & PDF)** — Added a dedicated `/compress` page with a blueprint isometric vice-press icon, wired into the sidebar, Command Palette, and Home Quick Actions. Compress JPG, PNG, WebP, and HEIC images 100% offline with quality presets (`Max Quality 90%`, `Balanced 78%`, `Compact 60%`), optional target-size limits (`< 500 KB`, `< 1 MB`), and max-width resizing. Compress PDFs using the built-in local PDF optimizer with live before/after size savings.

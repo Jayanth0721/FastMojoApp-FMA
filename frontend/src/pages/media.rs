@@ -326,7 +326,53 @@ pub fn Media() -> Element {
     let nav_lf = use_navigator();
     let mut gallery_viewer_items = use_signal(Vec::<LocalFolderItem>::new);
     let mut gallery_viewer_index = use_signal(|| None::<usize>);
-    let mut gallery_render_limit = use_signal(|| 200usize);
+    let mut gallery_render_limit = use_signal(|| 300usize);
+    use_effect(move || {
+        let _ = document::eval(
+            r#"
+            (function() {
+                if (window.__fmaGalleryAutoLoadInstalled) return;
+                window.__fmaGalleryAutoLoadInstalled = true;
+                var cooling = false;
+                var io = new IntersectionObserver(function(entries) {
+                    if (cooling) return;
+                    for (var i = 0; i < entries.length; i++) {
+                        if (entries[i].isIntersecting) {
+                            var btn = entries[i].target;
+                            cooling = true;
+                            try { btn.click(); } catch (_) {}
+                            setTimeout(function() {
+                                cooling = false;
+                                if (btn && btn.isConnected) {
+                                    var r = btn.getBoundingClientRect();
+                                    if (r.top < window.innerHeight + 600) {
+                                        try { btn.click(); } catch (_) {}
+                                    }
+                                }
+                            }, 180);
+                            break;
+                        }
+                    }
+                }, { rootMargin: '600px 0px' });
+                var observed = new WeakSet();
+                function scan() {
+                    var btns = document.querySelectorAll('[data-lf-load-more="1"]');
+                    for (var j = 0; j < btns.length; j++) {
+                        if (!observed.has(btns[j])) {
+                            observed.add(btns[j]);
+                            io.observe(btns[j]);
+                        }
+                    }
+                }
+                var mo = new MutationObserver(scan);
+                if (document.body) {
+                    mo.observe(document.body, { childList: true, subtree: true });
+                }
+                scan();
+            })();
+            "#,
+        );
+    });
     let mut gallery_touch_start_x = use_signal(|| None::<f64>);
     let mut gallery_info_open = use_signal(|| false);
     let mut gallery_chrome_visible = use_signal(|| true);
@@ -3025,8 +3071,9 @@ pub fn Media() -> Element {
                                                             button {
                                                                 class: "btn-secondary",
                                                                 r#type: "button",
-                                                                onclick: move |_| gallery_render_limit.set(gallery_render_limit() + 200),
-                                                                "Show more ({shown_count} / {total_aud})"
+                                                                "data-lf-load-more": "1",
+                                                                onclick: move |_| gallery_render_limit.set(gallery_render_limit() + 300),
+                                                                "Loading more... ({shown_count} / {total_aud})"
                                                             }
                                                         }
                                                     }
@@ -3250,8 +3297,9 @@ pub fn Media() -> Element {
                                                                 button {
                                                                     class: "btn-secondary",
                                                                     r#type: "button",
-                                                                    onclick: move |_| gallery_render_limit.set(gallery_render_limit() + 200),
-                                                                    "Show more ({shown_count} / {total_sorted_len})"
+                                                                    "data-lf-load-more": "1",
+                                                                    onclick: move |_| gallery_render_limit.set(gallery_render_limit() + 300),
+                                                                    "Loading more... ({shown_count} / {total_sorted_len})"
                                                                 }
                                                             }
                                                         }

@@ -59,7 +59,7 @@ def _has_local_ocr() -> bool:
     return bool(shutil.which("tesseract") or (sys.platform == "win32" and WIN_OCR_SCRIPT.exists()))
 
 
-APP_VERSION = "0.9.73"
+APP_VERSION = "0.9.75"
 GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/Jayanth0721/FastMojoApp-FMA/releases/latest"
 GITHUB_LATEST_RELEASE_PAGE = "https://github.com/Jayanth0721/FastMojoApp-FMA/releases/latest"
 
@@ -238,7 +238,7 @@ def pick_system_file(request: Request) -> dict:
             "Add-Type -AssemblyName System.Windows.Forms; "
             "$d = New-Object System.Windows.Forms.OpenFileDialog; "
             "$d.Title = 'Open Media File in FastMojoApp'; "
-            "$d.Filter = 'Media Files|*.mp4;*.mkv;*.avi;*.mov;*.webm;*.flv;*.wmv;*.m4v;*.mp3;*.wav;*.flac;*.ogg;*.m4a;*.mp4a;*.aac;*.wma;*.jpg;*.jpeg;*.png;*.webp|All Files|*.*'; "
+            "$d.Filter = 'Media Files|*.mp4;*.mkv;*.avi;*.mov;*.webm;*.flv;*.wmv;*.m4v;*.mp3;*.wav;*.flac;*.ogg;*.m4a;*.mp4a;*.aac;*.wma;*.ac3;*.eac3;*.jpg;*.jpeg;*.png;*.webp|All Files|*.*'; "
             "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.FileName }"
         )
         cmd = ["powershell", "-NoProfile", "-STA", "-Command", ps_script]
@@ -276,7 +276,7 @@ def pick_system_files(request: Request) -> dict:
             "$d = New-Object System.Windows.Forms.OpenFileDialog; "
             "$d.Title = 'Add Media Files to Local Library (0 Upload)'; "
             "$d.Multiselect = $true; "
-            "$d.Filter = 'Media Files|*.mp4;*.mkv;*.avi;*.mov;*.webm;*.flv;*.wmv;*.m4v;*.mp3;*.wav;*.flac;*.ogg;*.m4a;*.mp4a;*.aac;*.wma;*.jpg;*.jpeg;*.png;*.webp|All Files|*.*'; "
+            "$d.Filter = 'Media Files|*.mp4;*.mkv;*.avi;*.mov;*.webm;*.flv;*.wmv;*.m4v;*.mp3;*.wav;*.flac;*.ogg;*.m4a;*.mp4a;*.aac;*.wma;*.ac3;*.eac3;*.jpg;*.jpeg;*.png;*.webp|All Files|*.*'; "
             "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $d.FileNames | ForEach-Object { Write-Output $_ } }"
         )
         cmd = ["powershell", "-NoProfile", "-STA", "-Command", ps_script]
