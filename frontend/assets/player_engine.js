@@ -492,19 +492,38 @@
                         if (curTxt) curTxt.innerText = this.fmtTime(cur);
                         if (remTxt) remTxt.innerText = validDur > 0 ? ('-' + this.fmtTime(Math.max(0, validDur - cur))) : '--:--';
                     },
-                    seekAtClientX: function(clientX) {
+                    previewSeekAtClientX: function(clientX) {
                         let v = document.querySelector('.player-video');
                         let t = document.getElementById('theatre-track-wrapper');
-                        if (!v || !t) return;
+                        if (!v || !t) return null;
                         let rect = t.getBoundingClientRect();
-                        if (!rect.width) return;
+                        if (!rect.width) return null;
                         let pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
                         let dur = isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
                         if (dur > 0) {
                             let target = pct * dur;
-                            v.currentTime = target;
                             this.syncScrubberUi(target, dur);
+                            return target;
                         }
+                        return null;
+                    },
+                    commitSeek: function(target) {
+                        let v = document.querySelector('.player-video');
+                        if (!v || !isFinite(target)) return;
+                        let dur = isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+                        if (dur > 0) target = Math.max(0, Math.min(dur, target));
+                        try {
+                            if (Math.abs((v.currentTime || 0) - target) > 0.05) {
+                                v.currentTime = target;
+                            }
+                            if (this.audioCtx && this.audioCtx.state === 'suspended') {
+                                this.audioCtx.resume().catch(function(){});
+                            }
+                        } catch (_) {}
+                    },
+                    seekAtClientX: function(clientX) {
+                        let target = this.previewSeekAtClientX(clientX);
+                        if (target !== null) this.commitSeek(target);
                     },
                     bindScrubber: function() {
                         let self = this;
@@ -512,25 +531,45 @@
                         if (!t || t.dataset.seekBound === '1') return;
                         t.dataset.seekBound = '1';
                         let dragging = false;
+                        let pendingTarget = null;
+                        let wasPlaying = false;
                         t.addEventListener('pointerdown', function(ev) {
                             if (ev.button !== 0 && ev.pointerType === 'mouse') return;
                             ev.stopPropagation();
                             dragging = true;
+                            let v = document.querySelector('.player-video');
+                            wasPlaying = !!(v && !v.paused);
                             if (t.setPointerCapture && ev.pointerId !== undefined) {
                                 try { t.setPointerCapture(ev.pointerId); } catch (_) {}
                             }
-                            self.seekAtClientX(ev.clientX);
+                            // Only preview during drag so we don't spam HTTP 206 seeks & stall WebView decoder.
+                            pendingTarget = self.previewSeekAtClientX(ev.clientX);
                         });
                         t.addEventListener('pointermove', function(ev) {
                             if (!dragging) return;
                             ev.stopPropagation();
-                            self.seekAtClientX(ev.clientX);
+                            pendingTarget = self.previewSeekAtClientX(ev.clientX);
                         });
                         let endDrag = function(ev) {
                             if (!dragging) return;
                             dragging = false;
                             if (t.releasePointerCapture && ev.pointerId !== undefined) {
                                 try { t.releasePointerCapture(ev.pointerId); } catch (_) {}
+                            }
+                            let target = pendingTarget;
+                            pendingTarget = null;
+                            if (target !== null) {
+                                self.commitSeek(target);
+                                let v = document.querySelector('.player-video');
+                                if (v && wasPlaying) {
+                                    v.addEventListener('seeked', function onResume() {
+                                        v.removeEventListener('seeked', onResume);
+                                        if (self.audioCtx && self.audioCtx.state === 'suspended') {
+                                            self.audioCtx.resume().catch(function(){});
+                                        }
+                                        if (v.paused) v.play().catch(function(){});
+                                    });
+                                }
                             }
                         };
                         t.addEventListener('pointerup', endDrag);

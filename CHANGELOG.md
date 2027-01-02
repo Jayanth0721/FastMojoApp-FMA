@@ -2,6 +2,12 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.104]
+### Fixed
+- **Video player seeking stall & stutter (`player_engine.js`, `media.rs`)** — Scrubber now only previews the bar during `pointermove` and commits `v.currentTime` once on `pointerup`/`pointercancel` (stops flooding HTTP `206` seeks & resetting the WebView decoder), resumes `audioCtx` and playback on `seeked`, and bumps `STREAM_CHUNK_BYTES` from `64 KiB → 256 KiB` for 4× fewer stream yields per seek.
+- **Audio / Videos / Local Folder row divider (`___`) (`05-overrides.css`)** — Added `border-bottom: 1px solid rgba(255, 255, 255, 0.10)` + `border-radius: 0` on `.lf-folder-row` list rows (`:last-child` & grid cards exempted).
+- **Light (`[data-theme="light"]`) theme support (`05-overrides.css`)** — Added crisp light-mode surfaces, text colors, and hairline dividers for Audio, Videos, Local Folders (`.lf-shell`, `.lf-topbar`, `.lf-folder-row`, `.lf-audio-card*`, `.lf-popover-menu`), and File Manager (`.fs-shell`, `.fs-pane`, `.fs-toolbar`, `.fs-sidebar`, `.fs-row`, `.fs-list-row`, `.fs-tile`, `.fs-card`).
+
 ## [v0.9.103]
 ### Fixed
 - **Floating document page slider (`.fma-doc-scrubber` in `app.rs`, `05-overrides.css`)** — Fixed selector mismatch (`.acrobat-canvas` → `.acrobat-page-scroll`, added `.fs-quicklook-pdf-page` / `.fs-office-slide` page counting) and raised `z-index: 1090 → 3200` so the `1/21` + `↕` scrubber sits above Quick Look (`2600`).

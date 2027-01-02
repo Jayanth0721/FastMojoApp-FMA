@@ -25,7 +25,7 @@ use crate::config::{safe_filename, safe_resolve};
 use crate::party::extract_viewer_token_with_query;
 use crate::system::AppState;
 
-const STREAM_CHUNK_BYTES: usize = 65_536; // 64 KiB O(1) memory chunks (well below 512 KiB SLO cap)
+const STREAM_CHUNK_BYTES: usize = 262_144; // 256 KiB O(1) memory chunks (below 512 KiB SLO cap, smoother seeking)
 static UPLOAD_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 static TRACK_CACHE_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 static TRACK_REMUX_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
