@@ -3,6 +3,7 @@ pub mod date_picker;
 pub mod dot_loader;
 pub mod fs_jobs_drawer;
 pub mod fs_pane;
+pub mod fs_pane_prefs;
 pub mod fs_quick_look;
 pub mod gesture_prefs;
 pub mod icons;

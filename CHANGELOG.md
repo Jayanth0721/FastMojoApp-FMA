@@ -2,6 +2,16 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.96]
+### Changed
+- **Monolith split Slices 6–11 (refactor, zero behavior change)** — Extracted **1,521 lines** of pure models, constants, and low-level helpers into focused modules:
+  - `pdf_workbench.rs` → `pdf_workbench_model.rs` (types, `ALL_PALETTE_TOOLS`, geometry/history helpers)
+  - `media_player.rs` → `media_player_helpers.rs` (`extract_local_stream_id`, `is_web_playable_audio_codec`, `FPS_SETUP_JS`, `EqBandSlider`)
+  - `fs_pane.rs` → `fs_pane_prefs.rs` (layout constants, view/sort/compare enums, per-folder preferences)
+  - `pdf_edit.rs` → `pdf_edit_geom.rs` (low-level `lopdf` I/O, page-spec, box inheritance, object helpers)
+  - `fs_office.rs` → `fs_office_types.rs` (preview structs, limits, OOXML/ZIP helpers)
+  - `convert_docs_media.rs` → `convert_formats.rs` (format tables, limits, `TempFileGuard`, filename helpers)
+
 ## [v0.9.95]
 ### Added
 - **Photo Editor Phase 2 polish (`photo_editor.rs`, `05-overrides.css`)** — Added live `52×52px` thumbnail filter previews inside the **Style** tab (`Original`, `Fresh`, `Vintage`, `Film`, `B&W`, `Vivid`), **Text** font selector (`System`, `Serif`, `Mono`, `Impact`) plus `Size` (`18..=96px`) and `X`/`Y` position (`10..=90%`) sliders on canvas, and **Tilt H / Tilt V** skew sliders (`-25°..=25°`) inside the **Crop** tab.
