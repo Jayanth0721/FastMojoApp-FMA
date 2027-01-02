@@ -209,7 +209,9 @@ pub fn Media() -> Element {
     let mut local_browser_query = use_signal(String::new);
     let initial_lf_prefs = load_lf_prefs();
     let mut local_browser_grid = use_signal(|| initial_lf_prefs.grid);
+    let layout_mode = initial_lf_prefs.layout_mode.clone();
     let mut lf_prefs = use_signal(move || initial_lf_prefs.clone());
+    lf_layout_mode.set(layout_mode);
     let mut lf_view_open = use_signal(|| false);
     let mut lf_draft = use_signal(load_lf_prefs);
     let mut lf_fields_open = use_signal(|| false);
@@ -2180,6 +2182,7 @@ pub fn Media() -> Element {
                                                                     local_browser_grid.set(!is_list);
                                                                     let mut p = lf_prefs.read().clone();
                                                                     p.grid = !is_list;
+                                                            p.layout_mode = mode_s.clone();
                                                                     save_lf_prefs(&p);
                                                                     lf_prefs.set(p);
                                                                     lf_view_menu_open.set(false);

@@ -227,8 +227,8 @@ ote-bob) with prefers-reduced-motion support; old CSS fallback classes hidden (d
 ---
 
 ### UI Polish Queue (Added @ `v0.9.82`)
-- [ ] **Audio section row divider line (`___`)** — add a crisp subtle horizontal divider line between audio items matching the File Manager list row divider style.
-- [ ] **Persistent per-section layout preference** — save the chosen layout mode (`Grid` / `List` / `Waterfall` / etc.) per section (`localStorage`) so it persists across navigation and app restarts until the user explicitly changes it.
+- [x] **Audio section row divider line (`___`)** — add a crisp subtle horizontal divider line between audio items matching the File Manager list row divider style. Done in `frontend/assets/styles/05-overrides.css`: `.lf-audio-card` now has `border-bottom: 1px solid rgba(255, 255, 255, 0.08)` with last-child exemption.
+- [x] **Persistent per-section layout preference** — save the chosen layout mode (`Grid` / `List` / `Waterfall` / etc.) per section (`localStorage`) so it persists across navigation and app restarts until the user explicitly changes it. Done: `LfViewPrefs` gained `layout_mode` field in `frontend/src/pages/media_helpers.rs`; `media.rs` initializes `lf_layout_mode` from persisted prefs and writes `layout_mode` back on every layout switch.
 
 ---
 

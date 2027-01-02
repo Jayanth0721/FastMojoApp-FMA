@@ -76,6 +76,7 @@ pub(super) fn format_file_size(bytes: u64) -> String {
 #[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct LfViewPrefs {
     pub(super) view_mode: String, // "all", "files", "folders"
+    pub(super) layout_mode: String, // "grid" | "waterfall" | "list"
     pub(super) grid: bool,
     pub(super) sort_by: String, // "title", "date", "length", "size", "resolution", "type"
     pub(super) ascending: bool,
@@ -94,6 +95,7 @@ impl Default for LfViewPrefs {
     fn default() -> Self {
         Self {
             view_mode: "all".to_string(),
+            layout_mode: "grid".to_string(),
             grid: false,
             sort_by: "title".to_string(),
             ascending: true,
