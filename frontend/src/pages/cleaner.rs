@@ -12,6 +12,10 @@ use crate::components::toast::{use_toast, ToastState};
 
 const SCAN_LIMIT: usize = 60;
 
+fn is_android_scan_path(path: &str) -> bool {
+    path.starts_with("/storage/")
+}
+
 fn friendly_scan_label(path: &str, name: &str) -> String {
     let trimmed = path.trim().trim_end_matches('/');
     if trimmed == "/storage/emulated/0" || name.trim() == "0" && trimmed.contains("emulated") {
@@ -546,11 +550,10 @@ pub fn CleanUp() -> Element {
                     p { "Scanning folder." }
                 }
             } else if let Some(ref sc) = current_scan {
-                let sc_is_android = sc.path.starts_with("/storage/");
                 div { class: "cleaner-summary-grid",
                     div { class: "cleaner-stat-card",
                         span { class: "cleaner-stat-label", "Scanned size" }
-                        strong { class: "cleaner-stat-value", "{fmt_bytes_unit(sc.total_bytes, sc_is_android)}" }
+                        strong { class: "cleaner-stat-value", "{fmt_bytes_unit(sc.total_bytes, is_android_scan_path(&sc.path))}" }
                         span { class: "cleaner-stat-sub", "{friendly_scan_label(&sc.path, &sc.name)} · accessible files" }
                     }
                     div { class: "cleaner-stat-card",

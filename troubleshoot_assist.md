@@ -132,6 +132,16 @@ Quick-reference playbook for agents working in this repo so we catch build failu
   3. Only trim an import symbol when **every** symbol in that import line is absent from the remaining file (never trim `Ordering` just because `AtomicU64` moved).
   4. Verify every collection/std type (`BTreeMap`, `HashMap`, `HashSet`, `Mutex`, `Path`) used in the extracted module is explicitly imported in its header.
 
+### 18. Unenabled `web_sys` Feature (`Window::navigator()` `E0599`)
+- **Seen in:** `v0.9.99` (`run 53321196602`) and `v0.9.100` (`run 53323245570`, `frontend/src/pages/cleaner.rs:33`).
+- **Symptom:** `error[E0599]: no method named 'navigator' found for struct 'Window' in the current scope` during `dx build` WASM bundle.
+- **Fix:** Don't call `web_sys::Window::navigator()` unless `"Navigator"` is enabled in `frontend/Cargo.toml`. For Android SI vs desktop binary storage units, match the existing `home.rs` convention: `path.starts_with("/storage/")`.
+
+### 19. `let` Statement Inside Dioxus `rsx!` `if let` Block
+- **Seen in:** `v0.9.101` (`run 53324622996`, `frontend/src/pages/cleaner.rs:549`).
+- **Symptom:** `error: expected identifier` pointing at `=` in `let x = ...;` directly inside `rsx! { if let Some(ref sc) = current_scan { let sc_is_android = ...; div { ... } } }`.
+- **Fix:** Never put `let` bindings directly inside `rsx!` blocks; hoist above `rsx!` or call a small helper function inline (`"{fmt_bytes_unit(sc.total_bytes, is_android_scan_path(&sc.path))}"`).
+
 ---
 
 ## Pre-Push Checklist (Every Bump)

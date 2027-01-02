@@ -59,7 +59,7 @@ pub fn pdf_studio_iso_icon(size: u32) -> Element {
 #[component]
 pub fn PdfStudio() -> Element {
     let api = use_api_client();
-    let mut toast = use_toast();
+    let toast = use_toast();
     let nav = use_navigator();
 
     let on_complete = {
@@ -93,6 +93,15 @@ pub fn PdfStudio() -> Element {
                     }
                     h1 { "PDF Studio" }
                     p { "Merge, split, sign, OCR, edit, redact, compress, and organize PDFs on the high-DPI canvas workbench." }
+                }
+                button {
+                    class: "secondary-button",
+                    r#type: "button",
+                    title: "View saved PDFs in Converted",
+                    onclick: move |_| {
+                        let _ = nav.push(Route::Converted {});
+                    },
+                    "Saved PDFs"
                 }
             }
             // PDF Workbench panel (full-featured Acrobat-style workbench)

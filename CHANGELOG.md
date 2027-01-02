@@ -2,6 +2,14 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.102]
+### Fixed
+- **WASM build (`cleaner.rs`)** — Replaced `let sc_is_android = ...;` inside Dioxus `rsx!` `if let` block (`error: expected identifier` on `v0.9.101`) with `is_android_scan_path(&sc.path)` helper.
+
+### Changed
+- **PDF Studio (`pdf_studio.rs`, `pdf_workbench.rs`)** — Added `Saved PDFs` header shortcut (`Route::Converted {}`) and removed unused `mut` warnings on `toast` and `continuous_pages`.
+- **Docs (`troubleshoot_assist.md`)** — Added Patterns #18 (`web_sys::Window::navigator()` `E0599`) and #19 (`let` inside `rsx!`).
+
 ## [v0.9.101]
 ### Fixed
 - **WASM build (`cleaner.rs`)** — Replaced `web_sys::Window::navigator()` (missing `Navigator` feature, `E0599` on `v0.9.99`/`v0.9.100`) with `sc.path.starts_with("/storage/")`, matching `home.rs`.

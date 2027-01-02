@@ -50,7 +50,7 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
     let mut canvas_fit_width = use_signal(|| true);
     let mut canvas_rotate = use_signal(|| 0i32);
     let mut page_image = use_signal(String::new);
-    let mut continuous_pages = use_signal(HashMap::<usize, String>::new);
+    let continuous_pages = use_signal(HashMap::<usize, String>::new);
     let page_rendering = use_signal(|| false);
     let mut thumbs = use_signal(HashMap::<usize, String>::new);
     let mut hidden_layers = use_signal(Vec::<String>::new);
