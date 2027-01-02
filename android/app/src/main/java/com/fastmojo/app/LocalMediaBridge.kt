@@ -625,7 +625,7 @@ object LocalMediaBridge {
             // MediaStore.loadThumbnail(), which grabs random images from the same folder.
             return ByteArray(0)
         }
-        val bitmap: Bitmap = runCatching {
+        var bitmap: Bitmap? = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ctx.contentResolver.loadThumbnail(uri, Size(320, 320), null)
             } else if (prefix == "v") {
@@ -645,13 +645,60 @@ object LocalMediaBridge {
                     null,
                 )
             }
-        }.getOrNull() ?: return ByteArray(0)
+        }.getOrNull()
+        // For videos: if MediaStore returned null or a nearly-black frame 0, grab a real frame at 3s / 1s.
+        if (prefix == "v" && (bitmap == null || isNearlyBlackBitmap(bitmap))) {
+            val fallback = extractVideoFrameFallback(ctx, uri)
+            if (fallback != null) {
+                bitmap?.recycle()
+                bitmap = fallback
+            }
+        }
+        val finalBitmap = bitmap ?: return ByteArray(0)
         return runCatching {
             val out = ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 76, out)
-            bitmap.recycle()
+            finalBitmap.compress(Bitmap.CompressFormat.JPEG, 76, out)
+            finalBitmap.recycle()
             out.toByteArray()
         }.getOrDefault(ByteArray(0))
+    }
+
+    private fun isNearlyBlackBitmap(bmp: Bitmap): Boolean {
+        return runCatching {
+            val w = bmp.width.coerceAtLeast(1)
+            val h = bmp.height.coerceAtLeast(1)
+            var sum = 0L
+            var count = 0
+            val stepX = (w / 8).coerceAtLeast(1)
+            val stepY = (h / 8).coerceAtLeast(1)
+            var y = stepY / 2
+            while (y < h) {
+                var x = stepX / 2
+                while (x < w) {
+                    val px = bmp.getPixel(x, y)
+                    val lum = ((px shr 16) and 0xFF) + ((px shr 8) and 0xFF) + (px and 0xFF)
+                    sum += lum / 3
+                    count++
+                    x += stepX
+                }
+                y += stepY
+            }
+            count > 0 && (sum / count) < 12
+        }.getOrDefault(false)
+    }
+
+    private fun extractVideoFrameFallback(ctx: Context, uri: Uri): Bitmap? {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(ctx, uri)
+            mmr.getFrameAtTime(3_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: mmr.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { mmr.release() }
+        }
     }
 
     private val LOCAL_STREAM_ID_RE = Regex("/api/media/local-stream/([vai]_\\d+)(?:$|[?#])")

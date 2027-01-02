@@ -480,6 +480,9 @@ pub(super) fn MediaPlayerModal(
     });
 
     let mut queue = use_signal(|| playlist.clone());
+    use_effect(use_reactive(&playlist, move |pl| {
+        queue.set(pl);
+    }));
     let mut repeat_mode = use_signal(|| "off".to_string());
     let mut is_shuffle = use_signal(|| false);
     let mut dragged_index = use_signal(|| None::<usize>);
@@ -984,7 +987,7 @@ pub(super) fn MediaPlayerModal(
                         if (fill) fill.style.width = pct + '%';
                         if (thumb) thumb.style.left = pct + '%';
                         if (curTxt) curTxt.innerText = this.fmtTime(cur);
-                        if (remTxt) remTxt.innerText = '-' + this.fmtTime(Math.max(0, validDur - cur));
+                        if (remTxt) remTxt.innerText = validDur > 0 ? ('-' + this.fmtTime(Math.max(0, validDur - cur))) : '--:--';
                     },
                     seekAtClientX: function(clientX) {
                         let v = document.querySelector('.player-video');
@@ -1047,6 +1050,7 @@ pub(super) fn MediaPlayerModal(
                             self.syncScrubberUi(v.currentTime || 0, v.duration || 0);
                         };
                         v.onloadedmetadata = updateMeta;
+                        v.ondurationchange = updateMeta;
                         if (v.readyState >= 1) updateMeta();
                         v.ontimeupdate = function() {
                             self.syncScrubberUi(v.currentTime || 0, v.duration || 0);

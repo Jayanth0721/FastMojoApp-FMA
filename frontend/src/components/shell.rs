@@ -61,7 +61,6 @@ pub fn AppShell() -> Element {
             Route::CleanUp {} => "/cleaner".to_string(),
             Route::Compress {} => "/compress".to_string(),
             Route::Tutorial {} => "/tutorial".to_string(),
-            Route::Roadmap {} => "/roadmap".to_string(),
             Route::About {} => "/about".to_string(),
             Route::Trash {} => "/trash".to_string(),
             Route::Settings {} => "/settings".to_string(),
@@ -456,13 +455,6 @@ pub fn AppShell() -> Element {
                         onclick: move |_| mobile_open.set(false),
                         Icon { kind: IconKind::File, size: 17 }
                         span { "Guide" }
-                    }
-                    Link {
-                        class: if matches!(current_route, Route::Roadmap {}) { "sidebar-link active" } else { "sidebar-link" },
-                        to: Route::Roadmap {},
-                        onclick: move |_| mobile_open.set(false),
-                        Icon { kind: IconKind::List, size: 17 }
-                        span { "Future Work" }
                     }
                     Link {
                         class: if matches!(current_route, Route::About {}) { "sidebar-link active" } else { "sidebar-link" },

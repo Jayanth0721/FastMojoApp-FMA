@@ -14,7 +14,7 @@ use crate::components::update_modal::{
 };
 use crate::pages::{
     About, CleanUp, Compress, Convert, Converted, Files, Home, LostAtSeaView, Media, MoviePartyView, NotFound,
-    PdfStudio, Roadmap, Settings, TransferView, Trash, Tutorial, Vault, WatchStream,
+    PdfStudio, Settings, TransferView, Trash, Tutorial, Vault, WatchStream,
 };
 
 const CSS_BASE: Asset = asset!("/assets/styles/01-base.css");
@@ -136,8 +136,6 @@ pub enum Route {
     Compress {},
     #[route("/tutorial")]
     Tutorial {},
-    #[route("/roadmap")]
-    Roadmap {},
     #[route("/about")]
     About {},
     #[route("/trash")]

@@ -2,6 +2,15 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.94]
+### Fixed
+- **Video swipe left/right root cause (`media.rs`, `media_player.rs`)** — Local Android videos previously received the empty server `ordered_names` list, so `#theatre-prev-btn` / `#theatre-next-btn` were never rendered in the DOM. Now builds `player_playlist` from local folder/timeline items matching the same category and syncs `queue` reactively when switching items.
+- **Black / broken video thumbnails (`LocalMediaBridge.kt`)** — Detects `null` or nearly-black frame-0 video thumbnails and falls back to `MediaMetadataRetriever.getFrameAtTime(3s → 1s → 0s)`.
+- **Duration `-00:00` while playing (`media_player.rs`)** — Bound `ondurationchange = updateMeta` and shows `--:--` instead of `-00:00` when WebView reports `NaN` / `Infinity` duration.
+
+### Changed
+- **Removed `Future Work` page** — Deleted `roadmap.rs` and removed the `Future Work` sidebar entry and `/roadmap` route; moved the single pinned `PDF section improvements required` sticky note into **About** (`about.rs`).
+
 ## [v0.9.93]
 ### Added
 - **Sidebar isometric icons (`Compress` & `PDF Studio`)** — Replaced generic icons with the blueprint isometric vice-press icon (`Compress`) and a custom stacked-document + blue-strap + 3-folder isometric icon (`PDF Studio` / Workbench).

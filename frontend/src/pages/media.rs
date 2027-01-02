@@ -1433,31 +1433,69 @@ pub fn Media() -> Element {
                 !["mp3", "wav", "flac", "ogg", "m4a", "mp4a", "aac", "wma", "opus"]
                     .contains(&ext.as_str())
             }) {
-                MediaPlayerModal {
-                    item: item.clone(),
-                    playlist: ordered_names.clone(),
-                    on_select: {
-                        let api = api.clone();
-                        let all_entries = all_entries.clone();
-                        move |next_name: String| {
-                            if let Some(target) = all_entries.iter().find(|e| e.name == next_name) {
-                                active_player_item.set(Some(play_item_from_display(target)));
-                            } else {
-                                active_player_item.set(Some(ActivePlayItem {
-                                    url: api.media_url(&next_name),
-                                    name: next_name,
-                                    is_local: false,
-                                    size: None,
-                                    modified: None,
-                                    width: None,
-                                    height: None,
-                                    dpi: None,
-                                    bit_depth: None,
-                                    path: None,
-                                }));
-                            }
-                        }
-                    },
+                {
+                    let local_video_pool: Vec<LocalFolderItem> = {
+                        let folder_snap = local_folder_items.read().clone();
+                        let all_snap = lf_all_files.read().clone();
+                        let base = if !folder_snap.is_empty() && folder_snap.iter().any(|it| it.name == item.name) {
+                            folder_snap
+                        } else {
+                            all_snap
+                        };
+                        let want_cat = if ["jpg", "jpeg", "png", "webp", "gif", "bmp", "svg", "heic"]
+                            .contains(&item.name.rsplit('.').next().unwrap_or("").to_lowercase().as_str())
+                        {
+                            "image"
+                        } else {
+                            "video"
+                        };
+                        base.into_iter()
+                            .filter(|it| it.category.eq_ignore_ascii_case(want_cat))
+                            .collect()
+                    };
+                    let player_playlist: Vec<String> = if item.is_local && !local_video_pool.is_empty() {
+                        local_video_pool.iter().map(|it| it.name.clone()).collect()
+                    } else {
+                        ordered_names.clone()
+                    };
+                    let api_sel = api.clone();
+                    let all_entries_sel = all_entries.clone();
+                    rsx! {
+                        MediaPlayerModal {
+                            item: item.clone(),
+                            playlist: player_playlist,
+                            on_select: move |next_name: String| {
+                                if let Some(lit) = local_video_pool.iter().find(|e| e.name == next_name) {
+                                    let s_url = api_sel.local_stream_url(&lit.url);
+                                    active_player_item.set(Some(ActivePlayItem {
+                                        name: lit.name.clone(),
+                                        url: s_url,
+                                        is_local: true,
+                                        size: Some(lit.size),
+                                        modified: lit.modified,
+                                        width: lit.width,
+                                        height: lit.height,
+                                        dpi: None,
+                                        bit_depth: None,
+                                        path: lit.path.clone(),
+                                    }));
+                                } else if let Some(target) = all_entries_sel.iter().find(|e| e.name == next_name) {
+                                    active_player_item.set(Some(play_item_from_display(target)));
+                                } else {
+                                    active_player_item.set(Some(ActivePlayItem {
+                                        url: api_sel.media_url(&next_name),
+                                        name: next_name,
+                                        is_local: false,
+                                        size: None,
+                                        modified: None,
+                                        width: None,
+                                        height: None,
+                                        dpi: None,
+                                        bit_depth: None,
+                                        path: None,
+                                    }));
+                                }
+                            },
                     on_delete: {
                         let api = api.clone();
                         let all_entries = all_entries.clone();
@@ -1675,6 +1713,8 @@ pub fn Media() -> Element {
                             let _ = document::eval("if (window.FastMojoNative && typeof window.FastMojoNative.postMessage === 'function') { window.FastMojoNative.postMessage(JSON.stringify({ type: 'set_orientation', mode: 'portrait' })); }").await;
                         });
                     },
+                }
+                }
                 }
             }
 

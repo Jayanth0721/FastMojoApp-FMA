@@ -73,7 +73,7 @@ pub fn About() -> Element {
                     }
                     div { class: "tutorial-card-title",
                         span { "FASTMOJOAPP" }
-                        h3 { "FastMojoApp v0.9.93 · AGPL-3.0" }
+                        h3 { "FastMojoApp v0.9.94 · AGPL-3.0" }
                     }
                 }
                 div { class: "tutorial-card-body",
@@ -185,6 +185,33 @@ pub fn About() -> Element {
                             span { strong { "Support the Project: " } "Star the repository on GitHub and share FastMojoApp with anyone who prefers offline, open-source tools." }
                         }
                     }
+                }
+            }
+
+            div { class: "roadmap-sticky-board", style: "margin-top: 8px;",
+                div { class: "sticky-note is-tilt-left",
+                    span { class: "sticky-pin", aria_hidden: "true",
+                        svg {
+                            view_box: "0 0 40 44",
+                            width: "38",
+                            height: "42",
+                            ellipse { cx: "16", cy: "31", rx: "7", ry: "4.6", fill: "rgba(120, 72, 16, 0.38)" }
+                            path { d: "M17.5 22 L15 30", stroke: "#7f1d1d", stroke_width: "3.2", stroke_linecap: "round" }
+                            ellipse { cx: "20", cy: "20", rx: "8.8", ry: "6.4", fill: "#b91c1c" }
+                            circle { cx: "23", cy: "11.5", r: "8", fill: "#ef4444" }
+                            ellipse { cx: "20.2", cy: "8.2", rx: "3", ry: "1.9", transform: "rotate(-28 20.2 8.2)", fill: "#fee2e2", opacity: "0.9" }
+                        }
+                    }
+                    div { class: "sticky-note-body",
+                        span { class: "sticky-note-tag", "01 · UP NEXT" }
+                        strong { class: "sticky-note-title", "PDF section improvements required" }
+                        p { class: "sticky-note-text", "Polish UX, deeper interactive editing, and workflow reliability across PDF Workbench." }
+                        div { class: "sticky-note-footer",
+                            span { class: "sticky-note-dot", aria_hidden: "true" }
+                            span { "Planned" }
+                        }
+                    }
+                    span { class: "sticky-curl", aria_hidden: "true" }
                 }
             }
         }
