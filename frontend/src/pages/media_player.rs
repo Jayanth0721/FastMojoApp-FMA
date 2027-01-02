@@ -2015,7 +2015,7 @@ pub(super) fn MediaPlayerModal(
                                         title: "Live decoded video FPS (requestVideoFrameCallback)",
                                         aria_label: "Live video frame rate counter",
                                         if live_fps() > 0.0 {
-                                            format!("{:.1} FPS", live_fps())
+                                            "{live_fps():.1} FPS"
                                         } else {
                                             "-- FPS"
                                         }

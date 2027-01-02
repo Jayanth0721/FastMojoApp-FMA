@@ -866,6 +866,8 @@ pub struct AppSettings {
     pub app_rating: u8,
     #[serde(default)]
     pub lan_full_access: bool,
+    #[serde(default)]
+    pub show_fps: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

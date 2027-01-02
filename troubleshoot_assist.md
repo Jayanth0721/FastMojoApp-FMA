@@ -104,6 +104,18 @@ Quick-reference playbook for agents working in this repo so we catch build failu
 - **Symptom:** Rust strips the newline & whitespace after `\`, so `// ...` comments out the rest of the entire JS snippet → hard `SyntaxError: Unexpected end of input` on every app launch in Android WebView.
 - **Fix:** Never use `//` comments inside `\`-continued Rust strings (remove them or use `/* ... */` / raw `r#"..."#`).
 
+### 15. Bare `format!(...)` Inside Dioxus `rsx!` `if`/`else` Branch
+- **Seen in:** `v0.9.92` (`run 53308289870`, `src/pages/media_player.rs:2018`).
+- **Symptom:** `dx build` parse/compile error on `if cond { format!("{:.1} FPS", val) } else { "-- FPS" }`.
+- **Fix:** Use Dioxus text interpolation directly (`"{val:.1} FPS"`) instead of bare `format!(...)` inside `rsx!`.
+
+### 16. Use-After-Move & Uncommitted Struct Field (`E0382`, `E0609`)
+- **Seen in:** `v0.9.92` (`run 53308289870`, `pdf_workbench.rs:720` & `settings.rs:64`).
+- **Symptoms:**
+  - `E0382: use of moved value: 'info'` after passing `info` by value into `hydrate_from_inspect(info, ...)`.
+  - `E0609: no field 'show_fps' on type 'types::AppSettings'` when `types.rs` edit was left unstaged.
+- **Fix:** Read scalar fields (`let page_total = info.page_count;`) **before** moving the struct, and always check `git status -s` for related unstaged schema files (`types.rs`, `storage_db.py`) before tagging.
+
 ---
 
 ## Pre-Push Checklist (Every Bump)

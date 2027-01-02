@@ -677,6 +677,7 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                 match api.pdf_inspect_with_password(&fname, raw.clone(), &pwd).await {
                     Ok(info) => {
                         let enc_locked = info.encrypted && info.page_count == 0;
+                        let page_total = info.page_count.max(1).min(12);
                         inspect_sig.set(Some(info.clone()));
                         hydrate_from_inspect(
                             info,
@@ -717,7 +718,6 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                         // Pre-render crisp HiDPI pages (up to 12) for continuous scroll so non-active pages are sharp.
                         let mut crisp_map: HashMap<usize, String> = HashMap::new();
                         cont_sig.set(HashMap::new());
-                        let page_total = info.page_count.max(1).min(12);
                         let crisp_z = z.max(1.35);
                         for pg_k in 1..=page_total {
                             if let Ok(rp) = api.pdf_render_page(&fname, raw.clone(), pg_k, crisp_z, &pwd, &[]).await {

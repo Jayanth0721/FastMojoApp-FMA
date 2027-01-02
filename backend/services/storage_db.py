@@ -23,6 +23,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "media_language": "",
     "app_rating": 0,
     "lan_full_access": False,
+    "show_fps": False,
 }
 
 _DB_LOCK = threading.Lock()
