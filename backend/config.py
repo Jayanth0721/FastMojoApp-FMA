@@ -1,6 +1,7 @@
 """Configuration, directory setup, and path safety utilities."""
 
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -61,8 +62,8 @@ def _apply_saved_storage_config() -> None:
                 for key in list(WORKSPACE_PERMISSIONS.keys()):
                     if key in perms:
                         WORKSPACE_PERMISSIONS[key] = bool(perms[key])
-    except Exception:
-        pass
+    except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+        logging.getLogger(__name__).warning("Ignoring invalid saved storage config: %s", exc)
 
 
 _apply_saved_storage_config()

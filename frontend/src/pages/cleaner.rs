@@ -23,24 +23,11 @@ fn friendly_scan_label(path: &str, name: &str) -> String {
     }
 }
 
-fn fmt_bytes(bytes: u64) -> String {
+fn fmt_bytes_unit(bytes: u64, decimal_si: bool) -> String {
     if bytes == 0 {
         return "0 B".to_string();
     }
-    #[cfg(target_arch = "wasm32")]
-    let base: f64 = {
-        let ua = web_sys::window()
-            .and_then(|w| w.navigator().user_agent().ok())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if ua.contains("android") {
-            1000.0
-        } else {
-            1024.0
-        }
-    };
-    #[cfg(not(target_arch = "wasm32"))]
-    let base: f64 = 1024.0;
+    let base: f64 = if decimal_si { 1000.0 } else { 1024.0 };
     let b = bytes as f64;
     if b < base {
         format!("{bytes} B")
@@ -53,6 +40,10 @@ fn fmt_bytes(bytes: u64) -> String {
     } else {
         format!("{:.2} TB", b / (base * base * base * base))
     }
+}
+
+fn fmt_bytes(bytes: u64) -> String {
+    fmt_bytes_unit(bytes, false)
 }
 
 fn junk_counts(summary: &CleanerJunkSummary, key: &str) -> (usize, u64) {
@@ -555,10 +546,11 @@ pub fn CleanUp() -> Element {
                     p { "Scanning folder." }
                 }
             } else if let Some(ref sc) = current_scan {
+                let sc_is_android = sc.path.starts_with("/storage/");
                 div { class: "cleaner-summary-grid",
                     div { class: "cleaner-stat-card",
                         span { class: "cleaner-stat-label", "Scanned size" }
-                        strong { class: "cleaner-stat-value", "{fmt_bytes(sc.total_bytes)}" }
+                        strong { class: "cleaner-stat-value", "{fmt_bytes_unit(sc.total_bytes, sc_is_android)}" }
                         span { class: "cleaner-stat-sub", "{friendly_scan_label(&sc.path, &sc.name)} · accessible files" }
                     }
                     div { class: "cleaner-stat-card",

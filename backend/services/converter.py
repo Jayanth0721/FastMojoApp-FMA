@@ -321,8 +321,8 @@ def convert_docx_to_pdf(docx_bytes: bytes, out_path: str) -> None:
                 if res.returncode == 0 and os.path.exists(generated_pdf):
                     shutil.move(generated_pdf, out_path)
                     return
-            except Exception:
-                pass
+            except (OSError, subprocess.SubprocessError) as exc:
+                print(f"[converter] LibreOffice DOCX->PDF fallback failed: {exc}")
 
         # 2. Try Word COM if on Windows and configured
         if has_ms_word():
@@ -341,8 +341,8 @@ def convert_docx_to_pdf(docx_bytes: bytes, out_path: str) -> None:
                 finally:
                     word.Quit()
                     pythoncom.CoUninitialize()
-            except Exception:
-                pass
+            except Exception as exc:
+                print(f"[converter] MS Word COM DOCX->PDF fallback failed: {exc}")
 
         # 3. Native ReportLab fallback (100% local, no external suite needed)
         if REPORTLAB_AVAILABLE and DOCX_AVAILABLE:

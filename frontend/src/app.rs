@@ -19,12 +19,14 @@ use crate::pages::{
 
 const CSS_BASE: Asset = asset!("/assets/styles/01-base.css");
 const CSS_MEDIA: Asset = asset!("/assets/styles/02-media.css");
+const CSS_MEDIA_VIEWER: Asset = asset!("/assets/styles/02b-media-viewer.css");
 const CSS_STUDIO: Asset = asset!("/assets/styles/03-studio.css");
 const CSS_FILES: Asset = asset!("/assets/styles/04-files.css");
 const CSS_OVERRIDES: Asset = asset!("/assets/styles/05-overrides.css");
 const ANIME_JS: Asset = asset!("/assets/anime.min.js");
 const MOTION_JS: Asset = asset!("/assets/motion.js");
 const PLAYER_ENGINE_JS: Asset = asset!("/assets/player_engine.js");
+const MUSIC_ENGINE_JS: Asset = asset!("/assets/music_engine.js");
 const PDFJS_JS: Asset = asset!("/assets/pdfjs/pdf.min.js");
 const PDFJS_WORKER_JS: Asset = asset!("/assets/pdfjs/pdf.worker.min.js");
 const PDF_VIEWER_JS: Asset = asset!("/assets/pdf_viewer.js");
@@ -503,6 +505,7 @@ pub fn App() -> Element {
         document::Link { rel: "preload", r#as: "font", r#type: "font/woff2", crossorigin: "anonymous", href: ROBOTO_MEDIUM_WOFF2 }
         document::Link { rel: "stylesheet", href: CSS_BASE }
         document::Link { rel: "stylesheet", href: CSS_MEDIA }
+        document::Link { rel: "stylesheet", href: CSS_MEDIA_VIEWER }
         document::Link { rel: "stylesheet", href: CSS_STUDIO }
         document::Link { rel: "stylesheet", href: CSS_FILES }
         document::Link { rel: "stylesheet", href: CSS_OVERRIDES }
@@ -511,6 +514,7 @@ pub fn App() -> Element {
         document::Script { src: ANIME_JS }
         document::Script { src: MOTION_JS }
         document::Script { src: PLAYER_ENGINE_JS }
+        document::Script { src: MUSIC_ENGINE_JS }
         document::Script { src: PDFJS_JS }
         document::Script { src: PDF_VIEWER_JS }
         ErrorBoundary {

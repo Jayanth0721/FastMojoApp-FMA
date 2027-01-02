@@ -2,6 +2,17 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.101]
+### Fixed
+- **WASM build (`cleaner.rs`)** — Replaced `web_sys::Window::navigator()` (missing `Navigator` feature, `E0599` on `v0.9.99`/`v0.9.100`) with `sc.path.starts_with("/storage/")`, matching `home.rs`.
+
+### Changed
+- **Route parity check (`scripts/check_route_parity.py`)** — Automated FastAPI vs Axum `core-rs` route diff wired into `sanity-checks.yml` (**164/169 = 97.0%** matched).
+- **Static JS extraction (`music_engine.js`)** — Moved 118-line inline `window.__fma_music` / MediaSession bridge out of `music_player.rs` (`812 → 692`) into `frontend/assets/music_engine.js` (auto-checked by CI `node --check`).
+- **Exception hardening (`config.py`, `converter.py`)** — Narrowed silent `except Exception: pass` to targeted exception types + warning/failure logging (`bare except:` = `0`).
+- **CSS split (`02-media.css`)** — Split `8,046` lines cleanly into `02-media.css` (`3,924`) + `02b-media-viewer.css` (`4,122`) preserving exact cascade order.
+- **Playwright smoke test (`scripts/smoke_test.py`)** — Added standalone core-route UI smoke checker across 9 routes.
+
 ## [v0.9.100]
 ### Fixed
 - **Android `core-rs` build (`pdf_edit_redact.rs`)** — Added missing `BTreeMap` import (`use std::collections::{BTreeMap, HashSet};`), fixing `E0425` at line `211`.

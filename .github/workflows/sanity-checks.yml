@@ -27,6 +27,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - name: Route parity report (FastAPI vs core-rs)
+        run: python scripts/check_route_parity.py
       - name: Run version parity, CSS guard, and Python syntax checks
         run: |
           python - <<'PY'
