@@ -1228,6 +1228,34 @@ pub fn FsQuickLook(
                                                                                         div { key: "sel-{si}-{ei}", class: "gdoc-slide-el", style: "{st}" }
                                                                                     }
                                                                                 }
+                "arrow" => {
+                    let dir = match el.shape.as_str() {
+                        "rightArrow" => "is-dir-right",
+                        "leftArrow" => "is-dir-left",
+                        "upArrow" => "is-dir-up",
+                        "downArrow" => "is-dir-down",
+                        _ => "is-dir-complex",
+                    };
+                    let st = format!("left:{lp:.2}%;top:{tp:.2}%;width:{wp:.2}%;height:{hp:.2}%;color:{}", el.color);
+                    rsx! {
+                        div { key: "sel-{si}-{ei}", class: format!("gdoc-slide-el is-arrow {dir}"), style: "{st}" }
+                    }
+                }
+                "connector" => {
+                    let wp = (el.w / sw) * 100.0;
+                    let hp = (el.h / sh) * 100.0;
+                    let rot = if wp > hp { "rotate(0deg)" } else { "rotate(90deg)" };
+                    let st = format!("left:{lp:.2}%;top:{tp:.2}%;width:{wp:.2}%;height:{hp:.2}%;transform:{rot};transform-origin:top left;color:{}", el.color);
+                    rsx! {
+                        div { key: "sel-{si}-{ei}", class: "gdoc-slide-el is-connector", style: "{st}" }
+                    }
+                }
+                "callout" => {
+                    let st = format!("left:{lp:.2}%;top:{tp:.2}%;width:{wp:.2}%;height:{hp:.2}%;background:{};color:#ffffff", el.fill);
+                    rsx! {
+                        div { key: "sel-{si}-{ei}", class: "gdoc-slide-el is-callout", style: "{st}", "{el.text}" }
+                    }
+                }
                                                                                 "chart" => {
                                                                                     let st = format!("left:{lp:.2}%;top:{tp:.2}%;width:{wp:.2}%;height:{hp:.2}%;");
                                                                                     let lines: Vec<&str> = el.text.lines().collect();

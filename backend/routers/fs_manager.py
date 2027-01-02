@@ -54,6 +54,28 @@ def _require_local(request: Request) -> None:
         )
 
 
+def _shape_kind_from_prst(prst: str) -> str:
+    """Classify an OOXML prstGeom preset value into an element kind for rendering."""
+    if prst in ("rightArrow", "leftArrow", "upArrow", "downArrow"):
+        return "arrow"
+    if prst in ("bentUpArrow", "bentDownArrow", "bentRightArrow", "bentLeftArrow"):
+        return "arrow"
+    if prst in ("curvedDownArrow", "curvedUpArrow", "circularArrow", "uturnArrow"):
+        return "arrow"
+    if prst in ("line", "lineInv"):
+        return "connector"
+    if prst in (
+        "rectangularCallout", "roundedRectangularCallout", "ovalCallout",
+        "cloudCallout", "lineCallout", "lineCalloutWithBorder",
+        "lineCalloutWithAccentAndBorder", "lineCallout2",
+        "lineCallout2WithAccentAndBorder", "lineCallout4",
+        "lineCallout4WithAccentAndBorder", "downArrowCallout",
+        "leftArrowCallout", "upArrowCallout", "rightArrowCallout",
+    ):
+        return "callout"
+    return "rect"
+
+
 async def _run_bounded(func, *args, **kwargs):
     """Run blocking filesystem work off the event loop with a short timeout."""
     try:
@@ -1242,10 +1264,13 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                                             shape = sub.attrib["prst"]
                                         elif lt in ("srgbClr", "schemeClr") and not fill:
                                             fill = resolve_clr(sub)
-                                if w > 1.0 and h > 1.0 and fill:
+                                if w > 1.0 and h > 1.0 and (fill or shape in ("rightArrow", "leftArrow", "upArrow", "downArrow",
+                                                                            "bentUpArrow", "bentDownArrow", "bentRightArrow", "bentLeftArrow",
+                                                                            "curvedDownArrow", "curvedUpArrow", "circularArrow", "uturnArrow",
+                                                                            "line", "lineInv")):
                                     static_els.append({
-                                        "kind": "rect", "x": x, "y": y, "w": w, "h": h,
-                                        "text": "", "fill": fill, "color": "",
+                                        "kind": _shape_kind_from_prst(shape), "x": x, "y": y, "w": w, "h": h,
+                                        "text": "", "fill": fill, "color": color if color else "#000000",
                                         "font_size": 0.0, "bold": False, "align": "left", "src": "", "shape": shape,
                                     })
                             elif tg == "pic":
@@ -1593,17 +1618,20 @@ def _extract_office_preview_sync(raw_path: str) -> dict[str, Any]:
                                         if rr.get("font_size", 0.0) > 1.0:
                                             rr["font_size"] *= el_font_scale
                                 elements.append({
-                                    "kind": "text", "x": eff_x, "y": eff_y, "w": eff_w, "h": eff_h,
+                                    "kind": _shape_kind_from_prst(shape), "x": eff_x, "y": eff_y, "w": eff_w, "h": eff_h,
                                     "text": joined, "fill": fill, "color": color,
                                     "font_size": final_font, "font_family": el_font_family,
                                     "bold": bold, "align": align, "src": "", "shape": shape,
                                     "no_wrap": el_no_wrap, "line_spacing": el_line_spacing,
                                     "runs": el_runs,
                                 })
-                            elif fill and w > 1.0 and h > 1.0:
+                            elif (fill or shape in ("rightArrow", "leftArrow", "upArrow", "downArrow",
+                                                    "bentUpArrow", "bentDownArrow", "bentRightArrow", "bentLeftArrow",
+                                                    "curvedDownArrow", "curvedUpArrow", "circularArrow", "uturnArrow",
+                                                    "line", "lineInv")) and w > 1.0 and h > 1.0:
                                 elements.append({
-                                    "kind": "rect", "x": x, "y": y, "w": w, "h": h,
-                                    "text": "", "fill": fill, "color": "",
+                                    "kind": _shape_kind_from_prst(shape), "x": x, "y": y, "w": w, "h": h,
+                                    "text": "", "fill": fill, "color": color if color else "#000000",
                                     "font_size": 0.0, "font_family": "", "bold": False,
                                     "align": "left", "src": "", "shape": shape, "runs": [],
                                 })

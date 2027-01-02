@@ -2357,6 +2357,100 @@
     color: #334155;
 }
 
+/* ---- Arrow shapes (prstGeom: rightArrow, leftArrow, upArrow, downArrow, etc.) ---- */
+.gdoc-slide-el.is-arrow {
+    position: absolute;
+    box-sizing: border-box;
+    overflow: visible;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: currentColor;
+}
+
+/* Simple directional arrows via CSS borders */
+.gdoc-slide-el.is-arrow.is-dir-right {
+    width: 0;
+    height: 0;
+    border-style: solid;
+    border-width: 6px 0 6px 10px;
+    border-color: transparent transparent transparent currentColor;
+}
+
+.gdoc-slide-el.is-arrow.is-dir-left {
+    width: 0;
+    height: 0;
+    border-style: solid;
+    border-width: 6px 10px 6px 0;
+    border-color: transparent currentColor transparent transparent;
+}
+
+.gdoc-slide-el.is-arrow.is-dir-up {
+    width: 0;
+    height: 0;
+    border-style: solid;
+    border-width: 0 6px 10px 6px;
+    border-color: transparent transparent currentColor transparent;
+}
+
+.gdoc-slide-el.is-arrow.is-dir-down {
+    width: 0;
+    height: 0;
+    border-style: solid;
+    border-width: 10px 6px 0 6px;
+    border-color: currentColor transparent transparent transparent;
+}
+
+/* Bent / curved / complex arrows – fallback label */
+.gdoc-slide-el.is-arrow.is-dir-complex {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.75cqw;
+    color: currentColor;
+    border: 1px dashed currentColor;
+    border-radius: 4px;
+}
+
+/* ---- Connector lines ---- */
+.gdoc-slide-el.is-connector {
+    position: absolute;
+    box-sizing: border-box;
+    background: currentColor;
+    height: 2px;
+    width: 100%;
+    transform-origin: top left;
+}
+
+/* ---- Callout shapes (speech bubbles with pointer) ---- */
+.gdoc-slide-el.is-callout {
+    position: absolute;
+    box-sizing: border-box;
+    padding: 8px 12px;
+    border-radius: 10px;
+    background: currentColor;
+    color: #ffffff;
+    font-size: 0.85cqw;
+    line-height: 1.25;
+    overflow: visible;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.gdoc-slide-el.is-callout::after {
+    content: "";
+    position: absolute;
+    width: 0;
+    height: 0;
+    border-style: solid;
+    border-color: currentColor transparent transparent transparent;
+    border-width: 8px 10px 0 0;
+    bottom: -8px;
+    left: 20%;
+}
+
 .gdoc-slide-canvas-badge {
     position: absolute;
     bottom: 8px;

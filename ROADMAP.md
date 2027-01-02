@@ -1,6 +1,6 @@
 # FastMojoApp (FMA) — Product, Engineering & Growth Roadmap
 
-> **Current release line:** `v0.9.68` (`versionCode 32522`) - stay on `v0.9.x` until **Dioxus**, **FastAPI**, and the **latest LTS JDK** align cleanly for `v1.0.0`.
+> **Current release line:** `v0.9.71` (`versionCode 32525`) - stay on `v0.9.x` until **Dioxus**, **FastAPI**, and the **latest LTS JDK** align cleanly for `v1.0.0`.
 
 ## North Star Pitch
 **"Your offline files, media, and PDF studio — one app, zero cloud, zero ads."**
@@ -38,7 +38,7 @@ Lead with the 3 daily jobs FastMojoApp replaces:
 ## Goals by Role
 
 ### 1. Product Manager (User Pain → Daily Habit)
-- [ ] Unify top bar, `⋮` menu, and gesture grammar across Photos, Videos, PDF, Office, and Files
+- [x] Unify top bar, `⋮` menu, and gesture grammar across Photos, Videos, PDF, Office, and Files *(CSS tokens + `MoreVertical` size unified across `.lf-topbar`, `.trash-topbar`, `.gv-topbar`, `.acrobat-top-bar`, `.docs-circle-btn`, `.gv-circle-btn`, `.lf-popover-menu` — local edits ready; pending `bump`)*
 - [ ] 10-second onboarding: ask *All Files Access* once, scan cleanly, land directly on populated tiles (no `0` flash)
 - [x] Desktop File Manager simplification: single breadcrumb + contextual action bar when items are selected
 - [x] Single global search (`Ctrl+K` / Home bar) spanning filenames + PDF/DOCX text + Vault notes *(unified Commands + Vault + Files search in `shell.rs`, `v0.9.31`)*
@@ -47,8 +47,9 @@ Lead with the 3 daily jobs FastMojoApp replaces:
 ### 2. CTO (Reliability, Speed, Maintainability)
 - [x] Paginate / virtualize Gallery grid for 10,000+ photos
 - [x] Switch Office/PDF preview images from inline base64 JSON to cached binary HTTP endpoints *(Office in `v0.9.27`, PDF in `v0.9.30`)*
-- [ ] Split `frontend/src/pages/media.rs` into focused submodules (`gallery`, `player`, `local_browser`)
-- [ ] Split `frontend/assets/app.css` into scoped stylesheets (`base`, `home`, `files`, `media`, `reader`)
+- [x] Split `frontend/src/pages/media.rs` into focused submodules *(Slice 2 done: `media_player.rs` extracted in `v0.9.70`, `media.rs` cut 10,954 → 5,738 lines)*
+- [x] **Split `frontend/assets/app.css` into scoped stylesheets** *(Slice 1 done: `01-base.css`, `02-media.css`, `03-studio.css`, `04-files.css`, `05-overrides.css` — byte-for-byte identical, `v0.9.69`)*
+- [x] **Flaky Windows CI `test_security.py` teardown** *(fixed in `v0.9.69` via `TemporaryDirectory(ignore_cleanup_errors=True)`)*
 - [x] Add local-only Diagnostics Log view in Settings (last 200 errors, scan counts, cache stats) *(session ring-buffer shipped in `v0.9.29`)*
 - [x] Add automated CI layout/overflow smoke check before release tagging *(added `.github/workflows/sanity-checks.yml` for version parity, CSS guard, format-string guard & `py_compile`)*
 - [ ] Keep permanent Android release signing (`fastmojo-release.jks`) backed up safely outside git
@@ -58,20 +59,20 @@ Lead with the 3 daily jobs FastMojoApp replaces:
 - [ ] Stay on `v0.9.x` stabilization/polish line until `v1.0.0` toolchain & quality gates are green
 - [x] Publish `CONTRIBUTING.md` + `good first issue` labels to convert GitHub visitors into contributors *(updated `bug_report.yml` with Diagnostics Log + added `PULL_REQUEST_TEMPLATE.md` in `v0.9.30`)*
 - [ ] Refresh `README.md` with crisp mobile + desktop screenshots/GIF
-- [ ] Submit to **Obtainium**, **F-Droid**, and **Winget** after `v1.0.0`
+- [ ] Submit to **Obtainium** & **F-Droid** after `v1.0.0` *(**WinGet** PR `microsoft/winget-pkgs#509398` open on schema `1.28.0`)*
 
 ### 4. Senior Engineer (Technical Depth, Reliability & Craft)
 - [ ] Enforce strict Rust/Python API parity contracts (`/api/fs/*`, `/api/media/*`) with automated unit tests
 - [x] Add memory & cache budgets for PDFium, thumbnail disk cache, and WebView image decoding (LRU eviction) *(64 MB / 400-file LRU prune added in `fs_manager.rs`, `v0.9.32`)*
 - [ ] Replace ad-hoc inline `document::eval(...)` snippets with a tiny typed JS bridge helper module
-- [ ] Break down remaining monoliths incrementally (`media.rs`, `files.rs`, `app.css`) with zero behavior change
+- [x] Break down remaining monoliths incrementally (`styles/*.css` `v0.9.69`, `media_player.rs` `v0.9.70`, `files_helpers.rs` `v0.9.71`) with zero behavior change
 - [ ] Profile cold-start time, MediaStore query latency, and 10k-item scroll FPS on a mid-range Android device
 - [x] Eliminate compiler warnings (`unused_mut`, `unused_imports`) across `android/core-rs` and `frontend` *(cleaned `fs_index.rs` & `fs_jobs.rs` in `v0.9.32`)*
 
 ### 5. Junior Engineer (Fresh Eyes & Innovative Ideas)
 - [x] **Smart Duplicate Finder**: detect duplicate photos/videos/PDFs locally (fast size + partial hash) to free phone storage *(Cleaner Phase 1, `v0.9.53`)*
 - [x] **Quick Share Drop-Zone**: drag/drop or tap any file to generate an instant LAN QR download card *(File Manager Quick Share action + drop overlay + `POST /api/fs/quick-share`, `v0.9.64`)*
-- [ ] **Floating Mini-Player**: keep audio playing smoothly across Home, Files, and Document Reader
+- [x] **Floating Mini-Player**: keep audio playing smoothly across Home, Files, and Document Reader *(Dynamic Island pill + native `ExoPlayer` foreground service, `v0.9.46`)*
 - [x] **Offline OCR-to-Search**: tap a button on any scanned PDF/image to extract text straight into Vault notes *(Quick Look top-bar + menu "Extract text to Vault (OCR)" with `OCR_<name>.md` notes and collision-safe naming, `v0.9.66`)*
 - [x] **Customizable Gesture Shortcuts**: let users pick swipe/double-tap actions in Gallery & Video Player *(Settings > Gesture Shortcuts with local-only `fma_gesture_prefs` persistence for Gallery swipe/double-tap and Video Player horizontal/vertical swipes + double-tap, `v0.9.67`)*
 - [x] **One-Tap "Clean Junk" Summary**: surface huge forgotten downloads, screen recordings, and APKs cleanly *(Cleaner Phase 1 junk summary, `v0.9.53`)*
@@ -102,7 +103,7 @@ Lead with the 3 daily jobs FastMojoApp replaces:
 
 ### Medium Impact
 - [x] **Document thumbnails (PDF page-1)** — `files.rs` Documents view renders lazy `/api/fs/pdf-page?path=...&page=1&scale=0.45` thumbnails (Rust PDFium + Python PyMuPDF) with capture-phase `error` fallback to the red `PDF` badge.
-- [ ] **Split massive monolithic files** — `frontend/src/pages/media.rs` (~9.8k lines), `frontend/src/pages/files.rs` (~4.5k lines), `frontend/assets/app.css` (~19.7k lines). Do incrementally once on a green CI baseline.
+- [ ] **Split massive monolithic files** — `frontend/assets/app.css` **DONE** (`styles/01..05.css`, `v0.9.69`); `media.rs` sliced **10,954 → 5,594** (`media_player.rs` `v0.9.70` + **Slice 4** helpers moved to `media_helpers.rs`); `files.rs` **4,887 → 4,320** (`files_helpers.rs` `v0.9.71` + **Slice 5** `FilesBatchRenameModal` in `files_modals.rs`). *(Slices 4 & 5 local; pending `bump`)*
 - [ ] **Local Rust/WASM build cache** — optional local toolchain setup to cut feedback loop from ~5–13 min CI to seconds.
 - [x] **Clean remaining `frontend/` compiler warnings (24+)** - removed all frontend compiler warnings (`unused_mut`, unused imports/variables, dead-code API parity helpers, unreachable `Routable` macro warning).
 - [x] **Android 11+ `MediaStore.createTrashRequest()` fallback** — wire fallback delete path when `MANAGE_EXTERNAL_STORAGE` (All Files Access) is not granted.
@@ -158,3 +159,107 @@ Lead with the 3 daily jobs FastMojoApp replaces:
   - FastMojo deletes files straight into its private app folder (`config_home/.fma_trash`) without calling `MediaScannerConnection.scanFile()` or MediaStore `IS_TRASHED` / `createTrashRequest()`.
   - System Gallery / File Manager may keep stale ghost thumbnails until Android rescans.
   - Items deleted in system Gallery/Files go to Android's **Recently deleted** (`IS_TRASHED=1`), which FastMojo's Trash does **not** read yet (and vice versa).
+
+---
+
+## Feature Plan — **Compress** (High-Quality Image & PDF Compressor)
+
+> **Icon direction:** Blueprint isometric wireframe matching our Home Quick Actions style — stacked 3D file/image slabs squeezed between opposing side vice plates with glowing cyan top & bottom compression arrows (inspired by the clamp-press reference icon).
+
+### Placement in Flow
+- Dedicated **Compress** entry on Home **Quick Actions** (and quick tab/shortcut inside **Convert & PDF Studio** + **Photos** multi-select `More` menu).
+- 100% offline, local-only, zero cloud uploads.
+
+### Core Capabilities
+1. **High-Quality Image Compression** (`JPG`, `PNG`, `WebP`, `HEIC` → `JPG`/`WebP`/`PNG`)
+   - **Smart presets:** `Lossless / Max Quality` (~90%), `Balanced` (~78%, best size/clarity), `Compact` (~60%), plus **Target Size** mode (e.g. "Fit under 500 KB / 1 MB" via binary-search quality tuning).
+   - **Optional resize cap** (`Original`, `4K`, `1080p`, custom max width) and **strip EXIF/GPS metadata** toggle for privacy.
+   - **Live before/after preview:** side-by-side slider + exact `Original → Compressed (% saved)` badge.
+   - **Batch mode:** compress multiple photos in one tap; save to `converted/` (shows automatically in **Converted** & **Documents**) or replace safely via Trash backup.
+2. **High-Quality PDF Compression**
+   - Reuses existing `/api/pdf/compress` (Rust `pdf_edit.rs` + Python backend) — zero duplicate engine!
+   - **Presets:** `Print Quality` (300 DPI, minimal loss), `Balanced` (150 DPI, sharp screen text), `Smallest` (96 DPI, email/portal friendly), plus **Target Size** mode (e.g. "< 2 MB" for college/job uploads).
+   - Preserves selectable text & vector shapes whenever possible; strips duplicate embedded objects & unused metadata.
+   - **Live size delta** (`14.2 MB → 1.8 MB • 87% smaller`) with inline PDF preview before saving.
+
+### Implementation Checklist
+- [ ] Design isometric wireframe **Compress** SVG icon (`iso_qa_icon` style matching Home Quick Actions).
+- [ ] Add dedicated `/compress` route (or focused mode in `convert.rs`) with Image | PDF tabs.
+- [ ] Wire Image quality/target-size binary-search compressor (Rust `image` crate + Python Pillow parity).
+- [ ] Wire PDF presets + target-size selector into existing `/api/pdf/compress`.
+- [ ] Add live before/after size & visual comparison card + batch progress bar.
+- [ ] Add **Compress** shortcut from **Photos** multi-select `More` menu & **File Manager** selection bar.
+
+### Next Product Decisions (Queued @ `v0.9.71`)
+- [x] **1. Drop `Performance` feature → replace with `Compress`** — removed `/performance` page, sidebar entry, Rust/Python performance routes/tests, and replaced with **Compress** (`/compress` high-quality offline Image & PDF compressor with blueprint isometric vice-press icon). *(shipped in `v0.9.73`)*
+- [x] **2. PPT/PPTX arrows & missing document elements** — render connector lines, arrow shapes (`rightArrow`, `leftArrow`, `upArrow`, `downArrow`, curved/bent arrows), callouts, and missing Word/PPT shapes/symbols properly in `fs_office.rs` + `fs_quick_look.rs` + Python parity.
+- [ ] **3. Universal tap-to-preview / open everywhere (including Trash)** — ensure tapping any file opens an inline preview consistently across **Home Recent Files**, **Converted**, **Documents**, **File Manager**, **Albums**, and **Trash** (preview trashed items before deciding Restore vs Delete).
+- [ ] **4. Proper step-by-step Android Back (`<|`) stack** — fix Back jumping straight to Home:
+  - Playing video → return to **Videos list** (not Home)
+  - Inside subfolder → return to **parent folder** (not Home)
+  - Viewing a file/preview → return to **the list/folder it was opened from**
+  - Only jump to Home from top-level sections, and exit only from Home.
+- [ ] **5. Separate PDF Workbench out of `Convert` into its own page** — give it a clean standalone route & name (e.g. **PDF Studio** instead of "PDF Workbench", so **Convert** stays fast & focused on format conversion while **PDF Studio** holds merge/split/sign/OCR/edit).
+
+---
+
+### Cleanup Items (from `v0.9.71` check)
+- [ ] **Verify full `.opus` audio support** — already listed in `fs_manager.rs` & `fs_manager.py`; verify Android **MediaStore** audio query (`LocalMediaBridge.kt`), `ExoPlayer` playback, and File Manager / Audio section display (e.g. WhatsApp `.opus` voice notes).
+- [ ] **Glass theme `.topbar` scrolled overlap** — add stronger frosted background on `.topbar` in Glass theme so scrolled content stops bleeding behind `< Search anything...`.
+- [ ] **Clean `rustc` unused import/variable warnings** from modular split (`media.rs`, `media_player.rs`, `files.rs`).
+
+---
+
+## Feature Plan — **Video Player Pro Formats** (`2.39:1`, `AC3 5.1`, Frame Rate)
+
+- [x] **Exact `2.39:1` Scope aspect ratio preset** — add `2.39:1` (CinemaScope / anamorphic widescreen) to the Aspect Ratio picker in `frontend/src/pages/media_player.rs` (alongside `1.43:1`, `1.90:1`, `16:9`, `4:3`, `21:9`) and to native Android **ExoPlayer** aspect ratio cycling in `MainActivity.kt`.
+- [x] **`AC3 5.1` (Dolby Digital) audio support** — Python + Rust core parity complete (`AUDIO_EXTENSIONS` `.ac3`/`.eac3`, `?downmix=1` stereo AAC remux on `/uploads/{filename}` & `/api/media/local-stream/{id}`, `media_player.rs` auto-routes non-web-playable codecs like `AC3`/`EAC3` to `/api/media/audio-stream/` with `5.1` label). *(local edits ready; pending `bump`. Note: Android native ExoPlayer still uses device `MediaCodec` without bundled FFmpeg decoder extension.)*
+- [ ] **Frame Rate option & display** — show detected source FPS (e.g. `23.976`, `24`, `29.97`, `30`, `50`, `60 fps`) in the Video Player info bar & naturalistic `i` sheet, and add optional **Display Refresh / Frame Rate Matching** (`Auto / Match source`, `24 Hz`, `30 Hz`, `60 Hz`, `Device default` on Android 11+ via `Surface.setFrameRate` / `Window.attributes.preferredRefreshRate`).
+
+---
+
+## Feature Plan — **Photo Editor** (Offline, from reference screenshots)
+
+> **Entry:** **Edit** button inside the full-screen Photo Viewer (`gv-overlay`), opening a dedicated dark full-screen canvas editor. **100% offline** (HTML5 `<canvas>` + local save — no cloud AI uploads).
+
+### Shell & Controls
+- **Top bar:** `Cancel` · **`Quality ▾`** (JPG/WebP/PNG + compression preset, reusing **Compress**) · **`Save`** (saves copy or replaces via Trash backup).
+- **Utility row:** **`Undo`** · **`Redo`** · **`Before / After` compare toggle** (`|`).
+- **Scrollable frosted bottom tool pill:**
+
+### Tool Tabs (Offline-First)
+1. [ ] **Crop** — draggable corner crop handles, aspect ratios (`Free`, `1:1`, `4:3`, `16:9`, `9:16`), **Rotate 90°**, **Flip**, **Straighten** dial slider, **Vertical / Horizontal** tilt.
+2. [ ] **Adjust** — **Auto**, **Exposure**, **Brilliance**, **Highlights**, **Shadows**, **Contrast**, **Brightness**, **Saturation**, **Warmth**, **Sharpness** sliders.
+3. [ ] **Style (Filters)** — horizontal live thumbnail strip (**Original**, **Fresh**, **Vintage**, **Film**, **B&W**, **Vivid**).
+4. [ ] **Text** — draggable, rotatable, resizable text overlay box with **Font**, **Text/Color**, **Stroke**, **Shadow**, and **Background** options.
+5. [ ] **Markup** — freehand pen/highlighter with color swatches, stroke width slider, and eraser.
+6. [ ] **Pixelate / Blur** — screenshot-censor brush with **Square**, **Paint**, **Round**, and **Blur** styles + intensity/size slider (great for hiding personal info offline).
+7. [ ] **Watermark / Frame** — optional clean border frame or date/label watermark stamp.
+- *(Skip cloud-only **AI Editor** & **Retouch** in Phase 1 to keep the app strictly private, offline, and lightweight.)*
+
+---
+
+## Feature Plan — **Naturalistic Media Info (`i`) Sheet** (from reference screenshots)
+
+> **Design goal:** Replace the current boxed "AI-slop" info card with a calm, native gallery-style flat black slide-up sheet beneath the photo/video (zero neon borders, zero nested cards).
+
+- [ ] **Slide-up layout:** Media shifts cleanly into the upper half; solid flat dark sheet reveals underneath with subtle `1px` hairline dividers.
+- [ ] **Header block:** Bold human date & time (`23 December 2026 at 2:39 pm`) · full filename · location line (omitted or `"No location information"`).
+- [ ] **Specs block:** Camera/EXIF line (when available) + single muted summary line (`2MP | 1920 × 1080 | 43.4 MB | AVC`) + subtle right-side media icon.
+- [ ] **2-column stat pill:** Single rounded dark pill (`#18181b`) showing **`FPS | Duration`** for videos (or **`Resolution | Format`** / EXIF when available for photos).
+- [ ] **Tappable navigation rows:**
+  - Folder path row (`Phone/Download/...`) with `>` chevron → opens that folder in **File Manager**.
+  - Album row (`From "Album" album`) with `>` chevron → opens that album in **Photos → Albums**.
+- [ ] **Active bottom bar:** Share circle · frosted **`[ ♥ | ✎ | 🗑 ]`** pill · inverted solid white **`i`** button indicating Info is open.
+- *(Only show real local metadata — no fake `"Synced with cloud"` row since FastMojo is 100% offline.)*
+
+---
+
+## Shared UI Standard — **Calendar / Date-Time Picker** (from reference screenshot)
+
+> **Rule:** Anywhere a calendar or date/time picker is needed in FastMojoApp (media date filter, Vault notes, Adjust capture time, file modified filter), reuse **one** shared dark rounded sheet component matching this layout:
+
+- **Top bar:** pill `Cancel` (left) · centered title (e.g. `Adjust` / `Select date`) · pill `Done` (right).
+- **Selected summary card:** dark rounded card (`#141416`, `border-radius: 20px`) with current value header + active **blue date pill** (`23 December 2026`, `#2563eb`) + muted **time pill** (`2:39 pm`).
+- **Month grid:** `<` · `December 2026 ▾` (clickable month/year selector) · `>` · `S M T W T F S` muted weekday row · **solid blue circle** for selected date · **blue outlined circle** for today · muted grey for prev/next-month overflow days.
+- **Optional bottom input card:** matching rounded dark card when pairing date with another field (e.g. `File name` / note title).

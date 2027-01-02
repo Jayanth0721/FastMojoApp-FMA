@@ -32,6 +32,32 @@ const MAX_XLSX_COLS: usize = 40;
 const MAX_PPTX_SLIDES: usize = 120;
 const EMU_PER_PX: f64 = 9525.0;
 
+/// Classify an OOXML `prstGeom` preset value into an element kind for rendering.
+///
+/// Arrow/connector/callout shapes need special SVG/CSS rendering in the frontend;
+/// plain shapes (rect, ellipse, etc.) keep their existing `rect` kind.
+fn shape_kind_from_prst(prst: &str) -> &'static str {
+    match prst {
+        // Straight arrows
+        "rightArrow" | "leftArrow" | "upArrow" | "downArrow" => "arrow",
+        // Bent arrows
+        "bentUpArrow" | "bentDownArrow" | "bentRightArrow" | "bentLeftArrow" => "arrow",
+        // Curved / circular arrows
+        "curvedDownArrow" | "curvedUpArrow" | "circularArrow" | "uturnArrow" => "arrow",
+        // Connector lines
+        "line" | "lineInv" => "connector",
+        // Callout shapes
+        "rectangularCallout" | "roundedRectangularCallout" | "ovalCallout" |
+        "cloudCallout" | "lineCallout" | "lineCalloutWithBorder" |
+        "lineCalloutWithAccentAndBorder" | "lineCallout2" | "lineCallout2WithAccentAndBorder" |
+        "lineCallout4" | "lineCallout4WithAccentAndBorder" | "downArrowCallout" |
+        "leftArrowCallout" | "upArrowCallout" | "rightArrowCallout" =>
+        "callout",
+        // Basic geometric shapes stay as "rect" (filled box)
+        _ => "rect",
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct FsOfficeQuery {
     pub path: String,
@@ -2414,6 +2440,7 @@ fn parse_slide_canvas(
                         }
                     }
                     let text = cur_lines.join("\n");
+                    let shape_kind = shape_kind_from_prst(&cur_shape);
                     if elements.len() < MAX_SLIDE_ELEMENTS && !text.is_empty() {
                         let has_geo = tw > 1.0 && th > 1.0;
                         let base_ph = if cur_has_ph {
@@ -2472,7 +2499,7 @@ fn parse_slide_canvas(
                             }
                         }
                         elements.push(OfficeSlideElement {
-                            kind: "text".to_string(),
+                            kind: shape_kind.to_string(),
                             x: fx,
                             y: fy,
                             w: fw,
@@ -2490,17 +2517,28 @@ fn parse_slide_canvas(
                             line_spacing: final_line_spacing,
                             runs: final_runs,
                         });
-                    } else if elements.len() < MAX_SLIDE_ELEMENTS && tw > 1.0 && th > 1.0 && !cur_fill.is_empty() {
-                        elements.push(OfficeSlideElement {
-                            kind: "rect".to_string(),
-                            x: cur_x,
-                            y: cur_y,
-                            w: cur_w,
-                            h: cur_h,
-                            fill: cur_fill.clone(),
-                            shape: cur_shape.clone(),
-                            ..Default::default()
-                        });
+                    } else if elements.len() < MAX_SLIDE_ELEMENTS && tw > 1.0 && th > 1.0 {
+                        if !cur_fill.is_empty() || matches!(shape_kind, "arrow" | "connector") {
+                            elements.push(OfficeSlideElement {
+                                kind: shape_kind.to_string(),
+                                x: cur_x,
+                                y: cur_y,
+                                w: cur_w,
+                                h: cur_h,
+                                text: String::new(),
+                                fill: cur_fill.clone(),
+                                color: if cur_color.is_empty() { "#000000".to_string() } else { cur_color.clone() },
+                                font_size: 0.0,
+                                font_family: String::new(),
+                                bold: false,
+                                align: "left".to_string(),
+                                src: String::new(),
+                                shape: cur_shape.clone(),
+                                no_wrap: false,
+                                line_spacing: 0.0,
+                                runs: Vec::new(),
+                            });
+                        }
                     }
                 }
                 b"pic" if in_pic => {
