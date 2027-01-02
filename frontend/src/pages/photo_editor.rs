@@ -26,6 +26,8 @@ struct EditorState {
     flip_h: bool,
     flip_v: bool,
     straighten: f64, // -45.0..=45.0
+    tilt_h: f64,     // -25.0..=25.0
+    tilt_v: f64,     // -25.0..=25.0
     // Adjust
     exposure: i32,   // -100..=100
     brilliance: i32, // -100..=100
@@ -42,6 +44,9 @@ struct EditorState {
     text_value: String,
     text_color: String,
     text_size: u32,
+    text_x: f64, // 10.0..=90.0 (%)
+    text_y: f64, // 10.0..=90.0 (%)
+    text_font: String, // "system" | "serif" | "mono" | "impact"
     text_bg: bool,
     text_shadow: bool,
     // Frame / watermark
@@ -58,6 +63,8 @@ impl Default for EditorState {
             flip_h: false,
             flip_v: false,
             straighten: 0.0,
+            tilt_h: 0.0,
+            tilt_v: 0.0,
             exposure: 0,
             brilliance: 0,
             highlights: 0,
@@ -71,6 +78,9 @@ impl Default for EditorState {
             text_value: String::new(),
             text_color: "#ffffff".to_string(),
             text_size: 42,
+            text_x: 50.0,
+            text_y: 22.0,
+            text_font: "system".to_string(),
             text_bg: false,
             text_shadow: true,
             frame_size: 0,
@@ -211,6 +221,11 @@ pub(super) fn PhotoEditorModal(
                     ctx.translate(fw / 2, fh / 2);
                     if (!state.compare) {{
                         ctx.rotate(((rot + (c.straighten || 0)) * Math.PI) / 180);
+                        const tiltH = ((c.tilt_h || 0) * Math.PI) / 180;
+                        const tiltV = ((c.tilt_v || 0) * Math.PI) / 180;
+                        if (tiltH !== 0 || tiltV !== 0) {{
+                            ctx.transform(1, Math.tan(tiltV), Math.tan(tiltH), 1, 0, 0);
+                        }}
                         ctx.scale(c.flip_h ? -1 : 1, c.flip_v ? -1 : 1);
                         ctx.filter = cssFilter(c);
                     }}
@@ -222,12 +237,20 @@ pub(super) fn PhotoEditorModal(
                     if (!state.compare && c.text_value && c.text_value.trim()) {{
                         ctx.save();
                         const sz = Math.max(14, (c.text_size || 42) * scale);
-                        ctx.font = `700 ${{sz}}px system-ui, sans-serif`;
+                        const fontMap = {{
+                            serif: "Georgia, serif",
+                            mono: "ui-monospace, monospace",
+                            impact: "Impact, sans-serif",
+                        }};
+                        const fam = fontMap[c.text_font] || "system-ui, sans-serif";
+                        ctx.font = `700 ${{sz}}px ${{fam}}`;
                         ctx.textAlign = "center";
                         ctx.textBaseline = "middle";
                         const txt = c.text_value.trim();
-                        const tx = fw / 2;
-                        const ty = fh * 0.22;
+                        const xp = typeof c.text_x === "number" ? c.text_x : 50;
+                        const yp = typeof c.text_y === "number" ? c.text_y : 22;
+                        const tx = fw * (Math.max(5, Math.min(95, xp)) / 100);
+                        const ty = fh * (Math.max(5, Math.min(95, yp)) / 100);
                         if (c.text_bg) {{
                             const m = ctx.measureText(txt);
                             ctx.fillStyle = "rgba(0,0,0,0.62)";
@@ -563,19 +586,51 @@ pub(super) fn PhotoEditorModal(
                                 "Flip V"
                             }
                         }
-                        div { class: "pe-slider-row",
-                            span { "Straighten {state().straighten:.0}°" }
-                            input {
-                                r#type: "range",
-                                min: "-45",
-                                max: "45",
-                                step: "1",
-                                value: "{state().straighten}",
-                                oninput: move |e| {
-                                    if let Ok(v) = e.value().parse::<f64>() {
-                                        state.write().straighten = v;
-                                    }
-                                },
+                        div { class: "pe-sliders-grid",
+                            div { class: "pe-slider-row",
+                                span { "Straighten {state().straighten:.0}°" }
+                                input {
+                                    r#type: "range",
+                                    min: "-45",
+                                    max: "45",
+                                    step: "1",
+                                    value: "{state().straighten}",
+                                    oninput: move |e| {
+                                        if let Ok(v) = e.value().parse::<f64>() {
+                                            state.write().straighten = v;
+                                        }
+                                    },
+                                }
+                            }
+                            div { class: "pe-slider-row",
+                                span { "Tilt H {state().tilt_h:.0}°" }
+                                input {
+                                    r#type: "range",
+                                    min: "-25",
+                                    max: "25",
+                                    step: "1",
+                                    value: "{state().tilt_h}",
+                                    oninput: move |e| {
+                                        if let Ok(v) = e.value().parse::<f64>() {
+                                            state.write().tilt_h = v;
+                                        }
+                                    },
+                                }
+                            }
+                            div { class: "pe-slider-row",
+                                span { "Tilt V {state().tilt_v:.0}°" }
+                                input {
+                                    r#type: "range",
+                                    min: "-25",
+                                    max: "25",
+                                    step: "1",
+                                    value: "{state().tilt_v}",
+                                    oninput: move |e| {
+                                        if let Ok(v) = e.value().parse::<f64>() {
+                                            state.write().tilt_v = v;
+                                        }
+                                    },
+                                }
                             }
                         }
                     },
@@ -641,24 +696,30 @@ pub(super) fn PhotoEditorModal(
                         }
                     },
                     EditorTab::Style => rsx! {
-                        div { class: "pe-row",
-                            for (val, label) in [
-                                ("original", "Original"),
-                                ("fresh", "Fresh"),
-                                ("vintage", "Vintage"),
-                                ("film", "Film"),
-                                ("bw", "B&W"),
-                                ("vivid", "Vivid"),
+                        div { class: "pe-filter-strip",
+                            for (val, label, preview_filter) in [
+                                ("original", "Original", "none"),
+                                ("fresh", "Fresh", "brightness(1.06) saturate(1.18) contrast(1.04)"),
+                                ("vintage", "Vintage", "sepia(0.38) contrast(0.94) brightness(1.03)"),
+                                ("film", "Film", "contrast(1.12) saturate(0.86) sepia(0.14)"),
+                                ("bw", "B&W", "grayscale(1) contrast(1.12)"),
+                                ("vivid", "Vivid", "saturate(1.42) contrast(1.12)"),
                             ] {
                                 button {
-                                    class: if state().filter == val { "pe-chip active" } else { "pe-chip" },
+                                    class: if state().filter == val { "pe-filter-card active" } else { "pe-filter-card" },
                                     r#type: "button",
                                     onclick: move |_| {
                                         let mut n = state.peek().clone();
                                         n.filter = val.to_string();
                                         push_editor_history(state, undo_stack, redo_stack, n);
                                     },
-                                    "{label}"
+                                    img {
+                                        class: "pe-filter-thumb",
+                                        src: "{image_url}",
+                                        alt: "{label}",
+                                        style: "filter: {preview_filter};",
+                                    }
+                                    span { class: "pe-filter-label", "{label}" }
                                 }
                             }
                         }
@@ -674,6 +735,19 @@ pub(super) fn PhotoEditorModal(
                             }
                         }
                         div { class: "pe-row",
+                            for (font_val, font_label) in [
+                                ("system", "System"),
+                                ("serif", "Serif"),
+                                ("mono", "Mono"),
+                                ("impact", "Impact"),
+                            ] {
+                                button {
+                                    class: if state().text_font == font_val { "pe-chip active" } else { "pe-chip" },
+                                    r#type: "button",
+                                    onclick: move |_| state.write().text_font = font_val.to_string(),
+                                    "{font_label}"
+                                }
+                            }
                             for col in ["#ffffff", "#000000", "#38bdf8", "#facc15", "#f87171"] {
                                 button {
                                     class: if state().text_color == col { "pe-swatch active" } else { "pe-swatch" },
@@ -693,6 +767,38 @@ pub(super) fn PhotoEditorModal(
                                 r#type: "button",
                                 onclick: move |_| { let mut w = state.write(); w.text_shadow = !w.text_shadow; },
                                 "Shadow"
+                            }
+                        }
+                        div { class: "pe-sliders-grid",
+                            div { class: "pe-slider-row",
+                                span { "Size {state().text_size}px" }
+                                input {
+                                    r#type: "range",
+                                    min: "18",
+                                    max: "96",
+                                    value: "{state().text_size}",
+                                    oninput: move |e| { if let Ok(v) = e.value().parse() { state.write().text_size = v; } },
+                                }
+                            }
+                            div { class: "pe-slider-row",
+                                span { "X {state().text_x:.0}%" }
+                                input {
+                                    r#type: "range",
+                                    min: "10",
+                                    max: "90",
+                                    value: "{state().text_x}",
+                                    oninput: move |e| { if let Ok(v) = e.value().parse::<f64>() { state.write().text_x = v; } },
+                                }
+                            }
+                            div { class: "pe-slider-row",
+                                span { "Y {state().text_y:.0}%" }
+                                input {
+                                    r#type: "range",
+                                    min: "10",
+                                    max: "90",
+                                    value: "{state().text_y}",
+                                    oninput: move |e| { if let Ok(v) = e.value().parse::<f64>() { state.write().text_y = v; } },
+                                }
                             }
                         }
                     },

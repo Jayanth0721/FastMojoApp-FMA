@@ -3420,6 +3420,51 @@
     color: #38bdf8;
 }
 
+.pe-filter-strip {
+    display: flex;
+    align-items: stretch;
+    gap: 10px;
+    overflow-x: auto;
+    padding: 2px 2px 4px;
+}
+
+.pe-filter-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+    padding: 4px;
+    border-radius: 12px;
+    border: 1.5px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.05);
+    color: rgba(248, 250, 252, 0.85);
+    cursor: pointer;
+    flex: 0 0 auto;
+    transition: border-color 140ms ease, background 140ms ease;
+}
+
+.pe-filter-card.active {
+    border-color: #38bdf8;
+    background: rgba(56, 189, 248, 0.18);
+    color: #38bdf8;
+}
+
+.pe-filter-thumb {
+    width: 52px;
+    height: 52px;
+    border-radius: 8px;
+    object-fit: cover;
+    display: block;
+    background: rgba(255, 255, 255, 0.06);
+}
+
+.pe-filter-label {
+    font-size: 0.72rem;
+    font-weight: 600;
+    line-height: 1.1;
+    white-space: nowrap;
+}
+
 .pe-sliders-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));

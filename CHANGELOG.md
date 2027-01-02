@@ -2,6 +2,10 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.95]
+### Added
+- **Photo Editor Phase 2 polish (`photo_editor.rs`, `05-overrides.css`)** — Added live `52×52px` thumbnail filter previews inside the **Style** tab (`Original`, `Fresh`, `Vintage`, `Film`, `B&W`, `Vivid`), **Text** font selector (`System`, `Serif`, `Mono`, `Impact`) plus `Size` (`18..=96px`) and `X`/`Y` position (`10..=90%`) sliders on canvas, and **Tilt H / Tilt V** skew sliders (`-25°..=25°`) inside the **Crop** tab.
+
 ## [v0.9.94]
 ### Fixed
 - **Video swipe left/right root cause (`media.rs`, `media_player.rs`)** — Local Android videos previously received the empty server `ordered_names` list, so `#theatre-prev-btn` / `#theatre-next-btn` were never rendered in the DOM. Now builds `player_playlist` from local folder/timeline items matching the same category and syncs `queue` reactively when switching items.
