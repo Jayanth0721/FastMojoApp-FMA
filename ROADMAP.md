@@ -226,6 +226,12 @@ ote-bob) with prefers-reduced-motion support; old CSS fallback classes hidden (d
 
 ---
 
+### UI Polish Queue (Added @ `v0.9.82`)
+- [ ] **Audio section row divider line (`___`)** — add a crisp subtle horizontal divider line between audio items matching the File Manager list row divider style.
+- [ ] **Persistent per-section layout preference** — save the chosen layout mode (`Grid` / `List` / `Waterfall` / etc.) per section (`localStorage`) so it persists across navigation and app restarts until the user explicitly changes it.
+
+---
+
 ## Feature Plan — **Photo Editor** (Offline, from reference screenshots)
 
 > **Entry:** **Edit** button inside the full-screen Photo Viewer (`gv-overlay`), opening a dedicated dark full-screen canvas editor. **100% offline** (HTML5 `<canvas>` + local save — no cloud AI uploads).
@@ -236,13 +242,13 @@ ote-bob) with prefers-reduced-motion support; old CSS fallback classes hidden (d
 - **Scrollable frosted bottom tool pill:**
 
 ### Tool Tabs (Offline-First)
-1. [ ] **Crop** — draggable corner crop handles, aspect ratios (`Free`, `1:1`, `4:3`, `16:9`, `9:16`), **Rotate 90°**, **Flip**, **Straighten** dial slider, **Vertical / Horizontal** tilt.
-2. [ ] **Adjust** — **Auto**, **Exposure**, **Brilliance**, **Highlights**, **Shadows**, **Contrast**, **Brightness**, **Saturation**, **Warmth**, **Sharpness** sliders.
-3. [ ] **Style (Filters)** — horizontal live thumbnail strip (**Original**, **Fresh**, **Vintage**, **Film**, **B&W**, **Vivid**).
-4. [ ] **Text** — draggable, rotatable, resizable text overlay box with **Font**, **Text/Color**, **Stroke**, **Shadow**, and **Background** options.
-5. [ ] **Markup** — freehand pen/highlighter with color swatches, stroke width slider, and eraser.
-6. [ ] **Pixelate / Blur** — screenshot-censor brush with **Square**, **Paint**, **Round**, and **Blur** styles + intensity/size slider (great for hiding personal info offline).
-7. [ ] **Watermark / Frame** — optional clean border frame or date/label watermark stamp.
+1. [x] **Crop** — draggable corner crop handles, aspect ratios (`Free`, `1:1`, `4:3`, `16:9`, `9:16`), **Rotate 90°**, **Flip**, **Straighten** dial slider, **Vertical / Horizontal** tilt.
+2. [x] **Adjust** — **Auto**, **Exposure**, **Brilliance**, **Highlights**, **Shadows**, **Contrast**, **Brightness**, **Saturation**, **Warmth**, **Sharpness** sliders.
+3. [x] **Style (Filters)** — horizontal live thumbnail strip (**Original**, **Fresh**, **Vintage**, **Film**, **B&W**, **Vivid**).
+4. [x] **Text** — draggable, rotatable, resizable text overlay box with **Font**, **Text/Color**, **Stroke**, **Shadow**, and **Background** options.
+5. [x] **Markup** — freehand pen/highlighter with color swatches, stroke width slider, and eraser.
+6. [x] **Pixelate / Blur** — screenshot-censor brush with **Square**, **Paint**, **Round**, and **Blur** styles + intensity/size slider (great for hiding personal info offline).
+7. [x] **Watermark / Frame** — optional clean border frame or date/label watermark stamp.
 - *(Skip cloud-only **AI Editor** & **Retouch** in Phase 1 to keep the app strictly private, offline, and lightweight.)*
 
 ---
