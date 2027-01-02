@@ -2,6 +2,15 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.103]
+### Fixed
+- **Floating document page slider (`.fma-doc-scrubber` in `app.rs`, `05-overrides.css`)** — Fixed selector mismatch (`.acrobat-canvas` → `.acrobat-page-scroll`, added `.fs-quicklook-pdf-page` / `.fs-office-slide` page counting) and raised `z-index: 1090 → 3200` so the `1/21` + `↕` scrubber sits above Quick Look (`2600`).
+
+### Changed
+- **Renamed `"PDF Studio"` → `"File Studio"`** across sidebar, command palette, Home quick-convert link, and page header (`shell.rs`, `home.rs`, `pdf_studio.rs`). Route `/pdf-studio` preserved.
+- **Simplified File Studio reader header (`pdf_workbench.rs`)** — Hidden red `Open PDF` button when a document is open (keeps `<` Back + filename) and hidden `Tool: Select / Pan` + instruction subbar during normal reading mode.
+- **Recent documents list (`pdf_studio.rs`, `pdf_workbench.rs`)** — Persists last 15 opened documents (`PDF`, `PPTX`, `DOCX`, etc.) in `localStorage["fma_recent_docs"]` with format badges and `Clear` button.
+
 ## [v0.9.102]
 ### Fixed
 - **WASM build (`cleaner.rs`)** — Replaced `let sc_is_android = ...;` inside Dioxus `rsx!` `if let` block (`error: expected identifier` on `v0.9.101`) with `is_android_scan_path(&sc.path)` helper.

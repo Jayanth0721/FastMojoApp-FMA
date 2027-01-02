@@ -387,7 +387,7 @@ pub fn App() -> Element {
                 (function() {
                     if (window.__fmaDocScrubberInstalled) return;
                     window.__fmaDocScrubberInstalled = true;
-                    const SELECTOR = '.acrobat-canvas, .pdfcraft-canvas, .fs-quicklook-body, .gdoc-body, .office-preview-body';
+                    const SELECTOR = '.acrobat-page-scroll, .acrobat-canvas, .pdfcraft-canvas, .fs-quicklook-body, .gdoc-body, .office-preview-body';
                     let activeEl = null;
                     let dragging = false;
 
@@ -436,7 +436,7 @@ pub fn App() -> Element {
                         wrap.style.top = (topPad + ratio * trackH) + 'px';
                         wrap.style.right = Math.max(6, window.innerWidth - rect.right + 6) + 'px';
 
-                        const pageSheets = el.querySelectorAll('.acrobat-page-sheet, .office-slide-card, .gdoc-page');
+                        const pageSheets = el.querySelectorAll('.acrobat-page-sheet, .fs-quicklook-pdf-page, .office-slide-card, .fs-office-slide, .gdoc-page');
                         let total = pageSheets.length;
                         let cur = 1;
                         if (total > 1) {

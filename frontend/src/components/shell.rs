@@ -220,8 +220,8 @@ pub fn AppShell() -> Element {
             is_refresh: false,
         },
         CmdEntry {
-            label: "PDF Studio",
-            hint: "Merge, split, sign, OCR & edit PDFs",
+            label: "File Studio",
+            hint: "PDF, PPT, DOCX & document workbench",
             icon: IconKind::File,
             route: Some(Route::PdfStudio {}),
             is_theme: false,
@@ -437,7 +437,7 @@ pub fn AppShell() -> Element {
                         to: Route::PdfStudio {},
                         onclick: move |_| mobile_open.set(false),
                         { crate::pages::pdf_studio_iso_icon(19) }
-                        span { "PDF Studio" }
+                        span { "File Studio" }
                     }
 
                     div { class: "sidebar-divider" }

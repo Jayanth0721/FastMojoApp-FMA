@@ -534,9 +534,11 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                         onclick: move |_| pdf_back.call(()),
                         Icon { kind: IconKind::ChevronLeft, size: 18 }
                     }
-                    label { class: "btn-primary sm", r#for: "pdfcraft-open-input",
-                        Icon { kind: IconKind::Upload, size: 14 }
-                        span { if has_pdf { "Open PDF" } else { "+ Open PDF" } }
+                    if !has_pdf {
+                        label { class: "btn-primary sm", r#for: "pdfcraft-open-input",
+                            Icon { kind: IconKind::Upload, size: 14 }
+                            span { "+ Open PDF" }
+                        }
                     }
                     input {
                         class: "sr-only",
@@ -580,6 +582,21 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                                             }
                                             load_doc(fname.clone(), raw, password());
                                             view.set(WorkbenchView::Canvas);
+                                            let fn_json = serde_json::to_string(&fname).unwrap_or_else(|_| "\"\"".to_string());
+                                            let _ = document::eval(&format!(
+                                                r##"
+                                                try {{
+                                                    const name = {fn_json};
+                                                    const ext = (name.split('.').pop() || 'FILE').toUpperCase();
+                                                    const raw = localStorage.getItem('fma_recent_docs');
+                                                    let list = raw ? JSON.parse(raw) : [];
+                                                    if (!Array.isArray(list)) list = [];
+                                                    list = list.filter(x => x && x.name !== name);
+                                                    list.unshift({{ name, ext }});
+                                                    localStorage.setItem('fma_recent_docs', JSON.stringify(list.slice(0, 15)));
+                                                }} catch (_) {{}}
+                                                "##
+                                            ));
                                             toast.success(format!("Opened {fname}"));
                                         }
                                     });
@@ -1072,8 +1089,9 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                     // 2. Center Darkroom Stage (Canvas + Floating HUD Pill or Dedicated Panel)
                     div { class: "acrobat-center-stage",
                         if view() == WorkbenchView::Canvas {
-                            // Top Canvas Micro-Toolbar (Context parameters for selected interactive tool)
-                            div { class: "acrobat-canvas-subbar",
+                            // Top Canvas Micro-Toolbar — hidden in calm Select/Pan reading mode
+                            if canvas_tool() != CanvasTool::Select {
+                                div { class: "acrobat-canvas-subbar",
                                 span { class: "acrobat-active-tool-badge",
                                     "Tool: {canvas_tool().label()}"
                                 }
@@ -1139,6 +1157,7 @@ pub fn PdfWorkbenchPanel(on_complete: EventHandler<String>) -> Element {
                                         }
                                     }
                                 }
+                            }
                             }
 
                             div { class: "acrobat-darkroom-viewport",

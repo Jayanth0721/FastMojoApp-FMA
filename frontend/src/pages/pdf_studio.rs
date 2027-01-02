@@ -56,11 +56,32 @@ pub fn pdf_studio_iso_icon(size: u32) -> Element {
 /// Merges, splits, signs, OCRs, edits, redacts, compresses, and organizes PDFs
 /// through the high-DPI PyMuPDF canvas workbench. Convert stays at `/convert` for
 /// pure format conversion; PDF Studio lives at `/pdf-studio`.
+#[derive(Clone, PartialEq, serde::Deserialize)]
+struct RecentDocEntry {
+    name: String,
+    #[serde(default)]
+    ext: String,
+}
+
 #[component]
 pub fn PdfStudio() -> Element {
     let api = use_api_client();
     let toast = use_toast();
     let nav = use_navigator();
+    let mut recent_docs = use_signal(Vec::<RecentDocEntry>::new);
+
+    use_effect(move || {
+        spawn(async move {
+            let mut ev = document::eval(
+                r#"try { dioxus.send(localStorage.getItem('fma_recent_docs') || '[]'); } catch (_) { dioxus.send('[]'); }"#,
+            );
+            if let Ok(raw) = ev.recv::<String>().await {
+                if let Ok(list) = serde_json::from_str::<Vec<RecentDocEntry>>(&raw) {
+                    recent_docs.set(list);
+                }
+            }
+        });
+    });
 
     let on_complete = {
         let api = api.clone();
@@ -91,8 +112,8 @@ pub fn PdfStudio() -> Element {
                         },
                         Icon { kind: IconKind::ChevronLeft, size: 18 }
                     }
-                    h1 { "PDF Studio" }
-                    p { "Merge, split, sign, OCR, edit, redact, compress, and organize PDFs on the high-DPI canvas workbench." }
+                    h1 { "File Studio" }
+                    p { "Open, edit, merge, split, sign, OCR, redact, compress, and organize PDF, PPT, and DOCX documents." }
                 }
                 button {
                     class: "secondary-button",
@@ -107,6 +128,39 @@ pub fn PdfStudio() -> Element {
             // PDF Workbench panel (full-featured Acrobat-style workbench)
             PdfWorkbenchPanel {
                 on_complete,
+            }
+
+            if !recent_docs().is_empty() {
+                div { class: "card", style: "margin-top: 14px; padding: 14px 16px;",
+                    div { style: "display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;",
+                        h3 { style: "margin:0;font-size:0.95rem;", "Recent documents" }
+                        button {
+                            class: "secondary-button",
+                            r#type: "button",
+                            onclick: move |_| {
+                                recent_docs.set(Vec::new());
+                                let _ = document::eval("try { localStorage.removeItem('fma_recent_docs'); } catch (_) {}");
+                            },
+                            "Clear"
+                        }
+                    }
+                    div { style: "display:flex;flex-direction:column;gap:6px;",
+                        for doc in recent_docs().iter() {
+                            div {
+                                key: "{doc.name}",
+                                style: "display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.04);",
+                                span {
+                                    style: "font-size:0.68rem;font-weight:700;padding:2px 7px;border-radius:6px;background:rgba(56,189,248,0.18);color:#38bdf8;",
+                                    "{doc.ext}"
+                                }
+                                span {
+                                    style: "font-size:0.86rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;",
+                                    "{doc.name}"
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

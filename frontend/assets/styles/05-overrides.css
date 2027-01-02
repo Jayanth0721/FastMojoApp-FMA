@@ -3756,7 +3756,7 @@
 /* Universal floating document page-number fast-scroll thumb (matches reference UI) */
 .fma-doc-scrubber {
     position: fixed;
-    z-index: 1090;
+    z-index: 3200;
     display: flex;
     align-items: center;
     gap: 8px;

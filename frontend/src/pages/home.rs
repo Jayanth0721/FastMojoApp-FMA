@@ -1067,7 +1067,7 @@ pub fn Home() -> Element {
                             p { "Drop any document, image, or media for instant conversion." }
                         }
                         Link { class: "view-all-link", to: Route::Convert {},
-                            span { "PDF Studio" }
+                            span { "File Studio" }
                             Icon { kind: IconKind::ChevronRight, size: 14 }
                         }
                     }
