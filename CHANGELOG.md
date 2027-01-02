@@ -2,6 +2,19 @@
 
 All notable changes to **FastMojoApp (FMA)** are documented in this file.
 
+## [v0.9.99]
+### Fixed
+- **Android `core-rs` build (`convert_data.rs`)** — Restored `use std::sync::atomic::Ordering;` (fixes `E0433` on `BATCH_ZIP_SEQ.fetch_add`).
+- **2–3 hr movie black/disclaimer thumbnails (`LocalMediaBridge.kt`)** — Duration-aware `MediaMetadataRetriever` fallback (`10%` capped `10m` → `2%` capped `2m` → `30s` → `10s` → `3s` → `1s` → `0s`) with `< 18` darkness threshold and immediate bitmap recycling.
+- **CleanUP storage card (`cleaner.rs`)** — Renamed misleading `Total size` to `Scanned size`, replaced raw `"0"` leaf label for `/storage/emulated/0` with `Internal Storage · accessible files`, and switched Android `fmt_bytes` to SI `1000`-based GB matching OEM Settings/Files.
+
+### Changed
+- **Monolith split Slices 18–20 (refactor, zero behavior change)** — Extracted **1,959 lines** into focused modules:
+  - `media.rs` → `media_subtitles.rs` (`-771`: sidecar discovery, decoding, SRT/ASS/SMI/LRC → WebVTT)
+  - `convert_docs_media.rs` → `convert_extract.rs` (`-532`: pure PDF/DOCX/PPTX/HTML/EPUB/RTF text extractors)
+  - `pdf_edit.rs` → `pdf_edit_redact.rs` (`-656`: content-stream redaction engine & zlib/stream helpers)
+- **Docs (`troubleshoot_assist.md`)** — Added Pattern #17 (monolith extraction pitfalls).
+
 ## [v0.9.98]
 ### Fixed
 - **Android `core-rs` build (`vault_types.rs`, `vault.rs`)** — Moved dangling `///` doc comment from EOF of `vault_types.rs` back above `extract_form_fields` in `vault.rs`, added `use std::sync::Mutex;`, and marked `SNAPSHOT_LOCK` and `TemplateDef.body` `pub(crate)`.

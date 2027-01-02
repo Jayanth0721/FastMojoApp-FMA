@@ -12,23 +12,46 @@ use crate::components::toast::{use_toast, ToastState};
 
 const SCAN_LIMIT: usize = 60;
 
+fn friendly_scan_label(path: &str, name: &str) -> String {
+    let trimmed = path.trim().trim_end_matches('/');
+    if trimmed == "/storage/emulated/0" || name.trim() == "0" && trimmed.contains("emulated") {
+        "Internal Storage".to_string()
+    } else if !name.trim().is_empty() {
+        name.to_string()
+    } else {
+        path.to_string()
+    }
+}
+
 fn fmt_bytes(bytes: u64) -> String {
     if bytes == 0 {
         return "0 B".to_string();
     }
-    if bytes < 1024 {
+    #[cfg(target_arch = "wasm32")]
+    let base: f64 = {
+        let ua = web_sys::window()
+            .and_then(|w| w.navigator().user_agent().ok())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if ua.contains("android") {
+            1000.0
+        } else {
+            1024.0
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let base: f64 = 1024.0;
+    let b = bytes as f64;
+    if b < base {
         format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else if bytes < 1024 * 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    } else if bytes < 1024u64 * 1024 * 1024 * 1024 {
-        format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    } else if b < base * base {
+        format!("{:.1} KB", b / base)
+    } else if b < base * base * base {
+        format!("{:.1} MB", b / (base * base))
+    } else if b < base * base * base * base {
+        format!("{:.2} GB", b / (base * base * base))
     } else {
-        format!(
-            "{:.2} TB",
-            bytes as f64 / (1024.0 * 1024.0 * 1024.0 * 1024.0)
-        )
+        format!("{:.2} TB", b / (base * base * base * base))
     }
 }
 
@@ -534,9 +557,9 @@ pub fn CleanUp() -> Element {
             } else if let Some(ref sc) = current_scan {
                 div { class: "cleaner-summary-grid",
                     div { class: "cleaner-stat-card",
-                        span { class: "cleaner-stat-label", "Total size" }
+                        span { class: "cleaner-stat-label", "Scanned size" }
                         strong { class: "cleaner-stat-value", "{fmt_bytes(sc.total_bytes)}" }
-                        span { class: "cleaner-stat-sub", "{sc.name}" }
+                        span { class: "cleaner-stat-sub", "{friendly_scan_label(&sc.path, &sc.name)} · accessible files" }
                     }
                     div { class: "cleaner-stat-card",
                         span { class: "cleaner-stat-label", "Files" }

@@ -116,6 +116,17 @@ Quick-reference playbook for agents working in this repo so we catch build failu
   - `E0609: no field 'show_fps' on type 'types::AppSettings'` when `types.rs` edit was left unstaged.
 - **Fix:** Read scalar fields (`let page_total = info.page_count;`) **before** moving the struct, and always check `git status -s` for related unstaged schema files (`types.rs`, `storage_db.py`) before tagging.
 
+### 17. Monolith Extraction Pitfalls (Dangling EOF `///`, Private `static`, Over-Trimmed Imports)
+- **Seen in:** `v0.9.97` (`run 53318814745`, `vault_types.rs:219`) and `v0.9.98` (`run 53319921723`, `convert_data.rs:1949`).
+- **Symptoms:**
+  - `expected item after doc comment` at EOF of extracted module (`vault_types.rs:219`) drops the whole module and cascades 100+ `E0425`/`E0432` errors into the parent file.
+  - Private `static` (`SNAPSHOT_LOCK`) or struct field (`TemplateDef.body`) moved out of parent without `pub(crate)`.
+  - `error[E0433]: cannot find type Ordering` after trimming `use std::sync::atomic::{AtomicU64, Ordering};` because `Ordering::Relaxed` was still used on a `pub(crate)` static (`BATCH_ZIP_SEQ`).
+- **Fix:**
+  1. Check last 4 lines of every extracted `.rs` file for trailing `///` doc comments.
+  2. Mark moved `static`s and accessed fields `pub(crate)` (and explicitly `pub use` public structs/fns in parent instead of wildcard `pub use mod::*;` to avoid `E0364`/`E0365`).
+  3. Only trim an import symbol when **every** symbol in that import line is absent from the remaining file (never trim `Ordering` just because `AtomicU64` moved).
+
 ---
 
 ## Pre-Push Checklist (Every Bump)

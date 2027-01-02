@@ -683,19 +683,56 @@ object LocalMediaBridge {
                 }
                 y += stepY
             }
-            count > 0 && (sum / count) < 12
+            count > 0 && (sum / count) < 18
         }.getOrDefault(false)
     }
 
     private fun extractVideoFrameFallback(ctx: Context, uri: Uri): Bitmap? {
         val mmr = MediaMetadataRetriever()
+        var firstNonNull: Bitmap? = null
         return try {
             mmr.setDataSource(ctx, uri)
-            mmr.getFrameAtTime(3_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                ?: mmr.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                ?: mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            val durationMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()
+                ?.coerceAtLeast(0L)
+                ?: 0L
+            val candidatesUs = if (durationMs > 60_000L) {
+                listOf(
+                    (durationMs / 10L).coerceAtMost(600_000L) * 1_000L,
+                    (durationMs / 50L).coerceAtMost(120_000L) * 1_000L,
+                    30_000_000L,
+                    10_000_000L,
+                    3_000_000L,
+                    1_000_000L,
+                    0L,
+                )
+            } else if (durationMs > 3_000L) {
+                listOf(
+                    (durationMs / 3L).coerceAtMost(10_000L) * 1_000L,
+                    3_000_000L,
+                    1_000_000L,
+                    0L,
+                )
+            } else {
+                listOf(1_000_000L, 0L)
+            }
+            for (tUs in candidatesUs.distinct()) {
+                val frame = runCatching {
+                    mmr.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                }.getOrNull() ?: continue
+                if (!isNearlyBlackBitmap(frame)) {
+                    firstNonNull?.recycle()
+                    return frame
+                }
+                if (firstNonNull == null) {
+                    firstNonNull = frame
+                } else {
+                    frame.recycle()
+                }
+            }
+            firstNonNull
         } catch (_: Throwable) {
-            null
+            firstNonNull
         } finally {
             runCatching { mmr.release() }
         }
