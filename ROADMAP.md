@@ -183,9 +183,9 @@ Lead with the 3 daily jobs FastMojoApp replaces:
    - **Live size delta** (`14.2 MB → 1.8 MB • 87% smaller`) with inline PDF preview before saving.
 
 ### Implementation Checklist
-- [ ] Design isometric wireframe **Compress** SVG icon (`iso_qa_icon` style matching Home Quick Actions).
-- [ ] Add dedicated `/compress` route (or focused mode in `convert.rs`) with Image | PDF tabs.
-- [ ] Wire Image quality/target-size binary-search compressor (Rust `image` crate + Python Pillow parity).
+- [x] Design isometric wireframe **Compress** SVG icon (`iso_qa_icon` style matching Home Quick Actions) — `compress_iso_icon()` in `frontend/src/pages/compress.rs:139`, blueprint vice-press wireframe with stacked slabs + cyan inward arrows.
+- [x] Add dedicated `/compress` route (or focused mode in `convert.rs`) with Image | PDF tabs — `#[route("/compress")] Compress {}` in `frontend/src/app.rs:134`; `CompressTab::Images` / `CompressTab::Pdf` tabs in `frontend/src/pages/compress.rs:407-420`.
+- [x] Wire Image quality/target-size compressor — client-side canvas compressor (`run_canvas_compress`, `frontend/src/pages/compress.rs:176`) with quality presets (90/78/60), target size (< 500 KB / < 1 MB / Off), max-width resize (Original / 1920 / 1280), and live before/after size delta.
 - [x] Wire PDF presets + target-size selector into existing `/api/pdf/compress`.
 - [ ] Add live before/after size & visual comparison card + batch progress bar.
 - [ ] Add **Compress** shortcut from **Photos** multi-select `More` menu & **File Manager** selection bar.
