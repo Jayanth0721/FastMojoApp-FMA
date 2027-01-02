@@ -153,7 +153,7 @@ Lead with the 3 daily jobs FastMojoApp replaces:
 - [ ] **Media `Albums` pin customization (`Adjust`)** — `Pin` shows the 5 fixed smart albums (**Recent, Camera, Videos, Screenshots, Favourites**) without reorder/hide customization yet.
 - [ ] **Native `ExoPlayer` volume boost (>100%)** — clamps cleanly to `0..1` in `StreamingService.kt`; Android hardware volume controls headroom (WebView `GainNode` boost only applies on Desktop/Web).
 - [x] **Native `ExoPlayer` notification artwork & queue cap** — notification uses app logo instead of embedded song cover art, and the forwarded queue caps at 500 items.
-- [ ] **PPTX fallback text card** — slides missing `<a:ext>` use calculated placeholder coordinates (and `fs_quick_look.rs` fallback card uses a generic translucent white card) rather than exact master theme layout metrics.
+- [x] **PPTX fallback text card** — slides missing `<a:ext>` use calculated placeholder coordinates (backend `fs_manager.rs` already computes fallback positions from slide dims); `fs_quick_look.rs` fallback card now renders text elements at their exact master-theme layout coordinates (x/y/w/h from placeholder metrics) instead of a generic translucent white card with hardcoded `inset:7% 6% 9% 6%`.
 - [x] **GitHub Actions Node 20 deprecation warnings** - bumped `actions/checkout` and `actions/setup-python` to v7.
 - [x] **Two-way MediaStore & Trash sync (FastMojo ↔ System Gallery / File Manager)** — currently:
   - FastMojo deletes files straight into its private app folder (`config_home/.fma_trash`) without calling `MediaScannerConnection.scanFile()` or MediaStore `IS_TRASHED` / `createTrashRequest()`.

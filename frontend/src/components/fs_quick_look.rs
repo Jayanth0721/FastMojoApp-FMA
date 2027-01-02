@@ -1223,11 +1223,44 @@ pub fn FsQuickLook(
                                                                                         "roundRect" => "border-radius:12px;",
                                                                                         _ => "",
                                                                                     };
-                                                                                    let st = format!("left:{lp:.2}%;top:{tp:.2}%;width:{wp:.2}%;height:{hp:.2}%;background:{};{rad}", el.fill);
+                                                                                    let bg = if !el.fill.is_empty() && !dark_reader() {
+                        format!("background:{};", el.fill)
+                    } else {
+                        String::new()
+                    };
+                    let st = format!("left:{lp:.2}%;top:{tp:.2}%;width:{wp:.2}%;height:{hp:.2}%;{bg}{rad}");
+                    let has_text = !el.text.is_empty() || !el.runs.is_empty();
                                                                                     rsx! {
-                                                                                        div { key: "sel-{si}-{ei}", class: "gdoc-slide-el", style: "{st}" }
-                                                                                    }
-                                                                                }
+                                                                                        div { key: "sel-{si}-{ei}", class: if has_text { "gdoc-slide-el is-text" } else { "gdoc-slide-el" }, style: "{st}",
+                            if has_text {
+                                if el.runs.is_empty() {
+                                    div { "{el.text}" }
+                                } else {
+                                    for (ri, r) in el.runs.iter().enumerate() {
+                                        {
+                                            let mut rs = css_font_family(&r.font_family);
+                                            if r.font_size > 1.0 {
+                                                let rfs = (r.font_size / sw) * 100.0;
+                                                rs.push_str(&format!("font-size:{rfs:.2}cqw;"));
+                                            }
+                                            if !r.color.is_empty() && !dark_reader() {
+                                                rs.push_str(&format!("color:{};", r.color));
+                                            }
+                                            if r.bold {
+                                                rs.push_str("font-weight:700;");
+                                            } else {
+                                                rs.push_str("font-weight:400;");
+                                            }
+                                            if r.italic { rs.push_str("font-style:italic;"); }
+                                            if r.underline { rs.push_str("text-decoration:underline;"); }
+                                            rsx! { span { key: "sr-{si}-{ei}-{ri}", style: "{rs}", "{r.text}" } }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 "arrow" => {
                     let dir = match el.shape.as_str() {
                         "rightArrow" => "is-dir-right",
@@ -1355,7 +1388,7 @@ pub fn FsQuickLook(
                                                                         }
                                                                     }
                                                                 }
-                                                                if !s.elements.iter().any(|e| e.kind == "text") && !s.blocks.is_empty() {
+                                                                if !s.elements.iter().any(|e| e.kind == "text" || (e.kind == "rect" && !e.text.is_empty())) && !s.blocks.is_empty() {
                                                                     div {
                                                                         style: "position:absolute;inset:7% 6% 9% 6%;z-index:2;padding:12px 14px;border-radius:10px;background:rgba(255,255,255,0.9);color:#111827;overflow:hidden;display:flex;flex-direction:column;gap:6px;",
                                                                         for (bi, b) in s.blocks.iter().take(12).enumerate() {
