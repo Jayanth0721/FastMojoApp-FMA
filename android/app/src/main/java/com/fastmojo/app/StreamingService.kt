@@ -684,9 +684,10 @@ class StreamingService : Service() {
                 emitAudioState(event = "tick")
             }
             "volume" -> {
-                val pct = intent.getDoubleExtra(EXTRA_AUDIO_VOLUME, 100.0).coerceIn(0.0, 200.0)
-                // ExoPlayer volume accepts gain above 1.0f for volume boost (up to 200%).
-                audioPlayer?.volume = (pct / 100.0).toFloat()
+                val pct = intent.getDoubleExtra(EXTRA_AUDIO_VOLUME, 100.0).coerceIn(0.0, 100.0)
+                // Native ExoPlayer volume clamps cleanly to 0..1 (no >100% boost on Android).
+                // WebView Web Audio GainNode boost applies only on Desktop/Web.
+                audioPlayer?.volume = (pct / 100.0).toFloat().coerceIn(0.0f, 1.0f)
             }
             "next" -> stepNativeAudio(1)
             "prev" -> stepNativeAudio(-1)

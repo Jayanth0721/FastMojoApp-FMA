@@ -1555,7 +1555,7 @@ class MainActivity : AppCompatActivity() {
                 requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             }
             "aspect_ratio" -> cycleExoPlayerAspectRatio()
-            "volume" -> player.volume = (value / 100.0).coerceIn(0.0, 2.0).toFloat()
+            "volume" -> player.volume = (value / 100.0).coerceIn(0.0, 1.0).toFloat()
             "brightness" -> {
                 val lp = window.attributes
                 lp.screenBrightness = (value / 100.0).coerceIn(0.0, 1.0).toFloat()
@@ -1631,7 +1631,7 @@ class MainActivity : AppCompatActivity() {
             "volume" -> {
                 val dy = exoGestureStartY - event.y
                 val delta = dy / exoPlayerView.height.toFloat() * 2.0f
-                val newVol = (exoGestureStartVolume + delta).coerceIn(0f, 2f)
+                val newVol = (exoGestureStartVolume + delta).coerceIn(0f, 1f)
                 player.volume = newVol
                 exoShowGestureHud("Volume ${(newVol * 100).toInt()}%")
             }

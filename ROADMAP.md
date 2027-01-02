@@ -151,7 +151,7 @@ Lead with the 3 daily jobs FastMojoApp replaces:
 - [x] **Favourites live in `localStorage` only** — doesn't sync with Android MediaStore `IS_FAVORITE`, so FastMojo and system Gallery favourites are separate.
 - [ ] **Media `More` → `Adjust date & time`** — shows an honest info toast (Android MediaStore locks timestamp edits without root / EXIF writer).
 - [ ] **Media `Albums` pin customization (`Adjust`)** — `Pin` shows the 5 fixed smart albums (**Recent, Camera, Videos, Screenshots, Favourites**) without reorder/hide customization yet.
-- [ ] **Native `ExoPlayer` volume boost (>100%)** — clamps cleanly to `0..1` in `StreamingService.kt`; Android hardware volume controls headroom (WebView `GainNode` boost only applies on Desktop/Web).
+- [x] **Native `ExoPlayer` volume boost (>100%)** — clamps cleanly to `0..1` in `StreamingService.kt`; Android hardware volume controls headroom (WebView `GainNode` boost only applies on Desktop/Web).
 - [x] **Native `ExoPlayer` notification artwork & queue cap** — notification uses app logo instead of embedded song cover art, and the forwarded queue caps at 500 items.
 - [x] **PPTX fallback text card** — slides missing `<a:ext>` use calculated placeholder coordinates (backend `fs_manager.rs` already computes fallback positions from slide dims); `fs_quick_look.rs` fallback card now renders text elements at their exact master-theme layout coordinates (x/y/w/h from placeholder metrics) instead of a generic translucent white card with hardcoded `inset:7% 6% 9% 6%`.
 - [x] **GitHub Actions Node 20 deprecation warnings** - bumped `actions/checkout` and `actions/setup-python` to v7.
