@@ -107,7 +107,8 @@ Lead with the 3 daily jobs FastMojoApp replaces:
 - [ ] **Local Rust/WASM build cache** — optional local toolchain setup to cut feedback loop from ~5–13 min CI to seconds.
 - [x] **Clean remaining `frontend/` compiler warnings (24+)** - removed all frontend compiler warnings (`unused_mut`, unused imports/variables, dead-code API parity helpers, unreachable `Routable` macro warning).
 - [x] **Android 11+ `MediaStore.createTrashRequest()` fallback** — wire fallback delete path when `MANAGE_EXTERNAL_STORAGE` (All Files Access) is not granted.
-- [ ] **`music_cover_default.svg` animated via `<img>`** — verify/inline SVG if animations pause on older Android WebView versions.
+- [x] **`music_cover_default.svg` animated via `<img>`** — verify/inline SVG if animations pause on older Android WebView versions. SVG contains self-contained CSS @keyframes (disc-spin, wave-float, 
+ote-bob) with prefers-reduced-motion support; old CSS fallback classes hidden (display: none !important).
 
 ### Low Impact
 - [x] **Deduplicate double-layer `app.css` overrides** - consolidated older rules superseded by bottom `@media` / `!important` overrides and removed exact duplicate rule blocks (466 lines) while preserving cascade/fallbacks, with a CI duplicate-rule guard (`v0.9.68`).
